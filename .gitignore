@@ -25,6 +25,7 @@ playwright-report/
 
 # User config
 config.toml
+opencode.json
 
 # Go binary
 riply
