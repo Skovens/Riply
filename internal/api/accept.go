@@ -151,7 +151,7 @@ func (s *Server) acceptRip(sess *RipSession, in acceptInput) (*move.MoveResult, 
 		s.recordRipEntry(e)
 	}
 
-	logger.Info("Moved to", "destination", result.Destination)
+	logger.Info("Moved to", "destination", result.Destination, "media_type", resolveMediaType(in.classifiedType, in.match), "season", tvSeason, "episode", tvEpisode)
 
 	s.sseMgr.Publish(sse.Event{
 		Type:    "rip_accepted",
