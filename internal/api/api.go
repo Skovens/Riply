@@ -77,8 +77,7 @@ type RipTitle struct {
 
 // PendingAccept stores a queued accept request to execute when rip completes.
 type PendingAccept struct {
-	Match  *naming.Result `json:"match"`
-	Source string         `json:"source"` // "auto" or "manual"
+	Match *naming.Result `json:"match"`
 	// Season/Episode are explicit overrides from the accept request (N1).
 	// 0 means "not specified" — the value from autofillTV is used.
 	Season  int `json:"season,omitempty"`
@@ -450,16 +449,6 @@ func (s *Server) handleDrives(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// matchProvider returns the provider name and provider-neutral match id of
-// a naming result ("" when it carries none). MatchID falls back to the TMDb
-// numeric id for results that predate the adapter fields.
-func matchProvider(r *naming.Result) (string, string) {
-	if r == nil {
-		return "", ""
-	}
-	return r.Provider, r.MatchID()
-}
-
 // startRipForPath starts a rip on a drive that is already verified Ready.
 // It is used by both the manual HTTP handler and the Autorip hook.
 func (s *Server) startRipForPath(drivePath string) (*RipSession, error) {
@@ -553,7 +542,7 @@ func (s *Server) startRipForPath(drivePath string) (*RipSession, error) {
 	if acc, ok := s.driveAccepts[drivePath]; ok {
 		a := acc.result
 		session.Match = &a
-		session.PendingAccept = &PendingAccept{Match: &a, Source: a.Title, Season: acc.season, Episode: acc.episode}
+		session.PendingAccept = &PendingAccept{Match: &a, Season: acc.season, Episode: acc.episode}
 		session.State = string(StateQueued)
 		delete(s.driveAccepts, drivePath)
 	}
@@ -735,130 +724,54 @@ func (s *Server) startRipForPath(drivePath string) (*RipSession, error) {
 		session.MediaType = effectiveType
 		s.mu.Unlock()
 
-		// Auto-execute queued accept if one was pending
+		// Auto-execute a queued accept if one is pending. acceptRip owns the
+		// move, the Ripped-entry recording and the rip_accepted event; the
+		// fill-limit surface here is the session itself (no HTTP caller to
+		// answer), so a blocked move marks the session StateError and skips
+		// the completion bookkeeping below.
 		s.mu.Lock()
-		var records []library.Entry
+		var queued *PendingAccept
 		if queuedAccept && session.PendingAccept != nil && session.Match != nil {
-			pa := session.PendingAccept
+			queued = session.PendingAccept
 			session.PendingAccept = nil
-			session.Match = pa.Match
-			title := pa.Match.Title
-			year := pa.Match.Year
-			ripDir := session.OutputDir
-			// Snapshot MoviesDir under lock to avoid race with concurrent PUT
-			moviesDir := s.cfg.MoviesDir
-			tvDir := s.cfg.TVDir()
-			tvSeason, tvEpisode := session.SeasonNumber, session.EpisodeNumber
-			// N1: an explicit season/episode on the accept request (a
-			// drive-level accept that knew the TV position) overrides the
-			// autofilled value. Without one, a TV naming match still forces
-			// the TV layout — a single-episode disc fools classifyRip's
-			// size heuristic into "movie".
-			if pa.Match.IsTV || pa.Season > 0 {
-				if tvSeason <= 0 {
-					tvSeason = 1
-				}
-				if pa.Season > 0 {
-					tvSeason = pa.Season
-				}
-				if tvEpisode <= 0 {
-					tvEpisode = 1
-				}
-				if pa.Episode > 0 {
-					tvEpisode = pa.Episode
-				}
-				session.SeasonNumber = tvSeason
-				session.EpisodeNumber = tvEpisode
-			}
-			logger.Info("Auto-executing queued accept", "id", session.ID, "title", title, "year", year,
-				"season", tvSeason, "episode", tvEpisode, "media_type", session.MediaType)
-
-			s.mu.Unlock()
-
-			session.acceptLock().Lock()
-			destRoot := moviesDir
-			if tvSeason > 0 {
-				destRoot = tvDir
-			}
-			if err := s.checkMoveFillLimit(drivePath, destRoot, ripDir); err != nil {
-				s.mu.Lock()
-				session.State = string(StateError)
-				session.Error = err.Error()
-				s.mu.Unlock()
-				return
-			}
-			result, err := move.Move(ripDir, moviesDir, tvDir, title, strconv.Itoa(year), tvSeason, tvEpisode)
-			if err != nil {
-				failed := 0
-				if result != nil {
-					failed = result.FailedExtras
-				}
-				logger.Error("Auto-execute move failed", "title", title, "failed_extras", failed, "error", err)
-			} else {
-				s.mu.Lock()
-				session.State = string(StateAccepted)
-				session.OutputPath = result.Destination
-				session.CompletedAt = time.Now()
-				sessDisc := session.DiscName
-				sessHash := session.DiscHash
-				mt := session.MediaType
-				s.mu.Unlock()
-				movedAt := time.Now().UTC().Format(time.RFC3339)
-				if len(result.Episodes) > 0 {
-					// N1: a TV move lands one file per episode; record each
-					// so library next-up advances over all of them.
-					for _, me := range result.Episodes {
-						records = append(records, library.Entry{
-							OutputPath: me.Path,
-							DiscName:   sessDisc,
-							DiscHash:   sessHash,
-							Title:      title,
-							Year:       year,
-							MediaType:  "tv",
-							Season:     tvSeason,
-							Episode:    me.Episode,
-							Provider:   pa.Match.Provider,
-							ProviderID: pa.Match.MatchID(),
-							TMDBID:     pa.Match.ID,
-							MovedAt:    movedAt,
-						})
-					}
-				} else {
-					records = append(records, library.Entry{
-						OutputPath: result.MainFile,
-						DiscName:   sessDisc,
-						DiscHash:   sessHash,
-						Title:      title,
-						Year:       year,
-						MediaType:  ripMediaType(tvSeason, resolveMediaType(mt, pa.Match)),
-						Season:     tvSeason,
-						Episode:    tvEpisode,
-						Provider:   pa.Match.Provider,
-						ProviderID: pa.Match.MatchID(),
-						TMDBID:     pa.Match.ID,
-						MovedAt:    movedAt,
-					})
-				}
-
-				logger.Info("Auto-moved to", "destination", result.Destination)
-
-				s.sseMgr.Publish(sse.Event{
-					Type:    "rip_accepted",
-					Drive:   drivePath,
-					Message: fmt.Sprintf("Auto-moved to %s", result.Destination),
-				})
-				s.maybeAutoEject(drivePath, discName)
-			}
-			session.acceptLock().Unlock()
-			s.mu.Lock()
+			session.Match = queued.Match
 		} else if queuedAccept {
 			// The queued accept could not run; drop it so the session does
 			// not advertise a queued accept it will never execute.
 			session.PendingAccept = nil
 		}
+		var in acceptInput
+		if queued != nil {
+			in = acceptInput{
+				drivePath:       drivePath,
+				discName:        discName,
+				discHash:        session.DiscHash,
+				ripDir:          session.OutputDir,
+				match:           queued.Match,
+				classifiedType:  session.MediaType,
+				requestIsTV:     false, // the queued match already carries the request's IsTV
+				overrideSeason:  queued.Season,
+				overrideEpisode: queued.Episode,
+				moviesDir:       s.cfg.MoviesDir,
+				tvDir:           s.cfg.TVDir(),
+			}
+		}
 		s.mu.Unlock()
-		for _, rec := range records {
-			s.recordRipEntry(rec)
+
+		if queued != nil {
+			logger.Info("Auto-executing queued accept", "id", session.ID, "title", queued.Match.Title, "year", queued.Match.Year)
+			if _, err := s.acceptRip(session, in); err != nil {
+				var fle fillLimitError
+				if errors.As(err, &fle) {
+					s.mu.Lock()
+					session.State = string(StateError)
+					session.Error = err.Error()
+					s.mu.Unlock()
+					return
+				}
+				// Move failure: no state change; the completion bookkeeping
+				// below proceeds exactly as before the executor existed.
+			}
 		}
 
 		// Update drive state
@@ -1540,8 +1453,7 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request) {
 		// queued request, not move files out from under the ripper.
 		if body.Title != "" {
 			session.PendingAccept = &PendingAccept{
-				Match:    session.Match,
-				Source:  body.Title,
+				Match:   session.Match,
 				Season:  body.TvSeason,
 				Episode: body.TvEpisode,
 			}
@@ -1556,8 +1468,7 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request) {
 	case string(StateRipping):
 		// Queue the accept for deferred execution
 		session.PendingAccept = &PendingAccept{
-			Match:    session.Match,
-			Source:  body.Title,
+			Match:   session.Match,
 			Season:  body.TvSeason,
 			Episode: body.TvEpisode,
 		}
@@ -1573,125 +1484,34 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request) {
 
 	// session.State == "complete" — execute immediately
 	matchResult := session.Match
-	title := matchResult.Title
-	year := matchResult.Year
-	entryProvider, entryMatchID := matchProvider(matchResult)
-	ripDir := session.OutputDir
-	drivePath := session.DrivePath
 	session.PendingAccept = nil // clear any pending accept
-	// Snapshot MoviesDir under lock to avoid race with concurrent PUT
-	moviesDir := s.cfg.MoviesDir
-	tvDir := s.cfg.TVDir()
-	discName := session.DiscName
-	tvSeason := session.SeasonNumber
-	tvEpisode := session.EpisodeNumber
-	mt := session.MediaType
-	// N1: an explicit position on the accept request overrides the value
-	// classified/filled during the rip. Without one, a TV match (TMDb or
-	// request) still forces the TV layout — a single-episode disc fools
-	// classifyRip's size heuristic into "movie".
-	effectiveTV := body.IsTV || body.TvSeason > 0 || (matchResult != nil && matchResult.IsTV)
-	if effectiveTV {
-		if tvSeason <= 0 {
-			tvSeason = 1
-		}
-		if body.TvSeason > 0 {
-			tvSeason = body.TvSeason
-		}
-		if tvEpisode <= 0 {
-			tvEpisode = 1
-		}
-		if body.TvEpisode > 0 {
-			tvEpisode = body.TvEpisode
-		}
-		session.SeasonNumber = tvSeason
-		session.EpisodeNumber = tvEpisode
+	// Snapshot the Accept context under lock to avoid races with a
+	// concurrent config PUT.
+	in := acceptInput{
+		drivePath:       session.DrivePath,
+		discName:        session.DiscName,
+		discHash:        session.DiscHash,
+		ripDir:          session.OutputDir,
+		match:           matchResult,
+		classifiedType:  session.MediaType,
+		requestIsTV:     body.IsTV,
+		overrideSeason:  body.TvSeason,
+		overrideEpisode: body.TvEpisode,
+		moviesDir:       s.cfg.MoviesDir,
+		tvDir:           s.cfg.TVDir(),
 	}
 	s.mu.Unlock()
 
-	logger.Info("Rip accepted", "id", id, "title", title, "year", year, "season", tvSeason, "episode", tvEpisode)
+	logger.Info("Rip accepted", "id", id, "title", matchResult.Title, "year", matchResult.Year)
 
-	// Serialise against a concurrent accept-title / auto-execute on this same
-	// session so two moves cannot race over the rip directory or claim the same
-	// destination folder.
-	mu := session.acceptLock()
-	mu.Lock()
-	defer mu.Unlock()
-
-	// Move to library
-	destRoot := moviesDir
-	if tvSeason > 0 {
-		destRoot = tvDir
-	}
-	if err := s.checkMoveFillLimit(drivePath, destRoot, ripDir); err != nil {
-		http.Error(w, err.Error(), http.StatusInsufficientStorage)
-		return
-	}
-	result, err := move.Move(ripDir, moviesDir, tvDir, title, strconv.Itoa(year), tvSeason, tvEpisode)
+	// acceptRip serialises against a concurrent accept-title / auto-execute
+	// on this same session so two moves cannot race over the rip directory
+	// or claim the same destination folder.
+	result, err := s.acceptRip(session, in)
 	if err != nil {
-		failed := 0
-		if result != nil {
-			failed = result.FailedExtras
-		}
-		logger.Error("Move failed", "title", title, "failed_extras", failed, "error", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		mapAcceptError(w, err)
 		return
 	}
-
-	s.mu.Lock()
-	session.State = string(StateAccepted)
-	session.OutputPath = result.Destination
-	session.CompletedAt = time.Now()
-	s.mu.Unlock()
-
-	movedAt := time.Now().UTC().Format(time.RFC3339)
-	s.mu.Lock()
-	sessHash := session.DiscHash
-	s.mu.Unlock()
-	if len(result.Episodes) > 0 {
-		// N1: a TV move landed one file per episode; record each so the
-		// series next-up advances over all of them.
-		for _, me := range result.Episodes {
-			s.recordRipEntry(library.Entry{
-				OutputPath: me.Path,
-				DiscName:   discName,
-				DiscHash:   sessHash,
-				Title:      title,
-				Year:       year,
-				MediaType:  "tv",
-				Season:     tvSeason,
-				Episode:    me.Episode,
-				Provider:   entryProvider,
-				ProviderID: entryMatchID,
-				TMDBID:     matchResult.ID,
-				MovedAt:    movedAt,
-			})
-		}
-	} else {
-		s.recordRipEntry(library.Entry{
-			OutputPath: result.MainFile,
-			DiscName:   discName,
-			DiscHash:   sessHash,
-			Title:      title,
-			Year:       year,
-			MediaType:  ripMediaType(tvSeason, resolveMediaType(mt, matchResult)),
-			Season:     tvSeason,
-			Episode:    tvEpisode,
-			Provider:   entryProvider,
-			ProviderID: entryMatchID,
-			TMDBID:     matchResult.ID,
-			MovedAt:    movedAt,
-		})
-	}
-
-	logger.Info("Moved to", "destination", result.Destination)
-
-	s.sseMgr.Publish(sse.Event{
-		Type:    "rip_accepted",
-		Drive:   drivePath,
-		Message: fmt.Sprintf("Moved to %s", result.Destination),
-	})
-	s.maybeAutoEject(drivePath, discName)
 
 	writeJSON(w, result)
 }
