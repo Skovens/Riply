@@ -15,17 +15,45 @@ import (
 // identifies the disc. The device path is never shown in the UI.
 const UnknownDiscName = "Unknown disc"
 
-// DiscHooks are the callbacks an EventLoop needs from the application layer:
-// clearing a stale naming match, kicking off auto-naming once a disc name
-// resolved, and warning when a disc was ripped before. They keep
-// internal/drive free of api package dependencies.
+// NoticeKind tells the application which disc-lifecycle fact happened. The
+// event loop delivers a notice at exactly the places it used to call the six
+// application hooks; physical work (GetDiscInfo probe, lsblk fallback,
+// BeginLoading/CommitReady CAS, drive_ready/loading/ejected SSE) stays here.
+type NoticeKind int
+
+const (
+	// NoticeDiscovered: a drive appeared — defaults only.
+	NoticeDiscovered NoticeKind = iota
+	// NoticeInserted: a disc tray loaded — naming positions cleared.
+	NoticeInserted
+	// NoticeReady: the disc name resolved and the CommitReady CAS won —
+	// duplicate warning, auto-naming and autorip react here.
+	NoticeReady
+	// NoticeGone: eject / re-insert — naming positions cleared.
+	NoticeGone
+)
+
+// DiscNotice is one disc-lifecycle fact handed to DiscHooks.Disc.
+type DiscNotice struct {
+	Kind     NoticeKind
+	Drive    string
+	DiscName string // NoticeReady only
+	DiscHash string // NoticeReady only
+}
+
+// DiscPlan is what the event loop seeds into the scanner for a freshly
+// (re)discovered disc: the live global Auto-Sequence / Autorip defaults.
+type DiscPlan struct {
+	AutoSequence bool
+	AutoRip      bool
+}
+
+// DiscHooks is the application seam: one method, one event per
+// disc-lifecycle fact. It keeps internal/drive free of ripcycle/api
+// dependencies. Disc must never block on MakeMKV or metadata providers —
+// the application schedules its own async work.
 type DiscHooks interface {
-	ClearNamingMatch(drivePath string)
-	StartAutoNaming(drivePath, discName string)
-	DuplicateCheck(ctx context.Context, drivePath, discName string)
-	AutoSequenceDefault() bool
-	AutoRipDefault() bool
-	MaybeStartAutoRip(drivePath, discName string)
+	Disc(DiscNotice) DiscPlan
 }
 
 // EventLoop consumes DiscEvents from a poller channel, applies them to the
@@ -63,15 +91,16 @@ func (l *EventLoop) Run() {
 
 			switch event.EventType {
 			case DriveDiscovered:
-				l.scanner.SetAutoSequence(event.Path, l.hooks.AutoSequenceDefault())
-				l.scanner.SetAutoRip(event.Path, l.hooks.AutoRipDefault())
+				plan := l.hooks.Disc(DiscNotice{Kind: NoticeDiscovered, Drive: event.Path})
+				l.scanner.SetAutoSequence(event.Path, plan.AutoSequence)
+				l.scanner.SetAutoRip(event.Path, plan.AutoRip)
 			case DiscInserted:
-				l.hooks.ClearNamingMatch(event.Path)
-				l.scanner.SetAutoSequence(event.Path, l.hooks.AutoSequenceDefault())
-				l.scanner.SetAutoRip(event.Path, l.hooks.AutoRipDefault())
+				plan := l.hooks.Disc(DiscNotice{Kind: NoticeInserted, Drive: event.Path})
+				l.scanner.SetAutoSequence(event.Path, plan.AutoSequence)
+				l.scanner.SetAutoRip(event.Path, plan.AutoRip)
 				go l.resolveDiscName(event.Path)
 			case DiscEjected:
-				l.hooks.ClearNamingMatch(event.Path)
+				l.hooks.Disc(DiscNotice{Kind: NoticeGone, Drive: event.Path})
 				l.sseMgr.Publish(sse.Event{
 					Type:    "drive_ejected",
 					Drive:   event.Path,
@@ -156,11 +185,7 @@ func (l *EventLoop) resolveDiscName(path string) {
 		}
 		l.scanner.SetDiscHash(d.Path, discHash, gen)
 		if discName != UnknownDiscName {
-			logger.Info("Starting auto-naming", "drive", d.Path)
-			l.hooks.StartAutoNaming(d.Path, discName)
-			if cur, ok := l.scanner.Snapshot(d.Path); ok && cur.AutoSequenceEnabled {
-				go l.hooks.DuplicateCheck(l.ctx, d.Path, discName)
-			}
+			l.hooks.Disc(DiscNotice{Kind: NoticeReady, Drive: d.Path, DiscName: discName, DiscHash: discHash})
 		}
 		logger.Info("Publishing drive_ready SSE event", "drive", d.Path, "disc_name", discName)
 		l.sseMgr.Publish(sse.Event{
@@ -168,11 +193,6 @@ func (l *EventLoop) resolveDiscName(path string) {
 			Drive:   d.Path,
 			Message: fmt.Sprintf("Disc detected: %s", discName),
 		})
-		if discName != UnknownDiscName {
-			if cur, ok := l.scanner.Snapshot(d.Path); ok && cur.AutoRipEnabled {
-				go l.hooks.MaybeStartAutoRip(d.Path, discName)
-			}
-		}
 		break
 	}
 	logger.Info("Disc name resolution completed", "path", path)

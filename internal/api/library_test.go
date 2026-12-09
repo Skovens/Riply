@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"riply/internal/config"
 	"riply/internal/drive"
@@ -17,7 +16,6 @@ import (
 	"riply/internal/metrics"
 	"riply/internal/naming"
 	"riply/internal/placement"
-	"riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
@@ -157,62 +155,6 @@ func TestLibraryConflictsWithRunningScan(t *testing.T) {
 	}
 }
 
-func TestAcceptRecordsHistory(t *testing.T) {
-	s, st := newLibServer(t)
-
-	ripDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(ripDir, "main.mkv"), make([]byte, 4096), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	s.mu.Lock()
-	s.ripCount = 1
-	sess := ripressession.New(1, "", "INCEPTION", "", ripDir, 0, nil, nil)
-	sess.MarkComplete()
-	sess.SetMatch(&naming.Result{ID: 27205, ExtID: "27205", Provider: "tmdb", Title: "Inception", Year: 2010})
-	sess.SetPlan("movie", 0, 0, nil)
-	s.rips[1] = sess
-	s.mu.Unlock()
-
-	body := strings.NewReader(`{}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/rips/1/accept", body)
-	rec := httptest.NewRecorder()
-	handler := http.NewServeMux()
-	s.RegisterRoutes(handler)
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
-	}
-	var moved struct {
-		MainFile string `json:"main_file"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &moved); err != nil {
-		t.Fatal(err)
-	}
-	mainFile := moved.MainFile
-	if mainFile == "" {
-		t.Fatalf("move result missing main_file: %s", rec.Body.String())
-	}
-
-	snap, err := st.Snapshot(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snap.Entries) != 1 {
-		t.Fatalf("library entries = %d, want 1", len(snap.Entries))
-	}
-	e := snap.Entries[0]
-	if e.Title != "Inception" || e.Year != 2010 || e.MediaType != "movie" || e.Source != "rip" {
-		t.Errorf("recorded entry = %+v", e)
-	}
-	if e.OutputPath != mainFile {
-		t.Errorf("recorded path = %q, want moved file %q", e.OutputPath, mainFile)
-	}
-}
-
-// newSeqServer wires a scanner with one ready drive so /api/drives payloads
-// (last_rip, auto-sequence toggle) are observable over HTTP.
 func newSeqServer(t *testing.T) (*Server, *library.Store, *drive.Scanner, *sse.Manager) {
 	t.Helper()
 	st, err := library.Open(filepath.Join(t.TempDir(), "library.db"))
@@ -240,36 +182,6 @@ func addKlovEntry(t *testing.T, st *library.Store) {
 		OutputPath: "/x/KLOVN S01/E1.mkv", Source: "rip",
 	}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestDuplicateCheckPublishes(t *testing.T) {
-	s, st, _, sseMgr := newSeqServer(t)
-	addKlovEntry(t, st)
-
-	sub := sseMgr.Subscribe()
-	t.Cleanup(func() { sseMgr.Unsubscribe(sub) })
-
-	s.DuplicateCheck(context.Background(), "/dev/sr9", "klovn s01")
-
-	select {
-	case ev := <-sub.Chan():
-		if ev.Type != "rip_duplicate" {
-			t.Fatalf("event type = %q, want rip_duplicate", ev.Type)
-		}
-		if !strings.Contains(ev.Message, "/x/KLOVN") {
-			t.Errorf("message = %q, want it to name the previous output path", ev.Message)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("no event published for a matching disc")
-	}
-
-	// A disc name with no history must publish nothing.
-	s.DuplicateCheck(context.Background(), "/dev/sr9", "MASK 2")
-	select {
-	case ev := <-sub.Chan():
-		t.Fatalf("unexpected event for unmatched disc: %+v", ev)
-	case <-time.After(100 * time.Millisecond):
 	}
 }
 

@@ -28,8 +28,8 @@ func newTMDBProvider(apiKey string) *tmdbProvider {
 	}}
 }
 
-func (p *tmdbProvider) Name() string    { return "tmdb" }
-func (p *tmdbProvider) Enabled() bool   { return p.hasKey() }
+func (p *tmdbProvider) Name() string         { return "tmdb" }
+func (p *tmdbProvider) Enabled() bool        { return p.hasKey() }
 func (p *tmdbProvider) SetAPIKey(key string) { p.setAPIKey(key) }
 
 // Search runs a media-type-filtered TMDb query: /search/movie for movies
@@ -60,8 +60,8 @@ func (p *tmdbProvider) Search(ctx context.Context, query string, mediaType Media
 	var data struct {
 		Results []struct {
 			ID           int    `json:"id"`
-			Title        string `json:"title"`  // /search/movie
-			Name         string `json:"name"`   // /search/tv
+			Title        string `json:"title"` // /search/movie
+			Name         string `json:"name"`  // /search/tv
 			ReleaseDate  string `json:"release_date"`
 			FirstAirDate string `json:"first_air_date"`
 			PosterPath   string `json:"poster_path"`
@@ -100,4 +100,3 @@ func (p *tmdbProvider) Search(ctx context.Context, query string, mediaType Media
 	}
 	return results, nil
 }
-

@@ -1,121 +1,14 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 
-	"riply/internal/drive"
-	"riply/internal/library"
 	"riply/internal/logger"
-	"riply/internal/naming"
 	"riply/internal/sse"
 )
-
-// duplicateWarning checks library history for a previous rip of this disc and
-// publishes a warning SSE event. A non-empty disc hash is checked first —
-// it is reliable even when the disc name is generic ("DVD_VIDEO"); the
-// name-based check is the fallback. Failures are logged, never fatal.
-func (s *Server) duplicateWarning(ctx context.Context, drivePath, discName, discHash string) {
-	if s.lib == nil {
-		return
-	}
-	// A known hash is authoritative: match → warn, mismatch → silent. The
-	// name check runs only when no hash is available, because generic disc
-	// names ("DVD_VIDEO") produce false positives.
-	if discHash != "" {
-		hashMatches, err := s.lib.HashMatches(ctx, discHash)
-		if err != nil {
-			logger.Warn("Duplicate hash check failed", "disc", discName, "error", err)
-			return
-		}
-		if len(hashMatches) == 0 {
-			return
-		}
-		m := hashMatches[0]
-		label := m.Title
-		if label == "" {
-			label = m.DiscName
-		}
-		logger.Info("Disc was ripped before (hash match)", "disc", discName, "hash", discHash, "title", m.Title, "path", m.OutputPath)
-		s.sseMgr.Publish(sse.Event{
-			Type:    "rip_duplicate",
-			Drive:   drivePath,
-			Message: fmt.Sprintf("Disc already ripped (hash match): %q → %s", label, m.OutputPath),
-		})
-		return
-	}
-	if !naming.Searchable(discName) {
-		return
-	}
-	matches, err := s.lib.RipMatches(ctx, discName)
-	if err != nil {
-		logger.Warn("Duplicate check failed", "disc", discName, "error", err)
-		return
-	}
-	if len(matches) == 0 {
-		return
-	}
-	m := matches[0]
-	label := m.Title
-	if label == "" {
-		label = m.DiscName
-	}
-	logger.Info("Disc was ripped before", "disc", discName, "title", m.Title, "season", m.Season, "path", m.OutputPath)
-	s.sseMgr.Publish(sse.Event{
-		Type:    "rip_duplicate",
-		Drive:   drivePath,
-		Message: fmt.Sprintf("Looks like you already ripped %q → %s", label, m.OutputPath),
-	})
-}
-
-// nextUpInfo is the inline next-up suggestion on a drive card.
-type nextUpInfo struct {
-	Series  string `json:"series"`
-	Season  int    `json:"season"`
-	Episode int    `json:"episode"`
-}
-
-// lastRipInfo is the global last-rip suggestion for the search modal.
-type lastRipInfo struct {
-	Title     string `json:"title"`
-	Year      int    `json:"year"`
-	MediaType string `json:"media_type"`
-	Season    int    `json:"season"`
-	Episode   int    `json:"episode"`
-	Provider  string `json:"provider,omitempty"`
-	MatchID   string `json:"match_id,omitempty"`
-}
-
-// matchIDOrLegacy returns lr.ProviderID, falling back to the legacy numeric
-// tmdb_id for entries stored before the provider columns existed.
-func matchIDOrLegacy(lr library.LastRip) string {
-	if lr.ProviderID != "" {
-		return lr.ProviderID
-	}
-	if lr.TMDBID > 0 {
-		return strconv.Itoa(lr.TMDBID)
-	}
-	return ""
-}
-
-type suggestInfo struct {
-	Season  int `json:"season"`
-	Episode int `json:"episode"`
-}
-
-// driveResponse decorates a drive with its library next-up position.
-type driveResponse struct {
-	drive.Drive
-	NextUp     *nextUpInfo  `json:"next_up,omitempty"`
-	LastRip    *lastRipInfo `json:"last_rip,omitempty"`
-	Suggest    *suggestInfo `json:"suggest,omitempty"`
-	MediaType  string       `json:"media_type,omitempty"`  // "movie" or "tv" from the TMDb match
-	NeedsInput bool         `json:"needs_input,omitempty"` // disc present, but no match and no usable suggestion
-}
 
 // handleGetLibrary returns the full library snapshot.
 func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +53,7 @@ func (s *Server) handleScanLibrary(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		defer s.scanMu.Unlock()
-		res, err := s.lib.Scan(s.baseCtx, moviesDir, tvDir)
+		res, err := s.lib.Scan(s.scanCtx, moviesDir, tvDir)
 		if err != nil {
 			logger.Error("Library scan failed", "dir", moviesDir, "error", err)
 			s.sseMgr.Publish(sse.Event{

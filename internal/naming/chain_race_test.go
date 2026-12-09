@@ -3,8 +3,8 @@ package naming
 import (
 	"context"
 	"sync"
-	"time"
 	"testing"
+	"time"
 )
 
 // A Settings save (SetOrders/SetAPIKey) concurrent with a search must not

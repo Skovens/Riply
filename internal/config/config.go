@@ -34,14 +34,14 @@ type Config struct {
 	TempDir    string `toml:"temp_dir" json:"temp_dir"`
 	// Providers holds per-provider settings ([providers.tmdb] etc.); the
 	// legacy flat tmdb_api_key is migrated into [providers.tmdb] on Load.
-	Providers map[string]ProviderConfig `toml:"providers" json:"providers,omitempty"`
-	Metadata  MetadataConfig            `toml:"metadata" json:"metadata,omitempty"`
-	HTTPHost  string                    `toml:"http_host" json:"http_host"`
-	HTTPPort  int                       `toml:"http_port" json:"http_port"`
-	Makemkv   string                    `toml:"makemkv_path" json:"makemkv_path"`
-	AutoSequence bool `toml:"auto_sequence" json:"auto_sequence"` // pre-fill the search modal from last rip; default true
-	AutoRip      bool `toml:"autorip" json:"autorip"`             // automatically eject after accept and start ripping new discs; default true
-	MinTitleLength int  `toml:"min_title_length" json:"min_title_length"` // seconds; makemkvcon --minlength, 0 = omit the flag (rip every title)
+	Providers      map[string]ProviderConfig `toml:"providers" json:"providers,omitempty"`
+	Metadata       MetadataConfig            `toml:"metadata" json:"metadata,omitempty"`
+	HTTPHost       string                    `toml:"http_host" json:"http_host"`
+	HTTPPort       int                       `toml:"http_port" json:"http_port"`
+	Makemkv        string                    `toml:"makemkv_path" json:"makemkv_path"`
+	AutoSequence   bool                      `toml:"auto_sequence" json:"auto_sequence"`       // pre-fill the search modal from last rip; default true
+	AutoRip        bool                      `toml:"autorip" json:"autorip"`                   // automatically eject after accept and start ripping new discs; default true
+	MinTitleLength int                       `toml:"min_title_length" json:"min_title_length"` // seconds; makemkvcon --minlength, 0 = omit the flag (rip every title)
 	// TempFillLimitPercent blocks a rip when temp_dir usage (current + estimated
 	// disc size) would exceed this percentage. 0 disables the check.
 	TempFillLimitPercent int `toml:"temp_fill_limit_percent" json:"temp_fill_limit_percent"`

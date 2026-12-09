@@ -25,7 +25,9 @@ func (f *fakeProvider) Name() string { return f.name }
 func (f *fakeProvider) Enabled() bool {
 	return f.enabled
 }
-func (f *fakeProvider) record(q string, mt MediaType) { f.calls = append(f.calls, fmt.Sprintf("%s:%s", mt, q)) }
+func (f *fakeProvider) record(q string, mt MediaType) {
+	f.calls = append(f.calls, fmt.Sprintf("%s:%s", mt, q))
+}
 func (f *fakeProvider) Search(ctx context.Context, query string, mediaType MediaType) ([]Result, error) {
 	f.record(query, mediaType)
 	if f.byType == nil {

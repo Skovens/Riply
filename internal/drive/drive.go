@@ -27,20 +27,20 @@ type Drive struct {
 	Name                string `json:"name"`
 	Path                string `json:"path"`
 	State               State  `json:"state"`
-	DiscName            string `json:"disc_name,omitempty"`      // Raw MakeMKV disc title
-	CanonicalName       string `json:"canonical_name,omitempty"`   // provider/manual canonical name
-	CanonicalYear       int    `json:"canonical_year,omitempty"`   // canonical-match year
+	DiscName            string `json:"disc_name,omitempty"`          // Raw MakeMKV disc title
+	CanonicalName       string `json:"canonical_name,omitempty"`     // provider/manual canonical name
+	CanonicalYear       int    `json:"canonical_year,omitempty"`     // canonical-match year
 	CanonicalProvider   string `json:"canonical_provider,omitempty"` // provider of the canonical match ("tmdb", "omdb", …)
-	CanonicalExtID      string `json:"canonical_ext_id,omitempty"` // provider-native id of the canonical match
-	AutoNamingEnabled   bool   `json:"auto_naming_enabled"`      // toggle for auto-naming on disc insert
-	AutoSequenceEnabled bool   `json:"auto_sequence_enabled"`    // global default true; per-drive override
-	AutoRipEnabled      bool   `json:"autorip_enabled"`          // global default true; per-drive override
-	HasDisc             bool   `json:"has_disc"`                 // whether a disc is currently present
-	AcceptedName        string `json:"accepted_name,omitempty"`  // name accepted before rip
-	AcceptedYear        int    `json:"accepted_year,omitempty"`  // year of accepted year
-	Poster              string `json:"poster,omitempty"`         // TMDb poster URL from the naming match
-	MediaSize           int64  `json:"media_size,omitempty"`     // disc capacity in bytes; 0 when unknown
-	DiscHash            string `json:"disc_hash,omitempty"`      // title-metadata fingerprint; empty when unknown
+	CanonicalExtID      string `json:"canonical_ext_id,omitempty"`   // provider-native id of the canonical match
+	AutoNamingEnabled   bool   `json:"auto_naming_enabled"`          // toggle for auto-naming on disc insert
+	AutoSequenceEnabled bool   `json:"auto_sequence_enabled"`        // global default true; per-drive override
+	AutoRipEnabled      bool   `json:"autorip_enabled"`              // global default true; per-drive override
+	HasDisc             bool   `json:"has_disc"`                     // whether a disc is currently present
+	AcceptedName        string `json:"accepted_name,omitempty"`      // name accepted before rip
+	AcceptedYear        int    `json:"accepted_year,omitempty"`      // year of accepted year
+	Poster              string `json:"poster,omitempty"`             // TMDb poster URL from the naming match
+	MediaSize           int64  `json:"media_size,omitempty"`         // disc capacity in bytes; 0 when unknown
+	DiscHash            string `json:"disc_hash,omitempty"`          // title-metadata fingerprint; empty when unknown
 }
 
 // Scanner handles drive discovery and state management.
