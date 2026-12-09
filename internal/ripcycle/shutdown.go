@@ -42,16 +42,18 @@ func (c *Cycle) Shutdown(shutdownCtx context.Context) error {
 		return shutdownCtx.Err()
 	}
 
-	// 6. Snapshot sessions under lock, then do filesystem work outside.
+	// 6. Collect the records under lock, then do filesystem work outside
+	// it: OutputDir is immutable after New and Status takes the record's
+	// own lock, so neither read needs c.mu held.
 	c.mu.Lock()
-	sessions := make([]ripressession.Snapshot, 0, len(c.rips))
+	records := make([]*ripressession.Session, 0, len(c.rips))
 	for _, session := range c.rips {
-		sessions = append(sessions, session.Snapshot())
+		records = append(records, session)
 	}
 	c.mu.Unlock()
 
-	for _, session := range sessions {
-		if session.State == ripressession.StateComplete || session.State == ripressession.StateAccepted {
+	for _, session := range records {
+		if st := session.Status(); st == ripressession.StateComplete || st == ripressession.StateAccepted {
 			continue
 		}
 		matches, err := filepath.Glob(filepath.Join(session.OutputDir, "*.mkv"))
