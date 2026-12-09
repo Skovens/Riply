@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 
+	"errors"
+
 	"riply/internal/logger"
 )
 
@@ -34,76 +36,94 @@ type MoveResult struct {
 // season > 0 selects the TV layout (see moveTV), rooted at tvDir; season == 0
 // is the movie layout rooted at moviesDir: {Title} ({Year})/{Title} ({Year}).mkv
 // with remaining MKVs under Extras/.
-func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int) (*MoveResult, error) {
+func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int, opt Options) (*MoveResult, error) {
 	title = SanitizeName(title)
 	if season > 0 {
-		return moveTV(ripDir, tvDir, title, year, season, episode)
+		return moveTV(ripDir, tvDir, title, year, season, episode, opt)
 	}
 	logger.Info("Moving to library", "title", title, "year", year, "rip_dir", ripDir)
 
-	// Build destination path: {Title} ({Year})/
+	t := newTransfer(opt, moviesDir)
+
+	// Destination layout: {Title} ({Year})/ with extras in Extras/. The
+	// folder merges with an existing one; per-file collisions are staged
+	// below and abort the move untouched (the caller asks or holds).
 	destDir := filepath.Join(moviesDir, folderName(title, year))
+	extrasDir := filepath.Join(destDir, "Extras")
 
-	// Handle duplicates
-	var finalDest string
-	if _, err := os.Stat(destDir); os.IsNotExist(err) {
-		finalDest = destDir
-	} else {
-		// Append (Copy N) suffix
-		n := 1
-		for {
-			candidate := filepath.Join(moviesDir, fmt.Sprintf("%s (Copy %d)", folderName(title, year), n))
-			if _, err := os.Stat(candidate); os.IsNotExist(err) {
-				finalDest = candidate
-				break
-			}
-			n++
-			if n > 100 {
-				return nil, fmt.Errorf("too many duplicates for %s", title)
-			}
-		}
-	}
-
-	// Create destination directory
-	if err := os.MkdirAll(finalDest, 0755); err != nil {
-		return nil, fmt.Errorf("mkdir %s: %w", finalDest, err)
-	}
-
-	// Find the biggest MKV file and rename it to {Title}.mkv
 	files, err := FindMKVs(ripDir)
 	if err != nil {
 		return nil, fmt.Errorf("find MKVs: %w", err)
 	}
-
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no MKV files found in %s", ripDir)
 	}
-
-	// Find biggest file
 	biggest, err := BiggestFile(files)
 	if err != nil {
 		return nil, err
 	}
 
-	// Move main file: {Title} ({Year}).mkv, or {Title}.mkv when year is unknown.
-	mainDest := filepath.Join(finalDest, fmt.Sprintf("%s.mkv", folderName(title, year)))
-	if err := safeMove(biggest, mainDest); err != nil {
-		return nil, fmt.Errorf("move main file: %w", err)
+	// Stage every planned file pair: main file {Title} ({Year}).mkv, extras
+	// under Extras/. An existing destination without Override aborts here,
+	// before anything moves, with every colliding path listed.
+	mainDest := filepath.Join(destDir, fmt.Sprintf("%s.mkv", folderName(title, year)))
+	var collision []string
+	if col, err := t.stageOne(biggest, mainDest); err != nil {
+		return nil, err
+	} else if col {
+		collision = append(collision, mainDest)
 	}
-
-	// Move extras to Extras/ subfolder
-	extrasDir := filepath.Join(finalDest, "Extras")
-	if err := os.MkdirAll(extrasDir, 0755); err != nil {
-		return nil, fmt.Errorf("create extras dir: %w", err)
-	}
-
 	var failed []string
+	staged := make(map[string]bool)
 	for _, f := range files {
 		if f == biggest {
 			continue
 		}
+		col, err := t.stageOne(f, filepath.Join(extrasDir, filepath.Base(f)))
+		if err != nil {
+			// An unstaging extra counts as failed, like a failed move.
+			logger.Warn("Could not stage extra", "file", f, "error", err)
+			failed = append(failed, filepath.Base(f))
+			continue
+		}
+		if col {
+			collision = append(collision, filepath.Join(extrasDir, filepath.Base(f)))
+			continue
+		}
+		staged[f] = true
+	}
+	if len(collision) > 0 {
+		return nil, CollisionError{Paths: collision}
+	}
+
+	// Create destination directories
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return nil, fmt.Errorf("mkdir %s: %w", destDir, err)
+	}
+	if err := os.MkdirAll(extrasDir, 0755); err != nil {
+		return nil, fmt.Errorf("create extras dir: %w", err)
+	}
+
+	// Move main file: {Title} ({Year}).mkv, or {Title}.mkv when year is unknown.
+	if err := t.safeMove(biggest, mainDest); err != nil {
+		if errors.Is(err, ErrCanceled) {
+			t.rollback()
+			return nil, err
+		}
+		return nil, fmt.Errorf("move main file: %w", err)
+	}
+
+	// Move extras to Extras/ subfolder
+	for _, f := range files {
+		if f == biggest || !staged[f] {
+			continue
+		}
 		dest := filepath.Join(extrasDir, filepath.Base(f))
-		if err := moveFile(f, dest); err != nil {
+		if err := t.moveOne(f, dest); err != nil {
+			if errors.Is(err, ErrCanceled) {
+				t.rollback()
+				return nil, err
+			}
 			logger.Warn("Could not move extra", "file", f, "error", err)
 			failed = append(failed, filepath.Base(f))
 		}
@@ -116,7 +136,7 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int) (*M
 		logger.Error(msg, "title", title)
 		return &MoveResult{
 			Source:       ripDir,
-			Destination:  finalDest,
+			Destination:  destDir,
 			MainFile:     mainDest,
 			Success:      false,
 			FailedExtras: len(failed),
@@ -131,7 +151,7 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int) (*M
 
 	return &MoveResult{
 		Source:      ripDir,
-		Destination: finalDest,
+		Destination: destDir,
 		MainFile:    mainDest,
 		Success:     true,
 	}, nil
@@ -148,7 +168,7 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int) (*M
 // uniqueDest. Episode numbers count up from `episode` (<=0 → 1).
 // An episode that fails to move keeps the rip dir and reports partial
 // failure through the result, mirroring the movie extras contract.
-func moveTV(ripDir, moviesDir, title, year string, season, episode int) (*MoveResult, error) {
+func moveTV(ripDir, moviesDir, title, year string, season, episode int, opt Options) (*MoveResult, error) {
 	logger.Info("Moving to library as TV", "title", title, "year", year, "season", season, "episode", episode, "rip_dir", ripDir)
 
 	if episode <= 0 {
@@ -157,9 +177,6 @@ func moveTV(ripDir, moviesDir, title, year string, season, episode int) (*MoveRe
 
 	showDir := filepath.Join(moviesDir, folderName(title, year))
 	seasonDir := filepath.Join(showDir, fmt.Sprintf("Season %d", season))
-	if err := os.MkdirAll(seasonDir, 0755); err != nil {
-		return nil, fmt.Errorf("mkdir %s: %w", seasonDir, err)
-	}
 
 	files, err := FindMKVs(ripDir)
 	if err != nil {
@@ -182,22 +199,48 @@ func moveTV(ripDir, moviesDir, title, year string, season, episode int) (*MoveRe
 		}
 	}
 
-	var landed []MovedEpisode
-	var failed []string
-	epNum := episode
-	for _, f := range ordered {
-		dest, err := uniqueDest(filepath.Join(seasonDir,
-			fmt.Sprintf("%s - S%02dE%02d - %s.mkv", title, season, epNum, strings.TrimSuffix(filepath.Base(f), ".mkv"))))
+	t := newTransfer(opt, moviesDir)
+
+	// Stage the whole episode sequence first: the show folder merges with
+	// an existing one, but an occupied episode file aborts the move
+	// untouched (the caller asks or holds), with every collision listed.
+	var collision []string
+	for i, f := range ordered {
+		epNum := episode + i
+		dest := filepath.Join(seasonDir,
+			fmt.Sprintf("%s - S%02dE%02d - %s.mkv", title, season, epNum, strings.TrimSuffix(filepath.Base(f), ".mkv")))
+		col, err := t.stageOne(f, dest)
 		if err != nil {
 			return nil, err
 		}
-		if err := moveFile(f, dest); err != nil {
+		if col {
+			collision = append(collision, dest)
+		}
+	}
+	if len(collision) > 0 {
+		return nil, CollisionError{Paths: collision}
+	}
+
+	if err := os.MkdirAll(seasonDir, 0755); err != nil {
+		return nil, fmt.Errorf("mkdir %s: %w", seasonDir, err)
+	}
+
+	var landed []MovedEpisode
+	var failed []string
+	for i, f := range ordered {
+		epNum := episode + i
+		dest := filepath.Join(seasonDir,
+			fmt.Sprintf("%s - S%02dE%02d - %s.mkv", title, season, epNum, strings.TrimSuffix(filepath.Base(f), ".mkv")))
+		if err := t.safeMove(f, dest); err != nil {
+			if errors.Is(err, ErrCanceled) {
+				t.rollback()
+				return nil, err
+			}
 			logger.Warn("Could not move episode", "file", f, "error", err)
 			failed = append(failed, filepath.Base(f))
 			continue
 		}
 		landed = append(landed, MovedEpisode{Path: dest, Episode: epNum})
-		epNum++
 	}
 
 	if len(failed) > 0 {
@@ -250,7 +293,7 @@ type MoveTitlesResult struct {
 // re-picks a file by name/size heuristics — the caller already knows which
 // file the user selected, and guessing moved the wrong MKV when titles
 // shared base names or sizes.
-func MoveTitleFile(ripDir, moviesDir, tvDir, title string, year int, sourceBase string, isMainFile bool, season, episode int) (*MoveTitlesResult, error) {
+func MoveTitleFile(ripDir, moviesDir, tvDir, title string, year int, sourceBase string, isMainFile bool, season, episode int, opt Options) (*MoveTitlesResult, error) {
 	title = SanitizeName(title)
 	yearStr := ""
 	if year > 0 {
@@ -274,18 +317,26 @@ func MoveTitleFile(ripDir, moviesDir, tvDir, title string, year int, sourceBase 
 		dest = filepath.Join(moviesDir, folderName(title, yearStr), "Extras", base)
 	}
 
-	// H3: os.Rename silently replaces an existing destination — re-accepting
-	// the same title/season/episode, or landing two same-named extras from
-	// different discs in one folder, used to overwrite the library file.
-	dest, err := uniqueDest(dest)
+	// H3: an occupied destination is a collision, never a silent replace —
+	// re-accepting the same title/season/episode, or landing two same-named
+	// extras from different discs in one folder, asks or holds instead.
+	t := newTransfer(opt, moviesDir, tvDir)
+	col, err := t.stageOne(src, dest)
 	if err != nil {
 		return nil, err
+	}
+	if col {
+		return nil, CollisionError{Paths: []string{dest}}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 		return nil, fmt.Errorf("mkdir %s: %w", filepath.Dir(dest), err)
 	}
-	if err := safeMove(src, dest); err != nil {
+	if err := t.safeMove(src, dest); err != nil {
+		if errors.Is(err, ErrCanceled) {
+			t.rollback()
+			return nil, err
+		}
 		return nil, fmt.Errorf("move file: %w", err)
 	}
 
@@ -415,30 +466,186 @@ func BiggestFile(files []string) (string, error) {
 // to inject deterministic per-file failures; production uses safeMove.
 var moveFile = safeMove
 
-// uniqueDest returns dest unchanged unless a file already occupies it, in
-// which case it appends " (Copy N)" before the extension (N starting at 1)
-// until the name is free. Mirrors the "(Copy N)" convention Move uses for
-// duplicate folders, so a re-accepted title or a same-named extra from
-// another disc never overwrites the library file.
-func uniqueDest(dest string) (string, error) {
-	if _, err := os.Stat(dest); os.IsNotExist(err) {
-		return dest, nil
-	} else if err != nil {
-		return "", fmt.Errorf("stat %s: %w", dest, err)
+// Options carries the Transfer controls for a move. The zero value moves
+// with no progress reporting, no cancellation, and no override — a
+// destination collision aborts the move untouched.
+type Options struct {
+	// Override replaces existing destination files. When false, any
+	// existing destination aborts the move with a CollisionError before
+	// anything is touched — the caller asks the user (manual accepts) or
+	// holds the Transfer (queued accepts).
+	Override bool
+	// Progress reports cumulative bytes copied across all files; nil skips
+	// reporting. Called at most once per MiB and once per file.
+	Progress func(done, total int64)
+	// Canceled closes to cancel the Transfer: destinations the move created
+	// in the library are removed, the rip directory is left untouched, and
+	// the move returns ErrCanceled.
+	Canceled <-chan struct{}
+}
+
+// CollisionError reports the destination files that already exist. The move
+// made no changes; the caller decides whether to override or hold.
+type CollisionError struct{ Paths []string }
+
+func (e CollisionError) Error() string {
+	return fmt.Sprintf("destination file(s) already exist: %s", strings.Join(e.Paths, ", "))
+}
+
+// ErrCanceled is returned when a Transfer was canceled mid-flight.
+var ErrCanceled = errors.New("transfer canceled")
+
+// transfer tracks one in-flight move: byte totals for Progress and
+// per-destination bookkeeping for the cancel rollback.
+type transfer struct {
+	opt   Options
+	total int64
+	done  int64
+	// lastReport throttles Progress to one call per MiB.
+	lastReport int64
+	// created records each planned destination with whether the path
+	// already existed. Cancel rollback removes only newly created files:
+	// an override-replaced file cannot be restored, and it was a valid
+	// copy of the same title anyway.
+	created []destRecord
+	// bases are the library roots the move writes into; rollback prunes
+	// emptied directories only down to these.
+	bases []string
+}
+
+type destRecord struct {
+	path    string
+	existed bool
+}
+
+func newTransfer(opt Options, bases ...string) *transfer {
+	return &transfer{opt: opt, bases: bases}
+}
+
+// stageOne records one planned file pair: it stats the source (size feeds
+// Progress) and the destination (existed feeds the cancel rollback).
+// Returns collision=true when the destination exists and Override is off.
+func (t *transfer) stageOne(src, dst string) (collision bool, err error) {
+	info, err := os.Stat(src)
+	if err != nil {
+		return false, err
 	}
-	ext := filepath.Ext(dest)
-	stem := strings.TrimSuffix(dest, ext)
-	for n := 1; n <= 100; n++ {
-		candidate := fmt.Sprintf("%s (Copy %d)%s", stem, n, ext)
-		if _, err := os.Stat(candidate); os.IsNotExist(err) {
-			logger.Info("Destination occupied; using copy suffix", "dest", candidate)
-			return candidate, nil
-		} else if err != nil {
-			return "", fmt.Errorf("stat %s: %w", candidate, err)
+	existed := false
+	if _, err := os.Stat(dst); err == nil {
+		existed = true
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	t.created = append(t.created, destRecord{path: dst, existed: existed})
+	if existed && !t.opt.Override {
+		return true, nil
+	}
+	t.total += info.Size()
+	return false, nil
+}
+
+// canceled reports whether the Transfer has been canceled.
+func (t *transfer) canceled() bool {
+	select {
+	case <-t.opt.Canceled:
+		return true
+	default:
+		return false
+	}
+}
+
+// report emits cumulative progress at most once per MiB and always at the
+// end of a file.
+func (t *transfer) report() {
+	if t.opt.Progress == nil || t.total == 0 {
+		return
+	}
+	if t.done >= t.total || t.done-t.lastReport >= 1<<20 {
+		t.opt.Progress(t.done, t.total)
+		t.lastReport = t.done
+	}
+}
+
+// moveOne moves via the moveFile seam (extras failures stay per-file) with
+// the transfer's controls: cancel check, byte counting, progress.
+func (t *transfer) moveOne(src, dst string) error {
+	if t.canceled() {
+		return ErrCanceled
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if err := moveFile(src, dst); err != nil {
+		return err
+	}
+	t.done += info.Size()
+	t.report()
+	return nil
+}
+
+// rollback removes the files the move created in the library plus
+// directories it emptied, leaving pre-existing files and the rip directory
+// alone. Called when a Transfer is canceled.
+func (t *transfer) rollback() {
+	for _, r := range t.created {
+		if r.existed {
+			continue
+		}
+		if err := os.Remove(r.path); err != nil && !os.IsNotExist(err) {
+			logger.Warn("Transfer rollback could not remove destination", "path", r.path, "error", err)
+		}
+		// Best effort: drop directories the move made that are now empty
+		// (Extras/, then the title folder) — never above the library roots.
+		dir := filepath.Dir(r.path)
+		for range 2 {
+			if dirContains(t.bases, dir) {
+				break
+			}
+			if err := os.Remove(dir); err != nil {
+				break // not empty or already gone; stop pruning
+			}
+			dir = filepath.Dir(dir)
 		}
 	}
-	return "", fmt.Errorf("too many duplicates for %s", dest)
 }
+
+func dirContains(bases []string, dir string) bool {
+	for _, b := range bases {
+		if b == dir {
+			return true
+		}
+	}
+	return false
+}
+
+// noReadFrom hides io.ReaderFrom so io.Copy streams through the progress
+// reader instead of the destination's kernel-side copy shortcut, which
+// would bypass byte counting and the cancel check.
+type noReadFrom struct{ io.Writer }
+
+// progressReader counts copied bytes and aborts the read when the Transfer
+// is canceled, so io.Copy returns promptly mid-file. It holds the file in a
+// field (never embeds it): *os.File's io.WriterTo would let io.Copy take a
+// kernel-side shortcut that bypasses counting and the cancel check.
+type progressReader struct {
+	f *os.File
+	t *transfer
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	if p.t.canceled() {
+		return 0, ErrCanceled
+	}
+	n, err := p.f.Read(b)
+	if n > 0 {
+		p.t.done += int64(n)
+		p.t.report()
+	}
+	return n, err
+}
+
+func (p *progressReader) Stat() (os.FileInfo, error) { return p.f.Stat() }
 
 // renameFile/copyData are seams for tests to force the cross-device fallback
 // and to inject mid-copy failures; production uses os.Rename/io.Copy.
@@ -448,20 +655,38 @@ var (
 )
 
 // safeMove moves a file, falling back to copy+delete for cross-device moves.
-// M10: any copy/sync/close failure removes the partial destination before
-// returning — a truncated file left behind would silently masquerade as a
-// complete rip (and be overwritten by a later accept of the same name).
-// src is only removed once the copy has fully succeeded.
-// L7: the copy fallback first checks free space on the destination volume
-// and refuses to start when the source does not fit (renames never need it —
-// they do not consume space).
 func safeMove(src, dst string) error {
 	if err := renameFile(src, dst); err == nil {
 		return nil
 	}
 
 	// Fallback: copy + delete (cross-device)
-	srcInfo, err := os.Stat(src)
+	srcFile, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer srcFile.Close()
+
+	return safeMoveFrom(src, dst, srcFile, nil)
+}
+
+// statReader is a copy source the free-space check can size: *os.File and
+// progressReader both satisfy it.
+type statReader interface {
+	io.Reader
+	Stat() (os.FileInfo, error)
+}
+
+// safeMoveFrom copies srcFile's content to dst and removes src once the
+// copy has fully succeeded. M10: any copy/sync/close failure removes the
+// partial destination before returning — a truncated file left behind would
+// silently masquerade as a complete rip (and be overwritten by a later
+// accept of the same name).
+// L7: the copy fallback first checks free space on the destination volume
+// and refuses to start when the source does not fit (renames never need it —
+// they do not consume space).
+func safeMoveFrom(src, dst string, srcFile statReader, wrapDst func(io.Writer) io.Writer) error {
+	srcInfo, err := srcFile.Stat()
 	if err != nil {
 		return err
 	}
@@ -469,18 +694,16 @@ func safeMove(src, dst string) error {
 		return fmt.Errorf("insufficient space to move %s: %d free, need %d", filepath.Base(dst), free, srcInfo.Size())
 	}
 
-	srcFile, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer srcFile.Close()
-
 	dstFile, err := os.Create(dst)
 	if err != nil {
 		return err
 	}
 
-	if _, err := copyData(dstFile, srcFile); err != nil {
+	dstW := io.Writer(dstFile)
+	if wrapDst != nil {
+		dstW = wrapDst(dstFile)
+	}
+	if _, err := copyData(dstW, srcFile); err != nil {
 		dstFile.Close()
 		os.Remove(dst)
 		return err
@@ -498,6 +721,43 @@ func safeMove(src, dst string) error {
 	}
 
 	return os.Remove(src)
+}
+
+// safeMove with the transfer's controls: cancel checks before and during
+// the copy, byte counting for Progress. A canceled or failed copy removes
+// the partial destination; rollback of already-landed files is the
+// caller's (it needs the whole plan, not one file).
+func (t *transfer) safeMove(src, dst string) error {
+	if t.canceled() {
+		return ErrCanceled
+	}
+	if err := renameFile(src, dst); err == nil {
+		if info, serr := os.Stat(dst); serr == nil {
+			t.done += info.Size()
+			t.report()
+		}
+		return nil
+	}
+	if t.canceled() {
+		return ErrCanceled
+	}
+
+	srcFile, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer srcFile.Close()
+
+	if err := safeMoveFrom(src, dst, &progressReader{f: srcFile, t: t}, func(w io.Writer) io.Writer {
+		return noReadFrom{w} // hide ReadFrom: copy_file_range would bypass counting and cancel
+	}); err != nil {
+		if errors.Is(err, ErrCanceled) {
+			return ErrCanceled
+		}
+		return err
+	}
+	t.report()
+	return nil
 }
 
 // windowsReserved are the Win32 device names, reserved even with an

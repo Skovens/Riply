@@ -53,6 +53,7 @@ See `README.md` for the full architecture diagram. Key modules:
 | `internal/drive` | Drive scanning, state machine |
 | `internal/rip` | MakeMKV implementation |
 | `internal/naming` | TMDb HTTP client (rate-limited) |
+| `internal/placement` | The Placement decision: kind (movie/TV) + season/episode, one trust order |
 | `internal/move` | File organization |
 | `internal/sse` | Event broadcast |
 | `internal/metrics` | Atomic counters |
@@ -75,7 +76,8 @@ See `README.md` for the full architecture diagram. Key modules:
 
 ### SSE Events (`internal/sse/`)
 - Always publish via `sseMgr.Publish(Event{...})` — never write directly to channels
-- Event types: `drive_loading`, `drive_ready`, `drive_ejected`, `rip_progress`, `rip_complete`, `rip_failed`, `rip_cancelled`, `rip_accepted`, `rip_duplicate`, `naming_started`, `naming_match`, `naming_failed`, `drive_accepted`, `library_scanned`, `library_scan_failed`, `library_reset`, `shutdown`
+- Event types: `drive_loading`, `drive_ready`, `drive_ejected`, `rip_progress`, `rip_complete`, `rip_failed`, `rip_cancelled`, `rip_accepted`, `rip_duplicate`, `naming_started`, `naming_match`, `naming_failed`, `drive_accepted`, `library_scanned`, `library_scan_failed`, `library_reset`, `shutdown`, `transfer_progress`, `transfer_canceled`, `accept_collision`
+- The `transfer_*` and `accept_collision` events are emitted by the accept coordinator (`internal/accept`); they key on `rip_id`, not drive
 - The `naming_*` events are emitted by `startAutoNaming` in `internal/api/api.go`; `rip_duplicate` by `duplicateWarning` in `internal/api/library.go`
 - Include `Progress` struct with `Title`, `Percent`, `SpeedMBPS` for progress events
 

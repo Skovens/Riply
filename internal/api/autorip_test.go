@@ -187,7 +187,7 @@ func waitForActiveRip(s *Server, timeout time.Duration) error {
 		s.mu.Lock()
 		active := false
 		for _, sess := range s.rips {
-			if sess.State == string(StateRipping) || sess.State == string(StateQueued) {
+			if sess.Active() {
 				active = true
 				break
 			}

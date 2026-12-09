@@ -16,6 +16,7 @@
   let dirModalTarget = null;  // settings field id the browser fills
   let dirModalDir = null;     // directory currently listed
   let driveProgressMap = {}; // drivePath → {percent, speed_mbps, phase, title_index, title_total, rip_phase}
+  const transfers = new Map(); // rip id → {pct, speed} while an Accept copies into the library
   let libraryData = { entries: [], series: [], movies: 0, episodes: 0, scanned_at: '' };
 
   // DOM refs
@@ -141,7 +142,32 @@
 
     sse.addEventListener('rip_accepted', (e) => {
       const data = JSON.parse(e.data);
+      transfers.delete(data.rip_id);
       toast(data.message, 'success');
+      loadRips();
+    });
+
+    // Transfer progress: live bar on the rip's row while an Accept copies
+    // files into the library.
+    sse.addEventListener('transfer_progress', (e) => {
+      const data = JSON.parse(e.data);
+      const p = data.progress;
+      if (!p) return;
+      transfers.set(data.rip_id, { pct: p.percent, speed: p.speed_mbps });
+      renderTransferSlot(data.rip_id);
+    });
+
+    sse.addEventListener('transfer_canceled', (e) => {
+      const data = JSON.parse(e.data);
+      transfers.delete(data.rip_id);
+      renderTransferSlot(data.rip_id);
+      toast(data.message, 'info');
+      loadRips();
+    });
+
+    sse.addEventListener('accept_collision', (e) => {
+      const data = JSON.parse(e.data);
+      toast(data.message, 'info');
       loadRips();
     });
 
@@ -325,6 +351,14 @@
         suggestHtml = `<div class="next-up">Suggested for this disc: S${String(d.suggest.season).padStart(2, '0')}E${String(d.suggest.episode).padStart(2, '0')}</div>`;
       }
 
+      // Needs your input: a disc sits in the drive and Riply could match
+      // neither a title nor any suggestion for it. Hidden mid-rip — the
+      // card already has a job there.
+      let needsInputHtml = '';
+      if (d.needs_input && d.state !== 'ripping') {
+        needsInputHtml = `<div class="needs-input" role="status">⚠ Needs your input — no title match, nothing to suggest</div>`;
+      }
+
       return `
         <div class="drive-card" data-drive="${esc(d.path)}">
           <div class="drive-thumbnail clickable" role="button" aria-label="Search metadata" onclick="openDriveSearch(${index})">
@@ -339,6 +373,7 @@
           ${nextUpHtml}
           ${lastRipHtml}
           ${suggestHtml}
+          ${needsInputHtml}
           <label class="auto-naming-toggle">
             <input type="checkbox" ${autoNamingChecked} onchange="toggleAutoNaming(${index}, this.checked)">
             <span>Auto-Naming</span>
@@ -492,7 +527,19 @@
       }
 
       let actions = '';
-      if (r.state === 'complete' && !hasTitles && r.match) {
+      if (transfers.has(r.id)) {
+        // The button changes role with the phase: while a Transfer copies,
+        // this same button cancels it — the row never grows extra buttons.
+        actions = `<button class="btn btn-warning" onclick="cancelTransfer(${r.id})">Cancel transfer</button>`;
+      } else if (r.state === 'complete' && !hasTitles && r.collision) {
+        const list = (r.collision || []).map(p => esc(p.split('/').pop() || p)).join(', ');
+        actions = `
+          <div class="collision-question">
+            <div class="collision-q">Already in the library: ${list} — override?</div>
+            <button class="btn btn-warning btn-small" onclick="resolveCollision(${r.id}, true)">Override & accept</button>
+            <button class="btn btn-small" onclick="resolveCollision(${r.id}, false)">Don't accept</button>
+          </div>`;
+      } else if (r.state === 'complete' && !hasTitles && r.match) {
         actions = `<button class="btn btn-success" onclick="acceptRip(${r.id})">Accept & Move</button>`;
       } else if (r.state === 'complete' && hasTitles && allHaveTMDB(r.titles)) {
         const anyPending = r.titles.some(t => t.state === 'pending');
@@ -522,10 +569,26 @@
           </div>
           <div class="actions">${actions}</div>
           ${autofillHtml}
+          <div class="transfer-slot" data-transfer-slot="${r.id}">${transferSlotHtml(r.id)}</div>
           ${hasTitles ? `<div class="titles-panel">${titlesHtml}</div>` : ''}
         </div>
       `;
     }).join('');
+  }
+
+  // transferSlotHtml renders the live Transfer bar for a rip's row; empty
+  // while nothing copies. Re-rendered in place by transfer_progress.
+  function transferSlotHtml(id) {
+    const t = transfers.get(id);
+    if (!t) return '';
+    const pct = Math.max(0, Math.min(100, Math.round(t.pct || 0)));
+    const speed = t.speed ? ` · ${Math.round(t.speed)} MB/s` : '';
+    return `<div class="transfer-live">Transferring to library… ${pct}%${speed}</div>`;
+  }
+
+  function renderTransferSlot(id) {
+    const el = document.querySelector(`[data-transfer-slot="${id}"]`);
+    if (el) el.innerHTML = transferSlotHtml(id);
   }
 
   // Actions
@@ -615,6 +678,16 @@
     }
   };
 
+  // isCollisionErr detects a 409 whose body carries the colliding paths.
+  function isCollisionErr(err) {
+    try {
+      const body = JSON.parse(String(err.message).replace(/^\d+:\s*/, ''));
+      return Array.isArray(body.collision);
+    } catch {
+      return false;
+    }
+  }
+
   window.acceptRip = async (id) => {
     const rip = rips.find(r => r.id === id);
     if (rip && !rip.match) {
@@ -630,6 +703,38 @@
       }
       toast('Accepted - moving to library', 'success');
       loadRips();
+    } catch (err) {
+      if (isCollisionErr(err)) {
+        // Nothing moved; the rip's row now holds the Override question.
+        toast('File already exists — decide on the rip below', 'info');
+        loadRips();
+        return;
+      }
+      toast(`Failed: ${err.message}`, 'error');
+    }
+  };
+
+  window.resolveCollision = async (id, override) => {
+    try {
+      const result = await api(`/api/rips/${id}/resolve-collision`, {
+        method: 'POST',
+        body: JSON.stringify({ override }),
+      });
+      if (result && result.status === 'declined') {
+        toast('Accept dropped, files untouched', 'info');
+      } else {
+        toast('Accepted - moving to library', 'success');
+      }
+    } catch (err) {
+      toast(`Failed: ${err.message}`, 'error');
+    }
+    loadRips();
+  };
+
+  window.cancelTransfer = async (id) => {
+    try {
+      await api(`/api/rips/${id}/cancel-transfer`, { method: 'POST' });
+      toast('Canceling transfer…', 'info');
     } catch (err) {
       toast(`Failed: ${err.message}`, 'error');
     }
@@ -673,7 +778,7 @@
     }
   };
 
-    window.acceptTitle = async (ripId, titleIdx) => {
+    window.acceptTitle = async (ripId, titleIdx, override = false) => {
     try {
       const rip = rips.find(r => r.id === ripId);
       const title = rip?.titles?.[titleIdx];
@@ -686,6 +791,7 @@
         is_main: title.is_main_file,
         tv_season: title.tv_season || 0,
         tv_episode: title.tv_episode || 0,
+        override,
       };
       if (title.match) {
         body.match = title.match;
@@ -698,6 +804,12 @@
       toast('Title moved', 'success');
       loadRips();
     } catch (err) {
+      if (isCollisionErr(err) && !override) {
+        if (confirm('This file is already in the library. Replace it?')) {
+          await acceptTitle(ripId, titleIdx, true);
+        }
+        return;
+      }
       toast(`Failed: ${err.message}`, 'error');
     }
   };

@@ -1,14 +1,16 @@
 package move
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-// H3: re-accepting the identical title/year/episode must land in a distinct
-// path, not silently overwrite the library file via os.Rename.
-func TestMoveTitleFileCollisionCopySuffix(t *testing.T) {
+// H3: re-accepting the identical title/year/episode is a collision — the
+// move aborts untouched unless the caller overrides, in which case the
+// existing file is replaced.
+func TestMoveTitleFileCollision(t *testing.T) {
 	tmp := t.TempDir()
 	moviesDir := filepath.Join(tmp, "movies")
 
@@ -26,28 +28,41 @@ func TestMoveTitleFileCollisionCopySuffix(t *testing.T) {
 	r1 := mkRip("rip1", "first")
 	r2 := mkRip("rip2", "second")
 
-	res1, err := MoveTitleFile(r1, moviesDir, moviesDir, "Inception", 2010, "title.mkv", true, 0, 0)
+	res1, err := MoveTitleFile(r1, moviesDir, moviesDir, "Inception", 2010, "title.mkv", true, 0, 0, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res2, err := MoveTitleFile(r2, moviesDir, moviesDir, "Inception", 2010, "title.mkv", true, 0, 0)
+
+	// Without Override: a CollisionError listing the occupied path, and the
+	// library file untouched.
+	_, err = MoveTitleFile(r2, moviesDir, moviesDir, "Inception", 2010, "title.mkv", true, 0, 0, Options{})
+	var ce CollisionError
+	if !errors.As(err, &ce) {
+		t.Fatalf("second accept err = %v, want CollisionError", err)
+	}
+	wantDest := filepath.Join(moviesDir, "Inception (2010)", "Inception (2010).mkv")
+	if len(ce.Paths) != 1 || ce.Paths[0] != wantDest {
+		t.Errorf("collision paths = %v, want [%s]", ce.Paths, wantDest)
+	}
+	if b, _ := os.ReadFile(res1.Dest); string(b) != "first" {
+		t.Errorf("library file changed without override: %q", b)
+	}
+
+	// With Override: the colliding file is replaced.
+	res2, err := MoveTitleFile(r2, moviesDir, moviesDir, "Inception", 2010, "title.mkv", true, 0, 0, Options{Override: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res1.Dest == res2.Dest {
-		t.Fatalf("both accepts landed on the same dest: %s", res1.Dest)
+	if res2.Dest != wantDest {
+		t.Errorf("override dest = %s, want %s", res2.Dest, wantDest)
 	}
-	if res2.Dest != filepath.Join(moviesDir, "Inception (2010)", "Inception (2010) (Copy 1).mkv") {
-		t.Errorf("second dest = %s, want '(Copy 1)' suffix", res2.Dest)
-	}
-	b1, _ := os.ReadFile(res1.Dest)
-	b2, _ := os.ReadFile(res2.Dest)
-	if string(b1) != "first" || string(b2) != "second" {
-		t.Errorf("contents clobbered: %q / %q", b1, b2)
+	if b, _ := os.ReadFile(res2.Dest); string(b) != "second" {
+		t.Errorf("override did not replace: %q", b)
 	}
 }
 
-// H3: two same-base extras from different rips must coexist.
+// H3: two same-base extras from different rips collide — the second move
+// aborts untouched unless overridden.
 func TestMoveTitleFileExtrasCoexist(t *testing.T) {
 	tmp := t.TempDir()
 	moviesDir := filepath.Join(tmp, "movies")
@@ -66,26 +81,22 @@ func TestMoveTitleFileExtrasCoexist(t *testing.T) {
 	r1 := mkRip("rip1", "disc-a-extra")
 	r2 := mkRip("rip2", "disc-b-extra")
 
-	res1, err := MoveTitleFile(r1, moviesDir, moviesDir, "Inception", 2010, "behindthescenes.mkv", false, 0, 0)
+	res1, err := MoveTitleFile(r1, moviesDir, moviesDir, "Inception", 2010, "behindthescenes.mkv", false, 0, 0, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res2, err := MoveTitleFile(r2, moviesDir, moviesDir, "Inception", 2010, "behindthescenes.mkv", false, 0, 0)
-	if err != nil {
-		t.Fatal(err)
+	_, err = MoveTitleFile(r2, moviesDir, moviesDir, "Inception", 2010, "behindthescenes.mkv", false, 0, 0, Options{})
+	var ce CollisionError
+	if !errors.As(err, &ce) {
+		t.Fatalf("second extra err = %v, want CollisionError", err)
 	}
-	if res1.Dest == res2.Dest {
-		t.Fatalf("both extras landed on the same dest: %s", res1.Dest)
-	}
-	b1, _ := os.ReadFile(res1.Dest)
-	b2, _ := os.ReadFile(res2.Dest)
-	if string(b1) != "disc-a-extra" || string(b2) != "disc-b-extra" {
-		t.Errorf("extra contents clobbered: %q / %q", b1, b2)
+	if b, _ := os.ReadFile(res1.Dest); string(b) != "disc-a-extra" {
+		t.Errorf("library extra changed without override: %q", b)
 	}
 }
 
-// H3: TV re-accept of identical series/season/episode lands distinctly.
-func TestMoveTitleFileTVReAcceptDistinct(t *testing.T) {
+// H3: TV re-accept of identical series/season/episode is a collision.
+func TestMoveTitleFileTVReAcceptCollides(t *testing.T) {
 	tmp := t.TempDir()
 	moviesDir := filepath.Join(tmp, "movies")
 
@@ -103,15 +114,12 @@ func TestMoveTitleFileTVReAcceptDistinct(t *testing.T) {
 	r1 := mkRip("rip1", "s1e1")
 	r2 := mkRip("rip2", "s1e1-take2")
 
-	res1, err := MoveTitleFile(r1, moviesDir, moviesDir, "KLOVN", 0, "ep.mkv", false, 1, 1)
-	if err != nil {
+	if _, err := MoveTitleFile(r1, moviesDir, moviesDir, "KLOVN", 0, "ep.mkv", false, 1, 1, Options{}); err != nil {
 		t.Fatal(err)
 	}
-	res2, err := MoveTitleFile(r2, moviesDir, moviesDir, "KLOVN", 0, "ep.mkv", false, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res1.Dest == res2.Dest {
-		t.Fatalf("both TV accepts landed on the same dest: %s", res1.Dest)
+	_, err := MoveTitleFile(r2, moviesDir, moviesDir, "KLOVN", 0, "ep.mkv", false, 1, 1, Options{})
+	var ce CollisionError
+	if !errors.As(err, &ce) {
+		t.Fatalf("re-accept err = %v, want CollisionError", err)
 	}
 }

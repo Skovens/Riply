@@ -63,10 +63,10 @@ func TestMovieTMDBMatchLandsMovieLayout(t *testing.T) {
 
 	rec := doJSON(t, s, http.MethodPost, "/api/drives/0/accept", map[string]any{
 		"provider": "tmdb",
-		"ext_id":  "12345",
-		"title":   "The Mask",
-		"year":    1994,
-		"is_tv":   false,
+		"ext_id":   "12345",
+		"title":    "The Mask",
+		"year":     1994,
+		"is_tv":    false,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("drive accept = %d %s", rec.Code, rec.Body.String())

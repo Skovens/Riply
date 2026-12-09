@@ -160,6 +160,9 @@ internal/config/   — TOML configuration loading and defaults
 internal/drive/    — Drive scanning and state management (NoDisc/Loading/Ready/Ripping/Complete/Error)
 internal/rip/      — MakeMKV integration and rip lifecycle
 internal/naming/   — TMDb API client with rate limiting
+internal/accept/   — Accept (a rip) state machine: queue, execute, accept-title, undo
+internal/placement/ — The Placement decision: movie or TV, which season/episode (one trust order)
+internal/ripressession/ — Self-guarding rip session record (one rip, start to accept)
 internal/move/     — File organization (temp → library)
 internal/sse/      — Server-Sent Events broadcast manager
 internal/metrics/  — Atomic counters (total/active/failed rips)
@@ -185,6 +188,8 @@ web/               — HTML template + static assets, embedded into the binary
 | POST | `/api/rips/{id}/accept` | Accept name, move to library (queued while ripping) |
 | POST | `/api/rips/{id}/accept-title` | Accept a single title from a multi-title rip |
 | POST | `/api/rips/{id}/undo-accept` | Cancel a queued accept |
+| POST | `/api/rips/{id}/resolve-collision` | Answer the Override question of a held Transfer (`{"override": bool}`) |
+| POST | `/api/rips/{id}/cancel-transfer` | Cancel an in-flight Transfer; destination files it created are removed |
 | GET | `/api/search?q=` | Manual TMDb search |
 | GET | `/api/library` | Owned movies/episodes and per-series next-up |
 | POST | `/api/library/scan` | Scan `movies_dir` into library history (202; completion via SSE) |
@@ -209,6 +214,9 @@ web/               — HTML template + static assets, embedded into the binary
 | `rip_failed` | Rip failed |
 | `rip_cancelled` | Rip cancelled by user or shutdown |
 | `rip_accepted` | Moved to library |
+| `transfer_progress` | Accept copying files into the library (percent + speed, keyed on `rip_id`) |
+| `transfer_canceled` | Transfer canceled; destination files it created were removed |
+| `accept_collision` | Destination file already exists; Override question held on the rip's row |
 | `rip_duplicate` | Disc was ripped before; warning toast (never blocks the rip) |
 | `naming_started` | Auto-naming TMDb search started (`startAutoNaming`) |
 | `naming_match` | Auto-naming found a TMDb match (`startAutoNaming`) |

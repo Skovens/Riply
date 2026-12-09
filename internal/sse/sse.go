@@ -11,8 +11,9 @@ import (
 type Event struct {
 	Type     string    `json:"type"`
 	Drive    string    `json:"drive,omitempty"`
+	RipID    int       `json:"rip_id,omitempty"` // for transfer events, which key on a rip's row
 	Message  string    `json:"message,omitempty"`
-	Progress *Progress `json:"progress,omitempty"` // for rip progress events
+	Progress *Progress `json:"progress,omitempty"` // for rip/transfer progress events
 }
 
 // Progress represents rip progress information.

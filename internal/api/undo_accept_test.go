@@ -141,9 +141,7 @@ func TestUndoAcceptAfterCompletionKeepsTerminalState(t *testing.T) {
 		t.Fatalf("undo on completed rip = %d %s, want 409", rec.Code, rec.Body.String())
 	}
 
-	s.mu.Lock()
-	state := s.rips[id].State
-	s.mu.Unlock()
+	state := string(s.rips[id].Snapshot().State)
 	if state == "ripping" {
 		t.Errorf("undo resurrected completed rip as %q", state)
 	}
@@ -179,10 +177,9 @@ func TestUndoAcceptRacesCompletion(t *testing.T) {
 	waitDone(s, id, 5*time.Second)
 	time.Sleep(50 * time.Millisecond)
 
-	s.mu.Lock()
-	state := s.rips[id].State
-	pending := s.rips[id].PendingAccept
-	s.mu.Unlock()
+	snap := s.rips[id].Snapshot()
+	state := string(snap.State)
+	pending := snap.PendingAccept
 
 	if pending != nil {
 		t.Error("undo left a PendingAccept behind")
@@ -224,9 +221,7 @@ func TestUndoAcceptWhileRipRunningRevertsToRipping(t *testing.T) {
 		t.Fatalf("undo-accept = %d %s", rec.Code, rec.Body.String())
 	}
 
-	s.mu.Lock()
-	state := s.rips[id].State
-	s.mu.Unlock()
+	state := string(s.rips[id].Snapshot().State)
 	if state != "ripping" {
 		t.Errorf("state after undo while running = %q, want ripping", state)
 	}
@@ -237,13 +232,11 @@ func TestUndoAcceptWhileRipRunningRevertsToRipping(t *testing.T) {
 func waitState(s *Server, id int, pred func(string) bool, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		s.mu.Lock()
 		sess, ok := s.rips[id]
 		var state string
 		if ok {
-			state = sess.State
+			state = string(sess.Snapshot().State)
 		}
-		s.mu.Unlock()
 		if !ok {
 			return errRipMissing{}
 		}

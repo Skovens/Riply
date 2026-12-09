@@ -26,7 +26,7 @@ func TestMoveTVUsesSeparateTVDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Move(ripTV, moviesDir, tvDir, "KLOVN", "2010", 1, 1)
+	res, err := Move(ripTV, moviesDir, tvDir, "KLOVN", "2010", 1, 1, Options{})
 	if err != nil {
 		t.Fatalf("Move TV = %v", err)
 	}
@@ -41,7 +41,7 @@ func TestMoveTVUsesSeparateTVDir(t *testing.T) {
 		t.Errorf("TV show leaked into moviesDir: %v", err)
 	}
 
-	res, err = Move(ripMovie, moviesDir, tvDir, "The Mask", "1994", 0, 0)
+	res, err = Move(ripMovie, moviesDir, tvDir, "The Mask", "1994", 0, 0, Options{})
 	if err != nil {
 		t.Fatalf("Move movie = %v", err)
 	}
@@ -68,7 +68,7 @@ func TestMoveTitleFileRoutesTVToTVDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := MoveTitleFile(ripDir, moviesDir, tvDir, "KLOVN", 2010, "title_t00.mkv", true, 1, 1)
+	res, err := MoveTitleFile(ripDir, moviesDir, tvDir, "KLOVN", 2010, "title_t00.mkv", true, 1, 1, Options{})
 	if err != nil {
 		t.Fatalf("MoveTitleFile TV = %v", err)
 	}
@@ -82,7 +82,7 @@ func TestMoveTitleFileRoutesTVToTVDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ripDir, "title_t01.mkv"), make([]byte, 1<<20), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err = MoveTitleFile(ripDir, moviesDir, tvDir, "The Mask", 1994, "title_t01.mkv", true, 0, 0)
+	res, err = MoveTitleFile(ripDir, moviesDir, tvDir, "The Mask", 1994, "title_t01.mkv", true, 0, 0, Options{})
 	if err != nil {
 		t.Fatalf("MoveTitleFile movie = %v", err)
 	}

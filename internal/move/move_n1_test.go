@@ -1,6 +1,7 @@
 package move
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ func TestMoveTVSeasonLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := Move(ripDir, moviesDir, moviesDir, "The Test", "2015", 2, 3)
+	result, err := Move(ripDir, moviesDir, moviesDir, "The Test", "2015", 2, 3, Options{})
 	if err != nil {
 		t.Fatalf("Move TV = %v", err)
 	}
@@ -57,9 +58,10 @@ func TestMoveTVSeasonLayout(t *testing.T) {
 	}
 }
 
-// N1: re-accepting an overlapping episode range must not overwrite existing
-// files; uniqueDest appends (Copy N) to the collided episode.
-func TestMoveTVCollisionKeepsBoth(t *testing.T) {
+// N1: re-accepting an overlapping episode range is a collision — the move
+// aborts untouched unless overridden, and the colliding rip's file stays in
+// its rip dir.
+func TestMoveTVCollisionHolds(t *testing.T) {
 	tmp := t.TempDir()
 	moviesDir := filepath.Join(tmp, "movies")
 
@@ -70,7 +72,7 @@ func TestMoveTVCollisionKeepsBoth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip1, "title_t00.mkv"), []byte("first"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip1, moviesDir, moviesDir, "Show", "2020", 1, 1); err != nil {
+	if _, err := Move(rip1, moviesDir, moviesDir, "Show", "2020", 1, 1, Options{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -81,8 +83,10 @@ func TestMoveTVCollisionKeepsBoth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip2, "title_t00.mkv"), []byte("second"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip2, moviesDir, moviesDir, "Show", "2020", 1, 1); err != nil {
-		t.Fatal(err)
+	_, err := Move(rip2, moviesDir, moviesDir, "Show", "2020", 1, 1, Options{})
+	var ce CollisionError
+	if !errors.As(err, &ce) {
+		t.Fatalf("overlapping re-accept err = %v, want CollisionError", err)
 	}
 
 	seasonDir := filepath.Join(moviesDir, "Show (2020)", "Season 1")
@@ -94,19 +98,20 @@ func TestMoveTVCollisionKeepsBoth(t *testing.T) {
 	if string(data) != "first" {
 		t.Errorf("original episode overwritten: %q", data)
 	}
-	matches, _ := filepath.Glob(filepath.Join(seasonDir, "Show - S01E01 - title_t00 (Copy *.mkv"))
-	if len(matches) != 1 {
-		t.Errorf("expected exactly one (Copy N) collision file, got %q", matches)
+	// Nothing moved from the colliding rip: its file stays in the rip dir.
+	if _, err := os.Stat(filepath.Join(rip2, "title_t00.mkv")); err != nil {
+		t.Errorf("colliding episode removed from rip dir: %v", err)
 	}
-	if len(matches) == 1 {
-		data, err = os.ReadFile(matches[0])
-		if err != nil || string(data) != "second" {
-			t.Errorf("collision copy content = %q err %v, want second", data, err)
-		}
+	matches, _ := filepath.Glob(filepath.Join(seasonDir, "Show - S01E01 - title_t00 (Copy *.mkv"))
+	if len(matches) != 0 {
+		t.Errorf("no (Copy N) suffixing anymore, got %q", matches)
 	}
 }
 
 // moveTV keeps the rip dir and reports partial failure (mirrors H2 for movies).
+// The injection goes through the renameFile seam plus an unreadable source,
+// because episodes move through the transfer-controlled path, not the
+// extras' moveFile seam.
 func TestMoveTVPartialFailureKeepsRipDir(t *testing.T) {
 	tmp := t.TempDir()
 	ripDir := filepath.Join(tmp, "rip")
@@ -121,16 +126,22 @@ func TestMoveTVPartialFailureKeepsRipDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	orig := moveFile
-	t.Cleanup(func() { moveFile = orig })
-	moveFile = func(src, dst string) error {
+	origRename := renameFile
+	t.Cleanup(func() { renameFile = origRename })
+	renameFile = func(src, dst string) error {
 		if filepath.Base(src) == "bad.mkv" {
 			return os.ErrPermission
 		}
-		return safeMove(src, dst)
+		return os.Rename(src, dst)
 	}
+	// The copy fallback would still land the file; make its source unreadable
+	// so the episode genuinely fails and stays in the rip dir.
+	if err := os.Chmod(filepath.Join(ripDir, "bad.mkv"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(ripDir, "bad.mkv"), 0o644) })
 
-	result, err := Move(ripDir, moviesDir, moviesDir, "Show", "2020", 1, 1)
+	result, err := Move(ripDir, moviesDir, moviesDir, "Show", "2020", 1, 1, Options{})
 	if err == nil {
 		t.Fatal("expected error for failed episode move")
 	}
@@ -163,7 +174,7 @@ func TestMoveTVMergesIntoExistingShowFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip1, "a.mkv"), []byte("a"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip1, moviesDir, moviesDir, "Show", "2020", 1, 1); err != nil {
+	if _, err := Move(rip1, moviesDir, moviesDir, "Show", "2020", 1, 1, Options{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -174,7 +185,7 @@ func TestMoveTVMergesIntoExistingShowFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip2, "b.mkv"), []byte("b"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip2, moviesDir, moviesDir, "Show", "2020", 2, 1); err != nil {
+	if _, err := Move(rip2, moviesDir, moviesDir, "Show", "2020", 2, 1, Options{}); err != nil {
 		t.Fatal(err)
 	}
 

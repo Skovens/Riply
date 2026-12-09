@@ -4,8 +4,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
+
+	"riply/internal/ripressession"
 )
 
 // Accept-title must act on the clicked row's index, not on whichever pending
@@ -32,19 +33,12 @@ func TestAcceptTitleUsesIndexNotName(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sess := &RipSession{
-		ID:        id,
-		DrivePath: "/dev/sr0",
-		DiscName:  "Inception",
-		State:     "complete",
-		OutputDir: outDir,
-		Done:      make(chan struct{}),
-		acceptMu:  &sync.Mutex{},
-		Titles: []*RipTitle{
-			{SourceFile: "title_t00.mkv", SizeMB: 1, AcceptedName: "Inception", State: "pending"},
-			{SourceFile: "title_t01.mkv", SizeMB: 1, AcceptedName: "Inception", State: "pending"},
-		},
-	}
+	sess := ripressession.New(id, "/dev/sr0", "Inception", "", outDir, 0, nil, make(chan struct{}))
+	sess.MarkComplete()
+	sess.SetPlan("movie", 0, 0, []*ripressession.Title{
+		{SourceFile: "title_t00.mkv", SizeMB: 1, AcceptedName: "Inception", State: "pending"},
+		{SourceFile: "title_t01.mkv", SizeMB: 1, AcceptedName: "Inception", State: "pending"},
+	})
 	close(sess.Done)
 	s.rips[id] = sess
 	moviesDir := s.cfg.MoviesDir
@@ -75,12 +69,10 @@ func TestAcceptTitleUsesIndexNotName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.mu.Lock()
 	states := []string{}
-	for _, tt := range s.rips[id].Titles {
+	for _, tt := range s.rips[id].Snapshot().Titles {
 		states = append(states, tt.State)
 	}
-	s.mu.Unlock()
 
 	if len(moved) != 1 || moved[0] != "title_t01.mkv" {
 		t.Errorf("moved files = %v, want exactly [title_t01.mkv]", moved)
@@ -110,13 +102,12 @@ func TestAcceptTitleUsesIndexNotName(t *testing.T) {
 		t.Fatalf("fallback accept-title = %d %s", rec.Code, rec.Body.String())
 	}
 
-	s.mu.Lock()
+	finalSnap := s.rips[id].Snapshot()
 	finalStates := []string{}
-	for _, tt := range s.rips[id].Titles {
+	for _, tt := range finalSnap.Titles {
 		finalStates = append(finalStates, tt.State)
 	}
-	finalState := s.rips[id].State
-	s.mu.Unlock()
+	finalState := string(finalSnap.State)
 	if finalStates[0] != "accepted" {
 		t.Errorf("fallback name match left row 0 in %q", finalStates[0])
 	}

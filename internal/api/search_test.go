@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"riply/internal/naming"
+	"riply/internal/ripressession"
 )
 
 // H1: handleSearch must not echo upstream error text to the browser. The
@@ -43,14 +44,11 @@ func TestSearchReturnsProviderNeutralResults(t *testing.T) {
 	// field name.
 	s.mu.Lock()
 	s.ripCount = 1
-	s.rips[1] = &RipSession{
-		ID:        1,
-		State:     "complete",
-		OutputDir: t.TempDir(),
-		Match:     &naming.Result{ID: 27205, ExtID: "27205", Provider: "tmdb", Title: "Inception", Year: 2010},
-		MediaType: "movie",
-		DiscName:  "INCEPTION",
-	}
+	sess := ripressession.New(1, "", "INCEPTION", "", t.TempDir(), 0, nil, nil)
+	sess.MarkComplete()
+	sess.SetMatch(&naming.Result{ID: 27205, ExtID: "27205", Provider: "tmdb", Title: "Inception", Year: 2010})
+	sess.SetPlan("movie", 0, 0, nil)
+	s.rips[1] = sess
 	s.mu.Unlock()
 
 	rec := doJSON(t, s, http.MethodGet, "/api/rips", nil)
@@ -75,7 +73,10 @@ func TestHandleSearchTypeRouting(t *testing.T) {
 	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
 	s.namer = naming.New(nil, nil, nil) // no providers → every route errors the same way
 
-	for _, tt := range []struct{ typ string; want int }{
+	for _, tt := range []struct {
+		typ  string
+		want int
+	}{
 		{"", http.StatusInternalServerError},
 		{"movie", http.StatusInternalServerError},
 		{"tv", http.StatusInternalServerError},
