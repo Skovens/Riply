@@ -1,6 +1,7 @@
-package api
+package ripcycle
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -37,20 +38,17 @@ func TestOverLimit(t *testing.T) {
 // TestTempFillLimitBlocksRip: usage above the limit must block startRipForPath
 // with an explanatory error and publish rip_failed — and never register a session.
 func TestTempFillLimitBlocksRip(t *testing.T) {
-	origUsage := diskUsageFn
-	defer func() { diskUsageFn = origUsage }()
-	diskUsageFn = func(string) (uint64, uint64, error) {
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
+	tc.cycle.diskUsageFn = func(string) (uint64, uint64, error) {
 		return 1000, 100, nil // 90% used
 	}
+	tc.cfgSnap.TempFillLimit = 80
+	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
 
-	s, scanner := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-	s.cfg.TempFillLimitPercent = 80
-	scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	sub := tc.cycle.sse.Subscribe()
+	defer tc.cycle.sse.Unsubscribe(sub)
 
-	sub := s.sseMgr.Subscribe()
-	defer s.sseMgr.Unsubscribe(sub)
-
-	if _, err := s.startRipForPath("/dev/sr0"); err == nil {
+	if _, err := tc.cycle.startRipForPath("/dev/sr0"); err == nil {
 		t.Fatal("rip started although temp fill limit exceeded, want block")
 	} else if !strings.Contains(err.Error(), "fill limit") {
 		t.Errorf("error = %v, want fill-limit explanation", err)
@@ -68,48 +66,41 @@ func TestTempFillLimitBlocksRip(t *testing.T) {
 		t.Fatal("no rip_failed event published")
 	}
 
-	s.mu.Lock()
-	count := s.ripCount
-	s.mu.Unlock()
-	if count != 0 {
-		t.Errorf("ripCount = %d, want 0 (blocked rip must not register)", count)
+	if err := assertRipCount(tc.cycle, 0); err != nil {
+		t.Errorf("%v (blocked rip must not register)", err)
 	}
 }
 
 // TestTempFillLimitZeroDisables: limit 0 must never block, whatever usage says.
 func TestTempFillLimitZeroDisables(t *testing.T) {
-	origUsage := diskUsageFn
-	defer func() { diskUsageFn = origUsage }()
-	diskUsageFn = func(string) (uint64, uint64, error) {
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
+	tc.cycle.diskUsageFn = func(string) (uint64, uint64, error) {
 		return 1000, 1, nil // 99.9% used
 	}
+	tc.cfgSnap.TempFillLimit = 0
+	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
 
-	s, scanner := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-	s.cfg.TempFillLimitPercent = 0
-	scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
-
-	if _, err := s.startRipForPath("/dev/sr0"); err != nil {
+	if _, err := tc.cycle.startRipForPath("/dev/sr0"); err != nil {
 		t.Fatalf("rip blocked despite disabled check: %v", err)
 	}
-	waitRipsIdle(s, 5*time.Second) // goroutine must finish before TempDir cleanup
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil { // goroutine must finish before TempDir cleanup
+		t.Fatal(err)
+	}
 }
 
 // TestMoveFillLimitBlocksAccept: an over-limit destination must reject the
-// accept with 507, publish rip_failed, and leave the rip output in place.
+// move with the fill-limit error and publish rip_failed.
 func TestMoveFillLimitBlocksAccept(t *testing.T) {
-	origUsage, origSize := diskUsageFn, dirSizeFn
-	defer func() { diskUsageFn, dirSizeFn = origUsage, origSize }()
-	diskUsageFn = func(string) (uint64, uint64, error) {
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
+	tc.cycle.diskUsageFn = func(string) (uint64, uint64, error) {
 		return 1000, 50, nil // 95% used
 	}
-	dirSizeFn = func(string) (uint64, error) {
+	tc.cycle.dirSizeFn = func(string) (uint64, error) {
 		return 100, nil // would push to 105%
 	}
+	tc.cfgSnap.MoveFillLimit = 95
 
-	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-	s.cfg.MoveFillLimitPercent = 95
-
-	if err := s.checkMoveFillLimit("/dev/sr0", s.cfg.MoviesDir, s.cfg.TempDir); err == nil {
+	if err := tc.cycle.checkMoveFillLimit("/dev/sr0", tc.moviesDir, tc.tempDir); err == nil {
 		t.Fatal("move not blocked although destination fill limit exceeded")
 	}
 }
@@ -117,18 +108,37 @@ func TestMoveFillLimitBlocksAccept(t *testing.T) {
 // TestFillLimitUnknownUsageProceeds: an unavailable usage query must never
 // block (unknown ≠ full).
 func TestFillLimitUnknownUsageProceeds(t *testing.T) {
-	origUsage := diskUsageFn
-	defer func() { diskUsageFn = origUsage }()
-	diskUsageFn = func(string) (uint64, uint64, error) {
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
+	tc.cycle.diskUsageFn = func(string) (uint64, uint64, error) {
 		return 0, 0, fmt.Errorf("statfs unavailable")
 	}
+	tc.cfgSnap.TempFillLimit = 80
+	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
 
-	s, scanner := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-	s.cfg.TempFillLimitPercent = 80
-	scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
-
-	if _, err := s.startRipForPath("/dev/sr0"); err != nil {
+	if _, err := tc.cycle.startRipForPath("/dev/sr0"); err != nil {
 		t.Fatalf("rip blocked on unknown usage: %v", err)
 	}
-	waitRipsIdle(s, 5*time.Second) // goroutine must finish before TempDir cleanup
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil { // goroutine must finish before TempDir cleanup
+		t.Fatal(err)
+	}
+}
+
+// The shutdown wait must not hang on a blocked rip: the WaitGroup count is
+// added only after every early return, so a fill-limit block never registers.
+func TestBlockedRipNeverRegistersWithShutdown(t *testing.T) {
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
+	tc.cycle.diskUsageFn = func(string) (uint64, uint64, error) {
+		return 1000, 100, nil // 90% used
+	}
+	tc.cfgSnap.TempFillLimit = 80
+	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+
+	if _, err := tc.cycle.startRipForPath("/dev/sr0"); err == nil {
+		t.Fatal("expected fill-limit block")
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := tc.cycle.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("shutdown blocked on a rip that never registered: %v", err)
+	}
 }

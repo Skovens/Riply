@@ -110,8 +110,9 @@ func main() {
 	eventCh := make(chan drive.DiscEvent, 64)
 	go poller.Run(ctx, eventCh)
 
-	// Feed events to scanner and handle disc title lookup
-	go drive.NewEventLoop(ctx, scanner, ripper, sseMgr, server, eventCh).Run()
+	// Feed events to scanner and handle disc title lookup. The ripcycle
+	// module is the event loop's one application hook.
+	go drive.NewEventLoop(ctx, scanner, ripper, sseMgr, server.Cycle(), eventCh).Run()
 
 	// Start HTTP server
 	addr := net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort))

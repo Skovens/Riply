@@ -5,9 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"riply/internal/naming"
-	"riply/internal/ripressession"
 )
 
 // doRaw sends raw bytes to a path through the registered routes.
@@ -24,19 +21,10 @@ func doRaw(t *testing.T, s *Server, method, path string, body []byte) *httptest.
 
 // M7 table: oversized bodies rejected 400 (documented choice), malformed
 // required bodies rejected 400, and the optional Accept bodies keep working
-// with no body (frontend sends none) or with a valid one.
+// with no body (frontend sends none) or with a valid one. Decoding happens
+// before any session lookup, so no rip is needed to pin the mapping.
 func TestBodyLimitsAndDecodeErrors(t *testing.T) {
 	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-
-	// Seed a complete session so accept-style endpoints reach body handling.
-	s.mu.Lock()
-	s.ripCount++
-	id := s.ripCount
-	sess := ripressession.New(id, "/dev/sr0", "Inception", "", t.TempDir(), 0, nil, make(chan struct{}))
-	sess.MarkComplete()
-	close(sess.Done)
-	s.rips[id] = sess
-	s.mu.Unlock()
 
 	huge := bytes.Repeat([]byte("a"), 4<<20) // 4 MiB > 2 MiB cap
 
@@ -70,8 +58,7 @@ func TestBodyLimitsAndDecodeErrors(t *testing.T) {
 	// Empty body: optional endpoints must still work (app.js POSTs accept
 	// without a body); required endpoints reject with 400.
 	t.Run("empty optional accept works", func(t *testing.T) {
-		sess.SetMatch(&naming.Result{ID: 1, Title: "Inception", Year: 2010})
-		rec := doRaw(t, s, http.MethodPost, "/api/rips/"+itoa(id)+"/accept", nil)
+		rec := doRaw(t, s, http.MethodPost, "/api/rips/999/accept", nil)
 		// Not 400: empty body is legal here. The move may fail deeper for
 		// environmental reasons, but the body must not be the reason.
 		if rec.Code == http.StatusBadRequest {

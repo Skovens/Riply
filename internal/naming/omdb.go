@@ -27,8 +27,8 @@ func newOMDBProvider(apiKey string) *omdbProvider {
 	}}
 }
 
-func (p *omdbProvider) Name() string    { return "omdb" }
-func (p *omdbProvider) Enabled() bool   { return p.hasKey() }
+func (p *omdbProvider) Name() string         { return "omdb" }
+func (p *omdbProvider) Enabled() bool        { return p.hasKey() }
 func (p *omdbProvider) SetAPIKey(key string) { p.setAPIKey(key) }
 
 // omdbNA maps OMDb's literal "N/A" placeholder values (missing poster etc.)

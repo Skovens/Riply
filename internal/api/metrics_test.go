@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
 	"testing"
 	"time"
 
@@ -39,23 +37,8 @@ func (failingRipper) Version() string { return "test" }
 func TestFailedRipIncrementsFailedRips(t *testing.T) {
 	s, _ := newRipServer(t, failingRipper{})
 
-	id := startRipViaAPI(t, s)
-	if err := waitState(s, id, func(st string) bool { return st == "error" }, 5*time.Second); err != nil {
-		t.Fatalf("rip never errored: %v", err)
-	}
-	waitDone(s, id, 2*time.Second)
-
-	rec := doJSON(t, s, http.MethodGet, "/api/metrics", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("metrics status = %d", rec.Code)
-	}
-	var m map[string]int64
-	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
-		t.Fatal(err)
-	}
-	if m["failed_rips"] != 1 {
-		t.Errorf("failed_rips = %d, want 1", m["failed_rips"])
-	}
+	startRipViaAPI(t, s)
+	m := waitMetrics(t, s, func(m map[string]int64) bool { return m["failed_rips"] == 1 }, 5*time.Second)
 	if m["active_rips"] != 0 {
 		t.Errorf("active_rips = %d, want 0", m["active_rips"])
 	}
@@ -69,18 +52,9 @@ func TestFailedRipIncrementsFailedRips(t *testing.T) {
 func TestSuccessfulRipDoesNotIncrementFailedRips(t *testing.T) {
 	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
 
-	id := startRipViaAPI(t, s)
-	if err := waitState(s, id, func(st string) bool { return st == "complete" }, 5*time.Second); err != nil {
-		t.Fatalf("rip never completed: %v", err)
-	}
-	waitDone(s, id, 2*time.Second)
-
-	rec := doJSON(t, s, http.MethodGet, "/api/metrics", nil)
-	var m map[string]int64
-	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
-		t.Fatal(err)
-	}
-	if m["successful_rips"] != 1 || m["failed_rips"] != 0 {
-		t.Errorf("metrics = %v, want successful=1 failed=0", m)
+	startRipViaAPI(t, s)
+	m := waitMetrics(t, s, func(m map[string]int64) bool { return m["successful_rips"] == 1 }, 5*time.Second)
+	if m["failed_rips"] != 0 {
+		t.Errorf("metrics = %v, want failed=0", m)
 	}
 }

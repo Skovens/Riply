@@ -1,5 +1,9 @@
 # Glossary
 
+## Rip cycle
+
+Everything that happens between "a disc is ready in a drive" and "the rip's files are in the library or the user answered the last question on its row": naming the disc, ripping with live progress, the classification and placement decisions, the queued accept, and the drive being freed (including auto-eject). One module owns the whole cycle; the drive event loop reports disc facts to it and the HTTP handlers send it user decisions, but neither re-implements any of its rules. Contrast with **Accept (a rip)** (the move-into-library state machine it calls, not part of the cycle module) and **Rip session (record)** (the per-rip record it owns many of).
+
 ## Existing (title)
 
 A media file found on disk (in `movies_dir` / `tv_shows_dir`) by a library scan that Riply never ripped itself. Stored as a library entry with source "scan". Contrast with **Ripped (title)**.

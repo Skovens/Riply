@@ -1,4 +1,4 @@
-package api
+package ripcycle
 
 import (
 	"context"
@@ -7,10 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"riply/internal/config"
-	"riply/internal/drive"
 	"riply/internal/library"
-	"riply/internal/metrics"
 	"riply/internal/sse"
 )
 
@@ -30,11 +27,7 @@ func TestDuplicateWarningHashBeatsName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	scanner := drive.New()
-	scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DriveDiscovered, Path: "/dev/sr9"})
-	scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DiscInserted, Path: "/dev/sr9"})
-	sseMgr := sse.New()
-	s := New(config.Default(), filepath.Join(t.TempDir(), "config.toml"), scanner, nil, nil, sseMgr, &metrics.Metrics{}, st)
+	tc := newTestCycleWithLib(t, nil, st)
 
 	// expectNext reads one event from an already-subscribed sub.
 	expectNext := func(t *testing.T, sub *sse.Subscriber, wantType, contains string) {
@@ -62,17 +55,20 @@ func TestDuplicateWarningHashBeatsName(t *testing.T) {
 	}
 
 	// Hash match: warns despite the generic name.
-	sub1 := sseMgr.Subscribe()
-	go s.duplicateWarning(context.Background(), "/dev/sr9", "DVD_VIDEO", "hash-a")
+	sub1 := tc.cycle.sse.Subscribe()
+	defer tc.cycle.sse.Unsubscribe(sub1)
+	go tc.cycle.duplicateWarning(context.Background(), "/dev/sr9", "DVD_VIDEO", "hash-a")
 	expectNext(t, sub1, "rip_duplicate", "hash match")
 
 	// Same generic name, different disc: silent.
-	sub2 := sseMgr.Subscribe()
-	s.duplicateWarning(context.Background(), "/dev/sr9", "DVD_VIDEO", "hash-b")
+	sub2 := tc.cycle.sse.Subscribe()
+	defer tc.cycle.sse.Unsubscribe(sub2)
+	tc.cycle.duplicateWarning(context.Background(), "/dev/sr9", "DVD_VIDEO", "hash-b")
 	expectSilent(t, sub2)
 
 	// No hash available: name-based fallback still warns.
-	sub3 := sseMgr.Subscribe()
-	go s.duplicateWarning(context.Background(), "/dev/sr9", "dvd_video", "")
+	sub3 := tc.cycle.sse.Subscribe()
+	defer tc.cycle.sse.Unsubscribe(sub3)
+	go tc.cycle.duplicateWarning(context.Background(), "/dev/sr9", "dvd_video", "")
 	expectNext(t, sub3, "rip_duplicate", "")
 }

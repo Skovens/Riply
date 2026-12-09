@@ -1,0 +1,305 @@
+// Package ripcycle owns the rip lifecycle: the session registry, the
+// naming-position store (auto-naming match, pre-rip drive accept), autorip
+// gating, the completion pipeline (classify → fallback naming search →
+// placement → titles → queued accept → drive state → metrics → SSE), the
+// eject choreography, and shutdown. It is a deep module with three entry
+// points, in decreasing call frequency:
+//
+//   - Disc (drive face): the internal/drive event loop's single hook,
+//     replacing the six-method DiscHooks. Physical work stays in drive;
+//     ripcycle reacts to disc facts.
+//   - Apply (command face): every HTTP verb that touches rip state is one
+//     command; handlers decode JSON and map outcomes.
+//   - Shutdown (lifecycle face): the whole graceful stop.
+//
+// internal/accept stays a separate module ripcycle is the only caller of;
+// internal/ripressession stays a self-guarding record. Neither leaks
+// through ripcycle's interface.
+//
+// Config is never cached: every decision (dirs for a move, autorip
+// defaults, fill limits) reads Deps.Cfg at decision time, so a concurrent
+// config PUT cannot race a move. Lock order: cfg mutex → cycle mutex →
+// session AcceptMu → record lock, never reversed; rate-limited provider
+// searches always run outside the cycle lock.
+package ripcycle
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+
+	"riply/internal/accept"
+	"riply/internal/drive"
+	"riply/internal/library"
+	"riply/internal/metrics"
+	"riply/internal/move"
+	"riply/internal/naming"
+	"riply/internal/rip"
+	"riply/internal/ripressession"
+	"riply/internal/sse"
+)
+
+// Deps are injected once; nothing here changes while ripcycle runs. Ripper,
+// Namer and Lib may be nil (MakeMKV missing, naming disabled, history
+// disabled) — every use guards for it, exactly as before the extraction.
+type Deps struct {
+	// Cfg returns a fresh snapshot of the config fields ripcycle reads.
+	// The implementation takes the caller's config lock; callers must not
+	// hold that lock across Apply/Disc.
+	Cfg     func() Snapshot
+	Scanner *drive.Scanner // drive state machine; owned by drive
+	Ripper  rip.Ripper
+	Namer   *naming.Chain
+	Lib     *library.Store
+	SSE     *sse.Manager
+	Metrics *metrics.Metrics
+}
+
+// Snapshot is the point-in-time config read ripcycle makes per decision.
+type Snapshot struct {
+	TempDir, MoviesDir, TVDir string
+	AutoSequence, AutoRip     bool
+	TempFillLimit             int
+	MoveFillLimit             int
+	MinTitleLength            int
+}
+
+// Cycle owns the rip lifecycle behind the three entry points.
+type Cycle struct {
+	cfg     func() Snapshot
+	scanner *drive.Scanner
+	ripper  rip.Ripper
+	namer   *naming.Chain
+	sse     *sse.Manager
+	metrics *metrics.Metrics
+	lib     *library.Store
+
+	// accepts owns the Accept (a rip) state machine; constructed and owned
+	// here — the fill-limit policy and the auto-eject hook are ripcycle
+	// concerns supplied as the coordinator's seams.
+	accepts *accept.Coordinator
+
+	baseCtx    context.Context
+	cancelBase context.CancelFunc
+
+	// ripMu serialises wg.Add against Wait during shutdown: a count added
+	// before shutdown's Wait would leak and stall Shutdown for its whole
+	// deadline.
+	ripMu        sync.Mutex
+	wg           sync.WaitGroup
+	shuttingDown atomic.Bool
+
+	// manualRipStarted is set true by the first manual StartRip. Until then
+	// autorip is a no-op so Riply does not auto-rip a disc that was already
+	// in the tray at startup.
+	manualRipStarted atomic.Bool
+
+	// mu guards the session registry and the naming-position store. Never
+	// held across a provider search, a move, or an eject.
+	mu                  sync.Mutex
+	rips                map[int]*ripressession.Session
+	ripCount            int
+	providerMatches     map[string]naming.Result // drivePath → best naming match (auto-naming or manual rename)
+	driveAccepts        map[string]driveAccept   // drivePath → pre-rip accept
+	lastAutoEjectedDisc map[string]string        // drivePath → re-rip guard
+
+	// diskUsageFn/dirSizeFn are the fill-limit test seams; tests override
+	// them instead of depending on real filesystem usage.
+	diskUsageFn func(string) (uint64, uint64, error)
+	dirSizeFn   func(string) (uint64, error)
+}
+
+// driveAccept is a pre-rip drive-level accept. Season/Episode (N1) carry an
+// explicit TV position from the accept request; 0 means unset.
+type driveAccept struct {
+	result  naming.Result
+	season  int
+	episode int
+}
+
+// New builds the Cycle with its own base context, WaitGroup and registry.
+func New(deps Deps) *Cycle {
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &Cycle{
+		cfg:                 deps.Cfg,
+		scanner:             deps.Scanner,
+		ripper:              deps.Ripper,
+		namer:               deps.Namer,
+		sse:                 deps.SSE,
+		metrics:             deps.Metrics,
+		lib:                 deps.Lib,
+		rips:                make(map[int]*ripressession.Session),
+		providerMatches:     make(map[string]naming.Result),
+		driveAccepts:        make(map[string]driveAccept),
+		lastAutoEjectedDisc: make(map[string]string),
+		baseCtx:             ctx,
+		cancelBase:          cancel,
+	}
+	// diskUsageFn/dirSizeFn are the fill-limit test seams; they default to
+	// the real probes and are overridden per-Cycle in tests.
+	c.diskUsageFn = move.DiskUsage
+	c.dirSizeFn = move.DirSize
+	// The coordinator owns the whole Accept pipeline; the fill-limit policy
+	// and auto-eject stay here — they are config/drive concerns, not accept
+	// concerns.
+	c.accepts = accept.NewCoordinator(ctx, deps.Lib, deps.SSE, c.checkMoveFillLimit, c.maybeAutoEject)
+	return c
+}
+
+// Error sentinels with the exact messages the HTTP layer answers with.
+// Everything accept- or move-shaped passes through unwrapped
+// (accept.ErrAlreadyAccepted, ErrRipFailed, ErrNoQueuedAccept,
+// move.CollisionError, move.ErrCanceled, accept.FillLimitError) so the
+// handler status mapping is unchanged.
+var (
+	// ErrNoDiscReady → 409: the drive is not StateReady.
+	ErrNoDiscReady = errors.New("no disc ready")
+	// ErrRipActive → 409: a rip is running on that drive; accept the rip row.
+	ErrRipActive = errors.New("rip in progress, use /api/rips/{id}/accept")
+	// ErrNotFound → 404: unknown rip id.
+	ErrNotFound = errors.New("rip not found")
+	// ErrRipNotActive → 409: the rip exists but is no longer running.
+	ErrRipNotActive = errors.New("rip is not running")
+	// ErrShuttingDown → 409: shutdown began; no new rips.
+	ErrShuttingDown = errors.New("shutting down")
+	// ErrNoSuggestion → 400: drive accept with neither request nor stored title.
+	ErrNoSuggestion = errors.New("no naming suggestion available")
+)
+
+// Command is one rip-touching user action — one per HTTP verb today; a CLI
+// or tray front-end enters through the same sealed set.
+type Command interface{ isCommand() }
+
+type (
+	// StartRip starts a manual rip; it sets the autorip gate (manualRipStarted).
+	StartRip struct{ DrivePath string }
+	// CancelRip cancels an active rip by id.
+	CancelRip struct{ Rip int }
+	// Eject cancels an active rip (≤15s wait), clears the drive accept and
+	// physically ejects.
+	Eject struct{ DrivePath string }
+	// SetName sets a canonical name for a drive: it wins over the auto-match
+	// and clears a pending drive accept.
+	SetName struct {
+		DrivePath string
+		Match     naming.Result
+	}
+	// AcceptDrive accepts a naming suggestion for a drive before/without a rip.
+	AcceptDrive struct {
+		DrivePath string
+		Req       accept.Request
+	}
+	// UndoDriveAccept cancels a pre-accepted name for a drive; idempotent.
+	UndoDriveAccept struct{ DrivePath string }
+	// Accept accepts a rip's naming suggestion and moves to the library;
+	// while the rip runs it queues.
+	Accept struct {
+		Rip int
+		Req accept.Request
+	}
+	// AcceptTitle accepts a single title from a multi-title rip.
+	AcceptTitle struct {
+		Rip int
+		Req accept.TitleRequest
+	}
+	// UndoAccept cancels a queued accept.
+	UndoAccept struct{ Rip int }
+	// ResolveCollision answers the Override question a held Transfer waits on.
+	ResolveCollision struct {
+		Rip      int
+		Override bool
+	}
+	// CancelTransfer cancels the session's in-flight Transfer.
+	CancelTransfer struct{ Rip int }
+)
+
+func (StartRip) isCommand()         {}
+func (CancelRip) isCommand()        {}
+func (Eject) isCommand()            {}
+func (SetName) isCommand()          {}
+func (AcceptDrive) isCommand()      {}
+func (UndoDriveAccept) isCommand()  {}
+func (Accept) isCommand()           {}
+func (AcceptTitle) isCommand()      {}
+func (UndoAccept) isCommand()       {}
+func (ResolveCollision) isCommand() {}
+func (CancelTransfer) isCommand()   {}
+
+// Reply is a closed union — exactly one variant per command outcome class.
+type Reply interface{ isReply() }
+
+type (
+	// Started carries the new rip id (StartRip).
+	Started struct{ Rip int }
+	// Queued reports a queued accept (Accept on a running rip); Updated
+	// distinguishes a first queue from a queued-request update.
+	Queued struct{ Updated bool }
+	// Moved carries an executed accept (Accept / ResolveCollision) or the
+	// destination of a single title (AcceptTitle). Result is nil when a
+	// collision override was declined — nothing moved.
+	Moved struct {
+		Result *move.MoveResult
+		Dest   string
+	}
+	// Collided reports an Accept whose move was refused by existing
+	// destination files; the Override question is now held on the rip row.
+	Collided struct{ Paths []string }
+	// Accepted carries the resolved drive-accept title (AcceptDrive).
+	Accepted struct{ Title string }
+	// Done reports a completed cancel / undo / eject / transfer-cancel.
+	Done struct{}
+)
+
+func (Started) isReply()  {}
+func (Queued) isReply()   {}
+func (Moved) isReply()    {}
+func (Collided) isReply() {}
+func (Accepted) isReply() {}
+func (Done) isReply()     {}
+
+// Apply executes one user command to completion. ctx bounds only this call
+// (Eject waits ≤15s for the rip goroutine). Long pipelines run under
+// ripcycle's own bookkeeping, never the caller's.
+func (c *Cycle) Apply(ctx context.Context, cmd Command) (Reply, error) {
+	switch cmd := cmd.(type) {
+	case StartRip:
+		return c.startRip(cmd.DrivePath)
+	case CancelRip:
+		return c.cancelRip(cmd.Rip)
+	case Eject:
+		return c.eject(ctx, cmd.DrivePath)
+	case SetName:
+		return c.setName(cmd.DrivePath, cmd.Match)
+	case AcceptDrive:
+		return c.acceptDrive(cmd.DrivePath, cmd.Req)
+	case UndoDriveAccept:
+		return c.undoDriveAccept(cmd.DrivePath)
+	case Accept:
+		return c.acceptRip(cmd.Rip, cmd.Req)
+	case AcceptTitle:
+		return c.acceptTitle(cmd.Rip, cmd.Req)
+	case UndoAccept:
+		return c.undoAccept(cmd.Rip)
+	case ResolveCollision:
+		return c.resolveCollision(cmd.Rip, cmd.Override)
+	case CancelTransfer:
+		return c.cancelTransfer(cmd.Rip)
+	}
+	return nil, nil
+}
+
+// session returns the session with the given id.
+func (c *Cycle) session(id int) (*ripressession.Session, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	session, ok := c.rips[id]
+	return session, ok
+}
+
+// dirs snapshots the destination directories from the live config so a
+// concurrent config PUT cannot race the move.
+func (c *Cycle) dirs() accept.Dirs {
+	snap := c.cfg()
+	return accept.Dirs{MoviesDir: snap.MoviesDir, TVDir: snap.TVDir}
+}
