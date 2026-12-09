@@ -16,6 +16,14 @@ A library entry whose `output_path` file no longer exists on disk at scan time. 
 
 Moving a completed rip's files into the library under a chosen naming match. The moved files are recorded as Ripped (title) entries. A drive-level accept happens before or without a rip and only fixes the naming position; the Accept itself always happens on a rip that has finished writing.
 
+## Transfer
+
+The copy phase of an Accept: when the rip's working folder and the library live on different disks, each file's bytes are copied across (slow, shows live progress on the rip's row); when they share a disk, the Transfer is an instant rename and no progress is shown.
+
+## Override (a Transfer)
+
+The answer to the collision question: a Transfer whose destination file already exists never overwrites silently. A manual accept asks (Override — replace the existing file, or Don't accept — nothing moves, the question stays on the rip's row); a Queued accept holds the question there while the ripping queue moves on. Canceling a Transfer removes everything it placed in the library so a re-accept starts from zero.
+
 ## Queued accept
 
 An Accept recorded while the rip is still running. It is held on the rip session and executed automatically once the rip completes, using the match and TV position recorded at queue time.

@@ -276,6 +276,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/rips/{id}/accept", s.handleAccept)
 	mux.HandleFunc("POST /api/rips/{id}/accept-title", s.handleAcceptTitle)
 	mux.HandleFunc("POST /api/rips/{id}/undo-accept", s.handleUndoAccept)
+	mux.HandleFunc("POST /api/rips/{id}/resolve-collision", s.handleResolveCollision)
+	mux.HandleFunc("POST /api/rips/{id}/cancel-transfer", s.handleCancelTransfer)
 	mux.HandleFunc("GET /api/search", s.handleSearch)
 	mux.HandleFunc("GET /api/library", s.handleGetLibrary)
 	mux.HandleFunc("POST /api/library/scan", s.handleScanLibrary)
@@ -644,6 +646,16 @@ func (s *Server) startRipForPath(drivePath string) (*ripressession.Session, erro
 				var fle accept.FillLimitError
 				if errors.As(err, &fle) {
 					return
+				}
+				var ce move.CollisionError
+				if errors.As(err, &ce) {
+					// A held Transfer keeps the Override question on the rip
+					// row; the ripping queue moves on and the drive still
+					// frees up (eject now, not on accept success — the rip
+					// itself is complete and its files are safely on disk).
+					s.maybeAutoEject(drivePath, discName)
+					// Fall through: the completion bookkeeping below
+					// proceeds exactly as before the hold existed.
 				}
 				// Move failure: no state change; the completion bookkeeping
 				// below proceeds exactly as before the coordinator existed.
@@ -1184,10 +1196,25 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request) {
 
 	outcome, result, err := s.accepts.Handle(session, req, s.dirs())
 	if err != nil {
+		var ce move.CollisionError
+		if errors.As(err, &ce) {
+			// 409 with the colliding paths: the rip row now holds the
+			// Override question; the frontend re-renders it from the
+			// session's collision field.
+			w.WriteHeader(http.StatusConflict)
+			writeJSON(w, map[string]any{
+				"collision": ce.Paths,
+				"message":   "Destination file(s) already exist — override?",
+			})
+			return
+		}
 		mapAcceptError(w, err)
 		return
 	}
 	switch outcome {
+	case accept.OutcomeCollision:
+		w.WriteHeader(http.StatusConflict)
+		writeJSON(w, map[string]string{"message": "Destination file(s) already exist — override?"})
 	case accept.OutcomeQueued:
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, map[string]string{
@@ -1260,7 +1287,19 @@ func (s *Server) handleAcceptTitle(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ripressession.ErrTitleIndex), errors.Is(err, ripressession.ErrTitleNotFound):
 			http.Error(w, err.Error(), http.StatusNotFound)
+		case errors.Is(err, move.ErrCanceled):
+			http.Error(w, err.Error(), http.StatusConflict)
 		default:
+			var ce move.CollisionError
+			if errors.As(err, &ce) {
+				// Nothing moved; the frontend asks whether to override.
+				w.WriteHeader(http.StatusConflict)
+				writeJSON(w, map[string]any{
+					"collision": ce.Paths,
+					"message":   "Destination file already exists — override?",
+				})
+				return
+			}
 			var fle accept.FillLimitError
 			if errors.As(err, &fle) {
 				http.Error(w, err.Error(), http.StatusInsufficientStorage)
@@ -1296,6 +1335,76 @@ func (s *Server) handleUndoAccept(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]string{"status": "ok", "message": "Accept cancelled, rip will continue"})
+}
+
+// handleResolveCollision answers the Override question a held Transfer is
+// waiting on: override=true executes the held request with the colliding
+// files replaced; override=false drops it — nothing ever moved.
+func (s *Server) handleResolveCollision(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid rip ID", http.StatusBadRequest)
+		return
+	}
+
+	var body struct {
+		Override bool `json:"override"`
+	}
+	if !decodeJSON(w, r, &body, true) {
+		return
+	}
+
+	s.mu.Lock()
+	session, ok := s.rips[id]
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "rip not found", http.StatusNotFound)
+		return
+	}
+
+	result, err := s.accepts.ResolveCollision(session, body.Override, s.dirs())
+	if err != nil {
+		switch {
+		case errors.Is(err, accept.ErrNoCollision), errors.Is(err, accept.ErrNoQueuedAccept),
+			errors.Is(err, move.ErrCanceled):
+			http.Error(w, err.Error(), http.StatusConflict)
+		default:
+			var fle accept.FillLimitError
+			if errors.As(err, &fle) {
+				http.Error(w, err.Error(), http.StatusInsufficientStorage)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	if result == nil {
+		writeJSON(w, map[string]string{"status": "declined", "message": "Accept dropped, files untouched"})
+		return
+	}
+	writeJSON(w, result)
+}
+
+// handleCancelTransfer cancels the session's in-flight Transfer: the mover
+// stops, removes what it created, and the rip returns to unaccepted.
+func (s *Server) handleCancelTransfer(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid rip ID", http.StatusBadRequest)
+		return
+	}
+
+	s.mu.Lock()
+	session, ok := s.rips[id]
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "rip not found", http.StatusNotFound)
+		return
+	}
+
+	s.accepts.CancelTransfer(session)
+	w.WriteHeader(http.StatusAccepted)
+	writeJSON(w, map[string]string{"status": "canceling", "message": "Transfer cancel requested"})
 }
 
 // handleSearch allows manual metadata search. The optional `type` query

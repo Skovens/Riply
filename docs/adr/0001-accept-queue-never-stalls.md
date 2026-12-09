@@ -29,3 +29,14 @@ blocks a rip or an accept.
   deliberate.
 - Any future change that makes the auto-accept path block on a missing
   decision contradicts this ADR and must revisit it first.
+
+## Exception: destination collisions hold the Transfer, not the queue
+
+An accept whose destination file already exists never overwrites silently
+and never auto-suffixes. The Transfer is held: the Override question
+(replace the existing file, or don't accept) stays on the rip's row in the
+finished-rips list. The *ripping* queue is unaffected — the next disc rips
+immediately — and with Autorip enabled the drive still ejects right after
+the rip completes (the rip's files are safely on disk), with the usual
+same-disc re-rip guard. Eject-on-completion in this path deliberately
+replaces the normal eject-on-accept-success.

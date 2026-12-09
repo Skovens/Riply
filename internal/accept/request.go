@@ -22,6 +22,9 @@ type Request struct {
 	IsTV      bool   `json:"is_tv"`
 	TvSeason  int    `json:"tv_season"`
 	TvEpisode int    `json:"tv_episode"`
+	// Override answers the collision question: replace existing destination
+	// files. A collision without it holds the request on the session.
+	Override bool `json:"override"`
 }
 
 // MaxPosition bounds accepted season/episode values (M8); negative or
@@ -80,6 +83,9 @@ type TitleRequest struct {
 	TvSeason  int            `json:"tv_season,omitempty"`
 	TvEpisode int            `json:"tv_episode,omitempty"`
 	Match     *naming.Result `json:"match,omitempty"`
+	// Override replaces an existing destination file; without it a
+	// collision answers 409 with the colliding path.
+	Override bool `json:"override"`
 }
 
 // Validate rejects positions outside [0, MaxPosition].
@@ -114,6 +120,9 @@ type Input struct {
 	// carries no explicit TV signal.
 	Guess       placement.Guess
 	RequestIsTV bool
+	// Override replaces existing destination files (the collision
+	// question's answer); false makes any collision a CollisionError.
+	Override bool
 	// OverrideSeason/OverrideEpisode are explicit request positions (N1);
 	// 0 means "not specified".
 	OverrideSeason  int
@@ -143,6 +152,10 @@ const (
 	// OutcomeUpdated: the rip was already queued; the queued request was
 	// replaced (202).
 	OutcomeUpdated
+	// OutcomeCollision: destination files already exist and nothing moved;
+	// the request is held on the session with the colliding paths until
+	// ResolveCollision answers the Override question (409 in the shell).
+	OutcomeCollision
 )
 
 // Error sentinels with the exact messages the HTTP layer answers with.
@@ -155,4 +168,6 @@ var (
 	ErrRipFailed = errors.New("rip failed, cannot accept")
 	// ErrNoQueuedAccept → 409.
 	ErrNoQueuedAccept = errors.New("no queued accept to undo")
+	// ErrNoCollision → 409; nothing is held for the session.
+	ErrNoCollision = errors.New("no collision to resolve")
 )

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"riply/internal/library"
@@ -42,6 +43,20 @@ type Coordinator struct {
 	sse         *sse.Manager
 	fillLimit   func(drivePath, destRoot, ripDir string) error
 	afterAccept func(drivePath, discName string)
+
+	// transfers tracks the in-flight Transfer per session so the HTTP shell
+	// can cancel it (POST /cancel-transfer). Keyed by session pointer.
+	mu        sync.Mutex
+	transfers map[*ripressession.Session]*transferHandle
+}
+
+// transferHandle is one in-flight Transfer's cancel handle plus the state
+// the progress publisher needs to compute speed. The cancel func is read
+// from any goroutine; the byte bookkeeping is owned by the mover.
+type transferHandle struct {
+	cancel    context.CancelFunc
+	lastSent  time.Time
+	lastBytes int64
 }
 
 // NewCoordinator wires a coordinator. ctx is the long-lived server context
@@ -49,7 +64,14 @@ type Coordinator struct {
 func NewCoordinator(ctx context.Context, lib *library.Store, sseMgr *sse.Manager,
 	fillLimit func(drivePath, destRoot, ripDir string) error,
 	afterAccept func(drivePath, discName string)) *Coordinator {
-	return &Coordinator{ctx: ctx, lib: lib, sse: sseMgr, fillLimit: fillLimit, afterAccept: afterAccept}
+	return &Coordinator{
+		ctx:         ctx,
+		lib:         lib,
+		sse:         sseMgr,
+		fillLimit:   fillLimit,
+		afterAccept: afterAccept,
+		transfers:   make(map[*ripressession.Session]*transferHandle),
+	}
 }
 
 // Handle processes an accept request against a session: a request naming a
@@ -106,6 +128,7 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 		Match:           match,
 		Guess:           placement.Guess(snap.Classification),
 		RequestIsTV:     req.IsTV,
+		Override:        req.Override,
 		OverrideSeason:  req.TvSeason,
 		OverrideEpisode: req.TvEpisode,
 		MoviesDir:       dirs.MoviesDir,
@@ -115,6 +138,27 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 	logger.Info("Rip accepted", "id", sess.ID, "title", match.Title, "year", match.Year)
 
 	result, err := c.Execute(sess, in)
+	if err != nil {
+		var ce move.CollisionError
+		if errors.As(err, &ce) {
+			// Hold: store the request and the colliding paths on the
+			// session; the rip row keeps the Override question until
+			// ResolveCollision answers it. Nothing moved, nothing recorded.
+			sess.SetPending(&ripressession.PendingAccept{
+				Match:   match,
+				Season:  req.TvSeason,
+				Episode: req.TvEpisode,
+			})
+			sess.SetCollision(ce.Paths)
+			c.publish(sse.Event{
+				Type:    "accept_collision",
+				RipID:   sess.ID,
+				Drive:   in.DrivePath,
+				Message: "Destination file(s) already exist — override?",
+			})
+			return OutcomeCollision, nil, ce
+		}
+	}
 	return OutcomeExecuted, result, err
 }
 
@@ -147,8 +191,31 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Input) (*move.Move
 		return nil, FillLimitError{err}
 	}
 
-	result, err := move.Move(in.RipDir, in.MoviesDir, in.TVDir, in.Match.Title, strconv.Itoa(in.Match.Year), tvSeason, tvEpisode)
+	// Transfer controls: live progress on the rip's row, cancellation via
+	// POST /cancel-transfer with full rollback in the mover.
+	progress, canceled := c.startTransfer(sess)
+	defer c.stopTransfer(sess)
+	result, err := move.Move(in.RipDir, in.MoviesDir, in.TVDir, in.Match.Title, strconv.Itoa(in.Match.Year), tvSeason, tvEpisode, move.Options{
+		Override: in.Override,
+		Progress: progress,
+		Canceled: canceled,
+	})
 	if err != nil {
+		if errors.Is(err, move.ErrCanceled) {
+			logger.Info("Transfer canceled", "id", sess.ID, "title", in.Match.Title)
+			c.publish(sse.Event{
+				Type:    "transfer_canceled",
+				RipID:   sess.ID,
+				Drive:   in.DrivePath,
+				Message: "Transfer canceled — destination files cleaned up",
+			})
+			return nil, err
+		}
+		var ce move.CollisionError
+		if errors.As(err, &ce) {
+			logger.Info("Transfer blocked by existing destination", "id", sess.ID, "title", in.Match.Title, "paths", ce.Paths)
+			return nil, err
+		}
 		failed := 0
 		if result != nil {
 			failed = result.FailedExtras
@@ -157,6 +224,7 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Input) (*move.Move
 		return nil, err
 	}
 
+	sess.ClearCollision()
 	sess.MarkAccepted(result.Destination, tvSeason, tvEpisode)
 
 	// Record the moved files as Ripped (title) entries before the event so
@@ -196,6 +264,7 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Input) (*move.Move
 
 	c.publish(sse.Event{
 		Type:    "rip_accepted",
+		RipID:   sess.ID,
 		Drive:   in.DrivePath,
 		Message: fmt.Sprintf("Moved to %s", result.Destination),
 	})
@@ -211,7 +280,7 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Input) (*move.Move
 // untouched and the caller proceeds exactly as if no queued accept had
 // existed. Returns nil,nil when nothing was queued.
 func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*move.MoveResult, error) {
-	pa, ok := sess.TakeQueuedAccept()
+	pa, ok := sess.PeekPendingAccept()
 	if !ok {
 		return nil, nil
 	}
@@ -232,13 +301,40 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*mo
 	logger.Info("Auto-executing queued accept", "id", sess.ID, "title", pa.Match.Title, "year", pa.Match.Year)
 
 	result, err := c.Execute(sess, in)
+	var ce move.CollisionError
+	if errors.As(err, &ce) {
+		// Hold, never stall: the request stays queued with the Override
+		// question on the rip row, while the ripping queue moves on and the
+		// drive ejects (the caller's hook).
+		sess.SetCollision(ce.Paths)
+		c.publish(sse.Event{
+			Type:    "accept_collision",
+			RipID:   sess.ID,
+			Drive:   snap.DrivePath,
+			Message: "Destination file(s) already exist — override?",
+		})
+		return nil, ce
+	}
 	if err != nil {
 		var fle FillLimitError
 		if errors.As(err, &fle) {
 			sess.Fail(fle.Error())
+			return result, err
 		}
+		if errors.Is(err, move.ErrCanceled) {
+			return nil, err
+		}
+		// A failed move drops the queued request, exactly as the pre-hold
+		// executor did.
+		sess.ClearPendingAccept()
+		return result, err
 	}
-	return result, err
+	// Success: pop the request now that it ran (the queued request was
+	// authoritative at execution time, so the session's match adopts it).
+	sess.SetMatch(pa.Match)
+	sess.ClearPendingAccept()
+	sess.ClearCollision()
+	return result, nil
 }
 
 // ExecuteTitle accepts a single title from a multi-title rip: fill limit,
@@ -298,8 +394,32 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 	if err := c.fillLimit(sess.DrivePath, destRoot, snap.OutputDir); err != nil {
 		return nil, FillLimitError{err}
 	}
-	result, err := move.MoveTitleFile(snap.OutputDir, dirs.MoviesDir, dirs.TVDir, title.AcceptedName, year, title.SourceFile, title.IsMainFile, req.TvSeason, req.TvEpisode)
+	// Transfer controls: same progress/cancel surface as a full accept.
+	progress, canceled := c.startTransfer(sess)
+	defer c.stopTransfer(sess)
+	result, err := move.MoveTitleFile(snap.OutputDir, dirs.MoviesDir, dirs.TVDir, title.AcceptedName, year, title.SourceFile, title.IsMainFile, req.TvSeason, req.TvEpisode, move.Options{
+		Override: req.Override,
+		Progress: progress,
+		Canceled: canceled,
+	})
 	if err != nil {
+		if errors.Is(err, move.ErrCanceled) {
+			logger.Info("Transfer canceled", "id", sess.ID, "title", req.TitleName)
+			c.publish(sse.Event{
+				Type:    "transfer_canceled",
+				RipID:   sess.ID,
+				Drive:   snap.DrivePath,
+				Message: "Transfer canceled — destination file cleaned up",
+			})
+			// Nothing landed: the title row stays pending, retriable.
+			return nil, err
+		}
+		var ce move.CollisionError
+		if errors.As(err, &ce) {
+			// Nothing landed: the title row stays pending; the shell answers
+			// 409 and the frontend asks whether to override.
+			return nil, ce
+		}
 		logger.Error("Move failed", "title", req.TitleName, "error", err)
 		sess.TitleFailed(idx, err.Error())
 		return nil, err
@@ -373,4 +493,104 @@ func (c *Coordinator) publish(ev sse.Event) {
 		return
 	}
 	c.sse.Publish(ev)
+}
+
+// startTransfer registers a Transfer for the session: the cancel handle
+// backs POST /cancel-transfer, and the progress callback publishes
+// transfer_progress events with the speed computed between reports.
+func (c *Coordinator) startTransfer(sess *ripressession.Session) (progress func(done, total int64), canceled <-chan struct{}) {
+	ctx, cancel := context.WithCancel(c.ctx)
+	h := &transferHandle{cancel: cancel, lastSent: time.Now()}
+	c.mu.Lock()
+	c.transfers[sess] = h
+	c.mu.Unlock()
+
+	progress = func(done, total int64) {
+		// Owned by the mover goroutine; CancelTransfer only closes the
+		// context channel, so the bookkeeping needs no lock.
+		if total <= 0 {
+			return
+		}
+		p := &sse.Progress{
+			Phase:          "transfer",
+			Percent:        float64(done) / float64(total) * 100,
+			TotalBytes:     done,
+			EstimatedTotal: total,
+		}
+		if elapsed := time.Since(h.lastSent); elapsed > 0 && done > h.lastBytes {
+			p.SpeedMBPS = float64(done-h.lastBytes) / 1e6 / elapsed.Seconds()
+		}
+		h.lastSent = time.Now()
+		h.lastBytes = done
+		c.publish(sse.Event{Type: "transfer_progress", RipID: sess.ID, Progress: p})
+	}
+	return progress, ctx.Done()
+}
+
+// stopTransfer unregisters the session's Transfer, whatever the outcome.
+func (c *Coordinator) stopTransfer(sess *ripressession.Session) {
+	c.mu.Lock()
+	if h := c.transfers[sess]; h != nil {
+		h.cancel()
+		delete(c.transfers, sess)
+	}
+	c.mu.Unlock()
+}
+
+// CancelTransfer cancels the session's in-flight Transfer: the mover
+// removes what it created and returns ErrCanceled.
+func (c *Coordinator) CancelTransfer(sess *ripressession.Session) {
+	c.mu.Lock()
+	h := c.transfers[sess]
+	c.mu.Unlock()
+	if h != nil {
+		logger.Info("Transfer cancel requested", "id", sess.ID)
+		h.cancel()
+	}
+}
+
+// ResolveCollision answers a held Override question: with override the
+// held request executes with the colliding files replaced; without it the
+// request and the question drop — nothing ever moved.
+func (c *Coordinator) ResolveCollision(sess *ripressession.Session, override bool, dirs Dirs) (*move.MoveResult, error) {
+	snap := sess.Snapshot()
+	if snap.Collision == nil {
+		return nil, ErrNoCollision
+	}
+	if !override {
+		sess.ClearPendingAccept()
+		sess.ClearCollision()
+		logger.Info("Collision declined", "id", sess.ID, "message", "accept dropped, files untouched")
+		return nil, nil
+	}
+	pa, ok := sess.TakeQueuedAccept()
+	if !ok {
+		sess.ClearCollision()
+		return nil, ErrNoQueuedAccept
+	}
+	in := Input{
+		DrivePath:       snap.DrivePath,
+		DiscName:        snap.DiscName,
+		DiscHash:        snap.DiscHash,
+		RipDir:          snap.OutputDir,
+		Match:           pa.Match,
+		Guess:           placement.Guess(snap.Classification),
+		Override:        true,
+		OverrideSeason:  pa.Season,
+		OverrideEpisode: pa.Episode,
+		MoviesDir:       dirs.MoviesDir,
+		TVDir:           dirs.TVDir,
+	}
+	result, err := c.Execute(sess, in)
+	if err != nil {
+		if errors.Is(err, move.ErrCanceled) {
+			// The held request was consumed by the canceled attempt; the
+			// question goes with it. A fresh accept re-asks cleanly.
+			sess.ClearCollision()
+			return nil, err
+		}
+		return nil, err
+	}
+	sess.ClearCollision()
+	return result, nil
 }

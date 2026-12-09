@@ -93,6 +93,7 @@ type Session struct {
 	MediaType      string             `json:"media_type,omitempty"`     // "movie", "tv", or "unknown"; effective type after SetPlan
 	Classification string             `json:"-"`                        // the Placement guess from the file-size heuristic; never overwritten
 	ParsedTitle    string             `json:"parsed_title,omitempty"`   // from ParseTitle()
+	Collision      []string           `json:"collision,omitempty"`      // destination files a Transfer refused to overwrite
 	SeasonNumber   int                `json:"season_number,omitempty"`  // for TV shows
 	EpisodeNumber  int                `json:"episode_number,omitempty"` // for TV shows
 	PendingAccept  *PendingAccept     `json:"pending_accept,omitempty"` // queued accept data
@@ -154,6 +155,7 @@ type Snapshot struct {
 	MediaType      string         `json:"media_type,omitempty"` // "movie", "tv", or "unknown"; effective type after SetPlan
 	Classification string         `json:"-"`                    // the Placement guess from the file-size heuristic; never overwritten
 	ParsedTitle    string         `json:"parsed_title,omitempty"`
+	Collision      []string       `json:"collision,omitempty"` // destination files a Transfer refused to overwrite
 	SeasonNumber   int            `json:"season_number,omitempty"`
 	EpisodeNumber  int            `json:"episode_number,omitempty"`
 	PendingAccept  *PendingAccept `json:"pending_accept,omitempty"`
@@ -181,6 +183,7 @@ func (s *Session) Snapshot() Snapshot {
 		MediaType:      s.MediaType,
 		Classification: s.Classification,
 		ParsedTitle:    s.ParsedTitle,
+		Collision:      s.Collision,
 		SeasonNumber:   s.SeasonNumber,
 		EpisodeNumber:  s.EpisodeNumber,
 		CompletedAt:    s.CompletedAt,
@@ -341,6 +344,50 @@ func (s *Session) TakeQueuedAccept() (*PendingAccept, bool) {
 	}
 	s.Match = pa.Match
 	return pa, true
+}
+
+// PeekPendingAccept returns the queued accept without popping it, so a
+// blocked Transfer can keep the request held on the session. Reports false
+// when nothing is queued, or when the stored match is missing — that
+// request is dropped, exactly as TakeQueuedAccept would.
+func (s *Session) PeekPendingAccept() (*PendingAccept, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.PendingAccept == nil {
+		return nil, false
+	}
+	pa := s.PendingAccept
+	if s.Match == nil {
+		s.PendingAccept = nil
+		return nil, false
+	}
+	return pa, true
+}
+
+// SetPending records a pending accept without touching state: a collision
+// holds the request on a complete session until the Override question is
+// resolved. (QueueAccept additionally flips the state to Queued for rips
+// still running.)
+func (s *Session) SetPending(pa *PendingAccept) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.PendingAccept = pa
+}
+
+// SetCollision records the destination files a Transfer refused to
+// overwrite; the rip row shows the Override question until resolved.
+func (s *Session) SetCollision(paths []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Collision = paths
+}
+
+// ClearCollision drops the Override question, e.g. once the held Transfer
+// ran or the user chose not to accept.
+func (s *Session) ClearCollision() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Collision = nil
 }
 
 // ClearPendingAccept drops any queued accept without touching the state;
