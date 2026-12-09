@@ -19,3 +19,7 @@ Moving a completed rip's files into the library under a chosen naming match. The
 ## Queued accept
 
 An Accept recorded while the rip is still running. It is held on the rip session and executed automatically once the rip completes, using the match and TV position recorded at queue time.
+
+## Rip session (record)
+
+The in-memory record of one rip, from start through accept: what is ripping, its progress, its naming match, its per-title list, and any Queued accept. Lives in `internal/ripressession`; the record guards itself — every mutation goes through a method that takes the record's own lock. The Accept state machine around it lives in `internal/accept`.

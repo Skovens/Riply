@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"riply/internal/naming"
+	"riply/internal/ripressession"
 )
 
 // doRaw sends raw bytes to a path through the registered routes.
@@ -31,14 +32,8 @@ func TestBodyLimitsAndDecodeErrors(t *testing.T) {
 	s.mu.Lock()
 	s.ripCount++
 	id := s.ripCount
-	sess := &RipSession{
-		ID:        id,
-		DrivePath: "/dev/sr0",
-		DiscName:  "Inception",
-		State:     "complete",
-		OutputDir: t.TempDir(),
-		Done:      make(chan struct{}),
-	}
+	sess := ripressession.New(id, "/dev/sr0", "Inception", "", t.TempDir(), 0, nil, make(chan struct{}))
+	sess.MarkComplete()
 	close(sess.Done)
 	s.rips[id] = sess
 	s.mu.Unlock()
@@ -75,9 +70,7 @@ func TestBodyLimitsAndDecodeErrors(t *testing.T) {
 	// Empty body: optional endpoints must still work (app.js POSTs accept
 	// without a body); required endpoints reject with 400.
 	t.Run("empty optional accept works", func(t *testing.T) {
-		s.mu.Lock()
-		sess.Match = &naming.Result{ID: 1, Title: "Inception", Year: 2010}
-		s.mu.Unlock()
+		sess.SetMatch(&naming.Result{ID: 1, Title: "Inception", Year: 2010})
 		rec := doRaw(t, s, http.MethodPost, "/api/rips/"+itoa(id)+"/accept", nil)
 		// Not 400: empty body is legal here. The move may fail deeper for
 		// environmental reasons, but the body must not be the reason.

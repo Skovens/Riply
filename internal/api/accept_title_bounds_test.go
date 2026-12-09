@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"riply/internal/ripressession"
 )
 
 // seedOneTitleRip creates a completed rip session with one pending title and
@@ -19,17 +21,11 @@ func seedOneTitleRip(t *testing.T) (*Server, int) {
 	if err := os.WriteFile(filepath.Join(outDir, "ep_t00.mkv"), make([]byte, 1<<20), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sess := &RipSession{
-		ID:        id,
-		DrivePath: "/dev/sr0",
-		DiscName:  "KLOVN S01",
-		State:     "complete",
-		OutputDir: outDir,
-		Done:      make(chan struct{}),
-		Titles: []*RipTitle{
-			{SourceFile: "ep_t00.mkv", SizeMB: 1, AcceptedName: "KLOVN", State: "pending"},
-		},
-	}
+	sess := ripressession.New(id, "/dev/sr0", "KLOVN S01", "", outDir, 0, nil, make(chan struct{}))
+	sess.MarkComplete()
+	sess.SetPlan("movie", 0, 0, []*ripressession.Title{
+		{SourceFile: "ep_t00.mkv", SizeMB: 1, AcceptedName: "KLOVN", State: "pending"},
+	})
 	close(sess.Done)
 	s.rips[id] = sess
 	s.mu.Unlock()
@@ -69,9 +65,7 @@ func TestAcceptTitleBoundsCheck(t *testing.T) {
 			}
 			if tt.wantStatus == http.StatusBadRequest {
 				// Title must not have been consumed.
-				s.mu.Lock()
-				st := s.rips[id].Titles[0].State
-				s.mu.Unlock()
+				st := s.rips[id].Snapshot().Titles[0].State
 				if st != "pending" {
 					t.Errorf("rejected accept left title in %q, want pending", st)
 				}

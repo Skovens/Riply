@@ -101,25 +101,3 @@ func TestPopulateTitles(t *testing.T) {
 		t.Errorf("populateTitles(match) extra destination = %q, want %q", titles2[1].ProposedDestination, expectedExtra)
 	}
 }
-
-func TestResolveMediaType(t *testing.T) {
-	tests := []struct {
-		name       string
-		classified string
-		match      *naming.Result
-		want       string
-	}{
-		{"tv classification, movie match", "tv", &naming.Result{IsTV: false}, "movie"},
-		{"movie classification, tv match", "movie", &naming.Result{IsTV: true}, "tv"},
-		{"no match keeps tv heuristic", "tv", nil, "tv"},
-		{"no match keeps movie heuristic", "movie", nil, "movie"},
-		{"unknown without match stays unknown", "unknown", nil, "unknown"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := resolveMediaType(tt.classified, tt.match); got != tt.want {
-				t.Errorf("resolveMediaType(%q, %+v) = %q, want %q", tt.classified, tt.match, got, tt.want)
-			}
-		})
-	}
-}

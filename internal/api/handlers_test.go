@@ -11,6 +11,7 @@ import (
 	"riply/internal/config"
 	"riply/internal/drive"
 	"riply/internal/naming"
+	"riply/internal/ripressession"
 )
 
 // unavailableRipper always reports unavailable (simulates missing MakeMKV).
@@ -73,10 +74,8 @@ func TestHandleEjectCancelsActiveRip(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("eject = %d %s", rec.Code, rec.Body.String())
 	}
-	s.mu.Lock()
-	state := s.rips[id].State
-	s.mu.Unlock()
-	if state != string(StateCancelled) {
+	state := string(s.rips[id].Snapshot().State)
+	if state != string(ripressession.StateCancelled) {
 		t.Errorf("session state = %q, want cancelled", state)
 	}
 }
@@ -219,14 +218,12 @@ func TestHandleListRipsShape(t *testing.T) {
 	if got := out[0]["id"].(float64); int(got) != id1 {
 		t.Errorf("id = %v, want %d", out[0]["id"], id1)
 	}
-	if out[0]["state"] != string(StateRipping) {
+	if out[0]["state"] != string(ripressession.StateRipping) {
 		t.Errorf("state = %v, want ripping", out[0]["state"])
 	}
 
 	// Accepted rips are hidden from the list.
-	s.mu.Lock()
-	s.rips[id1].State = string(StateAccepted)
-	s.mu.Unlock()
+	s.rips[id1].MarkAccepted("", 0, 0)
 	rec = doJSON(t, s, http.MethodGet, "/api/rips", nil)
 	out = nil
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {

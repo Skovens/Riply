@@ -1,0 +1,156 @@
+package accept
+
+import (
+	"errors"
+	"fmt"
+
+	"riply/internal/naming"
+)
+
+// Request is the one accept request form. All three accept surfaces
+// (drive-level accept, rip accept, and the season/episode part of
+// accept-title) previously hand-copied structurally identical 7-field
+// bodies; the season/episode bounds check lived at each copy — which is how
+// issue #98 (dropped Year on a bodyless accept) could hide at call sites.
+type Request struct {
+	Provider  string `json:"provider"`
+	ExtID     string `json:"ext_id"`
+	Title     string `json:"title"`
+	Year      int    `json:"year"`
+	Poster    string `json:"poster"`
+	IsTV      bool   `json:"is_tv"`
+	TvSeason  int    `json:"tv_season"`
+	TvEpisode int    `json:"tv_episode"`
+}
+
+// MaxPosition bounds accepted season/episode values (M8); negative or
+// absurd values used to reach the move layer verbatim, producing Season -1/
+// paths and S-1E-3 names.
+const MaxPosition = 10000
+
+// Validate rejects positions outside [0, MaxPosition]. Called by the HTTP
+// shells before any session lookup, matching the previous ordering.
+func (r Request) Validate() error {
+	if r.TvSeason < 0 || r.TvSeason > MaxPosition ||
+		r.TvEpisode < 0 || r.TvEpisode > MaxPosition {
+		return fmt.Errorf("tv_season and tv_episode must be between 0 and %d", MaxPosition)
+	}
+	return nil
+}
+
+// Result builds a naming.Result from the request fields verbatim (no
+// adoption of a stored match).
+func (r Request) Result() naming.Result {
+	return naming.Result{
+		Provider: r.Provider,
+		ExtID:    r.ExtID,
+		Title:    r.Title,
+		Year:     r.Year,
+		Poster:   r.Poster,
+		IsTV:     r.IsTV,
+	}
+}
+
+// MatchForDriveAccept resolves the drive-level accept name: the request
+// title wins; on an empty title the stored match is adopted wholesale
+// (provider, id, year, poster, TV flag) — the frontend's default Accept
+// posts an empty body, and dropping Year made the move land in
+// "The Mask/" instead of "The Mask (1994)/" (issue #98). Reports false when
+// neither is available (the shell answers 400).
+func (r Request) MatchForDriveAccept(stored *naming.Result) (naming.Result, bool) {
+	if r.Title != "" {
+		return r.Result(), true
+	}
+	if stored != nil && stored.Title != "" {
+		res := *stored
+		res.ExtID = stored.MatchID()
+		return res, true
+	}
+	return naming.Result{}, false
+}
+
+// TitleRequest is the accept-title body: accept one title from a
+// multi-title rip rather than the whole rip.
+type TitleRequest struct {
+	TitleName string         `json:"title_name"` // the title name (from TMDb or original)
+	Index     *int           `json:"index,omitempty"`
+	Year      int            `json:"year"`
+	IsMain    bool           `json:"is_main"`
+	TvSeason  int            `json:"tv_season,omitempty"`
+	TvEpisode int            `json:"tv_episode,omitempty"`
+	Match     *naming.Result `json:"match,omitempty"`
+}
+
+// Validate rejects positions outside [0, MaxPosition].
+func (r TitleRequest) Validate() error {
+	if r.TvSeason < 0 || r.TvSeason > MaxPosition ||
+		r.TvEpisode < 0 || r.TvEpisode > MaxPosition {
+		return fmt.Errorf("tv_season and tv_episode must be between 0 and %d", MaxPosition)
+	}
+	return nil
+}
+
+// Dirs carries the destination directories snapshotted by the caller at
+// request time; a concurrent config PUT must not race the move.
+type Dirs struct {
+	MoviesDir string
+	TVDir     string
+}
+
+// Input carries the context a caller resolves before handing an Accept (a
+// rip) to Execute. Everything is snapshotted by the caller — config dirs,
+// the match, the session's classified media type — so the executor never
+// races a concurrent config PUT or rip completion, and its own locking
+// stays confined to the session state it writes.
+type Input struct {
+	DrivePath string
+	DiscName  string
+	DiscHash  string
+	RipDir    string
+	Match     *naming.Result
+	// ClassifiedType is the file-size heuristic's answer before any match
+	// override ("movie", "tv", "unknown").
+	ClassifiedType string
+	RequestIsTV    bool
+	// OverrideSeason/OverrideEpisode are explicit request positions (N1);
+	// 0 means "not specified".
+	OverrideSeason  int
+	OverrideEpisode int
+	MoviesDir       string
+	TVDir           string
+}
+
+// FillLimitError marks a blocked fill-limit check. The shells use it to
+// pick their failure surface: the HTTP shell answers 507, the queued
+// auto-execute marks the session errored and skips completion bookkeeping.
+// Any other error from Execute is a failed move.
+type FillLimitError struct{ Err error }
+
+func (e FillLimitError) Error() string { return e.Err.Error() }
+func (e FillLimitError) Unwrap() error { return e.Err }
+
+// Outcome tells the HTTP shell how to answer a Handle call.
+type Outcome int
+
+const (
+	// OutcomeExecuted: the accept ran; result carries the move result when
+	// err is nil.
+	OutcomeExecuted Outcome = iota
+	// OutcomeQueued: the rip is still running; the accept was queued (202).
+	OutcomeQueued
+	// OutcomeUpdated: the rip was already queued; the queued request was
+	// replaced (202).
+	OutcomeUpdated
+)
+
+// Error sentinels with the exact messages the HTTP layer answers with.
+var (
+	// ErrNoNamingSuggestion → 400.
+	ErrNoNamingSuggestion = errors.New("no naming suggestion available")
+	// ErrAlreadyAccepted → 409.
+	ErrAlreadyAccepted = errors.New("already accepted")
+	// ErrRipFailed → 409.
+	ErrRipFailed = errors.New("rip failed, cannot accept")
+	// ErrNoQueuedAccept → 409.
+	ErrNoQueuedAccept = errors.New("no queued accept to undo")
+)

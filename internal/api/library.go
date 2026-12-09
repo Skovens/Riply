@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"riply/internal/drive"
 	"riply/internal/library"
@@ -16,15 +14,6 @@ import (
 	"riply/internal/naming"
 	"riply/internal/sse"
 )
-
-// ripMediaType maps a session's season number and classified media type to the
-// library media_type: TV when either marks it as such, movie otherwise.
-func ripMediaType(season int, mediaType string) string {
-	if season > 0 || mediaType == "tv" {
-		return "tv"
-	}
-	return "movie"
-}
 
 // autofillTV returns the season and starting episode for a TV rip. An explicit
 // episode marker on the disc wins; otherwise the library's highest existing
@@ -67,28 +56,6 @@ func (s *Server) autofillTV(discName string, match *naming.Result, mediaType str
 
 	logger.Info("Autofilled TV position", "disc", discName, "title", title, "season", season, "episode", episode)
 	return season, episode
-}
-
-// recordRipEntry persists one moved file. Recording failures are logged and
-// never fail the HTTP request.
-func (s *Server) recordRipEntry(e library.Entry) {
-	if s.lib == nil {
-		logger.Debug("Library history disabled", "title", e.Title)
-		return
-	}
-	e.Source = "rip"
-	if e.CreatedAt == "" {
-		e.CreatedAt = time.Now().UTC().Format(time.RFC3339)
-	}
-	// Store an absolute path: Scan records absolute paths and detects vanished
-	// files by prefix against the absolute movies_dir, so a relative movies_dir
-	// would otherwise leave rip entries that can never be flagged missing.
-	if abs, err := filepath.Abs(e.OutputPath); err == nil {
-		e.OutputPath = abs
-	}
-	if err := s.lib.Add(s.baseCtx, e); err != nil {
-		logger.Warn("Failed to record library entry", "title", e.Title, "path", e.OutputPath, "error", err)
-	}
 }
 
 // duplicateWarning checks library history for a previous rip of this disc and

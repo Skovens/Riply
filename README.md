@@ -160,6 +160,8 @@ internal/config/   — TOML configuration loading and defaults
 internal/drive/    — Drive scanning and state management (NoDisc/Loading/Ready/Ripping/Complete/Error)
 internal/rip/      — MakeMKV integration and rip lifecycle
 internal/naming/   — TMDb API client with rate limiting
+internal/accept/   — Accept (a rip) state machine: queue, execute, accept-title, undo
+internal/ripressession/ — Self-guarding rip session record (one rip, start to accept)
 internal/move/     — File organization (temp → library)
 internal/sse/      — Server-Sent Events broadcast manager
 internal/metrics/  — Atomic counters (total/active/failed rips)

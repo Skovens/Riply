@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"riply/internal/accept"
 	"riply/internal/config"
 	"riply/internal/drive"
 	"riply/internal/library"
@@ -25,6 +26,7 @@ import (
 	"riply/internal/move"
 	"riply/internal/naming"
 	"riply/internal/rip"
+	"riply/internal/ripressession"
 	"riply/internal/sse"
 	"riply/internal/version"
 	"riply/web"
@@ -59,79 +61,6 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any, required bool) bo
 	return true
 }
 
-// RipTitle represents a single title from a rip.
-type RipTitle struct {
-	SourceFile          string         `json:"source_file"`
-	SizeMB              float64        `json:"size_mb"`
-	IsMainFile          bool           `json:"is_main_file"`
-	AcceptedName        string         `json:"accepted_name"`
-	Year                int            `json:"year"`
-	Match               *naming.Result `json:"match,omitempty"`
-	ProposedDestination string         `json:"proposed_destination"` // target path when accepted
-	Destination         string         `json:"destination,omitempty"`
-	TvSeason            int            `json:"tv_season,omitempty"`
-	TvEpisode           int            `json:"tv_episode,omitempty"`
-	State               string         `json:"state"`
-	Error               string         `json:"error,omitempty"`
-}
-
-// PendingAccept stores a queued accept request to execute when rip completes.
-type PendingAccept struct {
-	Match *naming.Result `json:"match"`
-	// Season/Episode are explicit overrides from the accept request (N1).
-	// 0 means "not specified" — the value from autofillTV is used.
-	Season  int `json:"season,omitempty"`
-	Episode int `json:"episode,omitempty"`
-}
-
-// RipState is the lifecycle state of a rip session. Mirrors drive.State:
-// typed string constants so typos become compile errors, and the JSON wire
-// format stays the same.
-type RipState string
-
-const (
-	StateRipping   RipState = "ripping"
-	StateQueued    RipState = "queued"
-	StateComplete  RipState = "complete"
-	StateAccepted  RipState = "accepted"
-	StateError     RipState = "error"
-	StateCancelled RipState = "cancelled"
-)
-
-// maxSeasonEpisode bounds accepted season/episode values (M8); negative or
-// absurd values used to reach the move layer verbatim, producing Season -1/
-// paths and S-1E-3 names.
-const maxSeasonEpisode = 10000
-
-// RipSession tracks an active or completed rip.
-type RipSession struct {
-	ID            int                `json:"id"`
-	DrivePath     string             `json:"drive_path"`
-	DiscName      string             `json:"disc_name"`
-	DiscHash      string             `json:"-"`     // disc fingerprint; empty when unknown
-	State         string             `json:"state"` // "ripping", "queued", "complete", "accepted", "error"
-	OutputDir     string             `json:"-"`     // internal: path to rip output directory
-	OutputPath    string             `json:"output_path,omitempty"`
-	Match         *naming.Result     `json:"match,omitempty"`
-	Progress      *sse.Progress      `json:"progress,omitempty"`
-	DiscSizeBytes int64              `json:"-"` // media capacity in bytes; drives progress total estimate
-	Error         string             `json:"error,omitempty"`
-	MediaType     string             `json:"media_type,omitempty"`     // "movie", "tv", or "unknown"; effective type after TMDb override
-	ParsedTitle   string             `json:"parsed_title,omitempty"`   // from ParseTitle()
-	SeasonNumber  int                `json:"season_number,omitempty"`  // for TV shows
-	EpisodeNumber int                `json:"episode_number,omitempty"` // for TV shows
-	PendingAccept *PendingAccept     `json:"pending_accept,omitempty"` // queued accept data
-	Cancel        context.CancelFunc `json:"-"`
-	Done          chan struct{}      `json:"-"`
-	// acceptMu serialises accepts for this session so two concurrent accepts
-	// (drive-level auto-accept racing a manual one) cannot pick the same
-	// destination folder or race over the rip output directory. Pointer so
-	// snapshot copies (handleListRips) share the same lock and never copy it.
-	acceptMu    *sync.Mutex
-	CompletedAt time.Time   `json:"completed_at,omitempty"` // timestamp when rip reached terminal state
-	Titles      []*RipTitle `json:"titles,omitempty"`       // per-title tracking for multi-title rips
-}
-
 // Server holds all dependencies and serves HTTP requests.
 type Server struct {
 	cfg     *config.Config
@@ -156,8 +85,13 @@ type Server struct {
 	// just auto-ejected. Keyed by drive path; value is the disc name.
 	lastAutoEjectedDisc map[string]string
 	mu                  sync.Mutex
-	rips                map[int]*RipSession
+	rips                map[int]*ripressession.Session
 	ripCount            int
+
+	// accepts owns the Accept (a rip) state machine: queueing, queued
+	// auto-execution, title accepts and undo. HTTP handlers decode requests
+	// and map outcomes; the pipeline itself lives in internal/accept.
+	accepts *accept.Coordinator
 
 	// Graceful shutdown fields.
 	baseCtx      context.Context
@@ -183,7 +117,7 @@ type driveAccept struct {
 // New creates a new Server.
 func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.Ripper, namer *naming.Chain, sseMgr *sse.Manager, m *metrics.Metrics, lib *library.Store) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Server{
+	s := &Server{
 		cfg:                 cfg,
 		cfgPath:             cfgPath,
 		scanner:             scanner,
@@ -192,23 +126,26 @@ func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.
 		sseMgr:              sseMgr,
 		metrics:             m,
 		lib:                 lib,
-		rips:                make(map[int]*RipSession),
+		rips:                make(map[int]*ripressession.Session),
 		driveAccepts:        make(map[string]driveAccept),
 		lastAutoEjectedDisc: make(map[string]string),
-		providerMatches:       make(map[string]naming.Result),
+		providerMatches:     make(map[string]naming.Result),
 		baseCtx:             ctx,
 		cancelBase:          cancel,
 	}
+	// The accept coordinator owns the whole Accept pipeline; the fill-limit
+	// policy and auto-eject stay here — they are config/drive concerns, not
+	// accept concerns.
+	s.accepts = accept.NewCoordinator(ctx, lib, sseMgr, s.checkMoveFillLimit, s.maybeAutoEject)
+	return s
 }
 
-// acceptLock returns the session's accept mutex, allocating one if the
-// session was created without it (tests seed sessions directly). Callers hold
-// s.mu or are otherwise sole owners at that point.
-func (sess *RipSession) acceptLock() *sync.Mutex {
-	if sess.acceptMu == nil {
-		sess.acceptMu = &sync.Mutex{}
-	}
-	return sess.acceptMu
+// dirs snapshots the destination directories under the server lock so a
+// concurrent config PUT cannot race the move.
+func (s *Server) dirs() accept.Dirs {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return accept.Dirs{MoviesDir: s.cfg.MoviesDir, TVDir: s.cfg.TVDir()}
 }
 
 // resolveDrive maps the {index} URL parameter to a drive path. When the
@@ -299,7 +236,7 @@ func (s *Server) MaybeStartAutoRip(drivePath, discName string) {
 		return
 	}
 	for _, sess := range s.rips {
-		if sess.DrivePath == drivePath && (sess.State == string(StateRipping) || sess.State == string(StateQueued)) {
+		if sess.DrivePath == drivePath && sess.Active() {
 			s.mu.Unlock()
 			logger.Debug("Autorip skipped: rip already active", "drive", drivePath)
 			return
@@ -386,7 +323,7 @@ func (s *Server) handleDrives(w http.ResponseWriter, r *http.Request) {
 			drives[i].Poster = match.Poster
 			// Snapshot the resolved type under lock; the out loop below runs
 			// without s.mu and must not touch providerMatches again.
-			outMediaTypes[i] = resolveMediaType("movie", &match)
+			outMediaTypes[i] = naming.ResolveMediaType("movie", &match)
 		}
 	}
 	// Merge drive-level accepts (pre-accepted before rip started)
@@ -451,7 +388,7 @@ func (s *Server) handleDrives(w http.ResponseWriter, r *http.Request) {
 
 // startRipForPath starts a rip on a drive that is already verified Ready.
 // It is used by both the manual HTTP handler and the Autorip hook.
-func (s *Server) startRipForPath(drivePath string) (*RipSession, error) {
+func (s *Server) startRipForPath(drivePath string) (*ripressession.Session, error) {
 	// Reject non-ready drives before doing any work. This check must not sit
 	// behind a makemkvcon probe: that probe retries for up to ~54s.
 	d, ok := s.scanner.Snapshot(drivePath)
@@ -522,28 +459,16 @@ func (s *Server) startRipForPath(drivePath string) (*RipSession, error) {
 	// Create rip session
 	s.mu.Lock()
 	s.ripCount++
-	session := &RipSession{
-		ID:            s.ripCount,
-		DrivePath:     drivePath,
-		DiscName:      discName,
-		DiscHash:      discHash,
-		State:         string(StateRipping),
-		OutputDir:     outDir,
-		Cancel:        ripCancel,
-		Done:          done,
-		DiscSizeBytes: discSize,
-		acceptMu:      &sync.Mutex{},
-	}
+	session := ripressession.New(s.ripCount, drivePath, discName, discHash, outDir, discSize, ripCancel, done)
 	if match, ok := s.providerMatches[drivePath]; ok {
-		session.Match = &match
+		session.SetMatch(&match)
 	}
 	// Consume pre-accept if present (wins over auto-match). N1: carry the
 	// explicit TV position through PendingAccept so the move lands Season N/.
 	if acc, ok := s.driveAccepts[drivePath]; ok {
 		a := acc.result
-		session.Match = &a
-		session.PendingAccept = &PendingAccept{Match: &a, Season: acc.season, Episode: acc.episode}
-		session.State = string(StateQueued)
+		session.SetMatch(&a)
+		session.QueueAccept(&ripressession.PendingAccept{Match: &a, Season: acc.season, Episode: acc.episode})
 		delete(s.driveAccepts, drivePath)
 	}
 	s.rips[s.ripCount] = session
@@ -556,18 +481,12 @@ func (s *Server) startRipForPath(drivePath string) (*RipSession, error) {
 		logger.Info("Rip", "drive_path", drivePath, "operation", "rip")
 		progressCh := s.ripper.Rip(ripCtx, drivePath, outDir, session.DiscSizeBytes)
 		for p := range progressCh {
-			s.mu.Lock()
 			switch p.Status {
 			case "ripping":
-				session.Progress = &sse.Progress{Title: p.Title, Percent: p.Percent, SpeedMBPS: p.SpeedMBPS, TotalBytes: p.TotalBytes, EstimatedTotal: p.EstimatedTotal, Phase: p.Phase, TitleIndex: p.TitleIndex, TitleTotal: p.TitleTotal, RipPhase: p.RipPhase}
+				session.SetProgress(&sse.Progress{Title: p.Title, Percent: p.Percent, SpeedMBPS: p.SpeedMBPS, TotalBytes: p.TotalBytes, EstimatedTotal: p.EstimatedTotal, Phase: p.Phase, TitleIndex: p.TitleIndex, TitleTotal: p.TitleTotal, RipPhase: p.RipPhase})
 			case "error":
-				if session.State != string(StateCancelled) {
-					session.State = string(StateError)
-					session.Error = p.Message
-					session.CompletedAt = time.Now()
-				}
+				session.MarkError(p.Message)
 			}
-			s.mu.Unlock()
 
 			if p.Status == "ripping" {
 				logger.Debug("Rip progress", "phase", p.Phase, "percent", fmt.Sprintf("%.1f", p.Percent), "title_index", p.TitleIndex, "title_total", p.TitleTotal)
@@ -595,17 +514,19 @@ func (s *Server) startRipForPath(drivePath string) (*RipSession, error) {
 		s.metrics.ActiveRips.Add(-1)
 		s.metrics.TotalRips.Add(1)
 
-		s.mu.Lock()
-		failed := session.State == string(StateError)
-		cancelled := session.State == string(StateCancelled) || ripCtx.Err() != nil
-		errMsg := session.Error
-		queuedAccept := !failed && !cancelled && session.State == string(StateQueued) && session.PendingAccept != nil
-		if !failed && !cancelled {
-			session.State = string(StateComplete)
-			session.Progress = &sse.Progress{Percent: 100}
-			session.CompletedAt = time.Now()
+		// A context cancellation counts as cancelled even before the state
+		// flips, and in that case the session keeps its current state —
+		// exactly as before: the complete-marking is skipped, not undone.
+		var failed, cancelled bool
+		var errMsg string
+		if ripCtx.Err() != nil {
+			snap := session.Snapshot()
+			failed = snap.State == ripressession.StateError
+			cancelled = true
+			errMsg = snap.Error
+		} else {
+			failed, cancelled, errMsg = session.MarkComplete()
 		}
-		s.mu.Unlock()
 
 		if failed {
 			logger.Warn("Rip failed", "drive", drivePath, "error", errMsg)
@@ -637,13 +558,14 @@ func (s *Server) startRipForPath(drivePath string) (*RipSession, error) {
 		// every other HTTP handler and the drive poller for seconds (the
 		// pre-adapter client had the same shape but only ever made one call).
 		s.mu.Lock()
-		session.MediaType = mediaType
-		session.ParsedTitle = parsedTitle
-		if match, ok := s.providerMatches[drivePath]; ok {
-			session.Match = &match
-			logger.Info("Auto-naming match available", "title", match.Title, "year", match.Year)
+		autoMatch, hasAutoMatch := s.providerMatches[drivePath]
+		s.mu.Unlock()
+		session.SetClassification(mediaType, parsedTitle)
+		if hasAutoMatch {
+			session.SetMatch(&autoMatch)
+			logger.Info("Auto-naming match available", "title", autoMatch.Title, "year", autoMatch.Year)
 		}
-		sessionMatch := session.Match
+		sessionMatch := session.CurrentMatch()
 		cleanName := parsedTitle
 		if cleanName == "" {
 			cleanName = discName
@@ -651,7 +573,6 @@ func (s *Server) startRipForPath(drivePath string) (*RipSession, error) {
 		shouldSearch := sessionMatch == nil && s.namer != nil && s.namer.Enabled() &&
 			searchableName(cleanName)
 		classified := mediaType
-		s.mu.Unlock()
 
 		if !shouldSearch && sessionMatch == nil && s.namer != nil && s.namer.Enabled() {
 			logger.Info("Skipping post-rip metadata search", "drive", drivePath, "parsed", parsedTitle, "disc", discName)
@@ -681,96 +602,50 @@ func (s *Server) startRipForPath(drivePath string) (*RipSession, error) {
 			}
 		}
 
-		// Persist the search result onto the session under lock.
+		// Persist the search result onto the session. A manual name set or
+		// drive accept that arrived while the search was in flight wins over
+		// the automatic suggestion.
 		if match != nil {
-			s.mu.Lock()
-			// A manual name set or drive accept that arrived while the
-			// search was in flight wins over the automatic suggestion.
-			if session.Match == nil {
-				session.Match = match
-			}
-			s.mu.Unlock()
+			session.AdoptMatchIfUnnamed(*match)
 		}
 
-		s.mu.Lock()
 		// Snapshot MoviesDir and session fields under lock to avoid races with concurrent PUT/accept
-		moviesDir := s.cfg.MoviesDir
-		tvDir := s.cfg.TVDir()
-		sessionMatch = session.Match
-		sessionMediaType := session.MediaType
-		sessionDiscName := session.DiscName
-		s.mu.Unlock()
+		dirs := s.dirs()
+		snap := session.Snapshot()
+		sessionMatch = snap.Match
+		sessionMediaType := snap.MediaType
 
 		// The TMDb match is authoritative over the file-size heuristic: a movie
 		// match forces the movie layout (extras to Extras/), a TV match forces
 		// the TV layout, so a misclassified disc still lands correctly.
-		effectiveType := resolveMediaType(sessionMediaType, sessionMatch)
+		effectiveType := naming.ResolveMediaType(sessionMediaType, sessionMatch)
 		logger.Info("Resolved media type", "classified", sessionMediaType, "tmdb_is_tv", sessionMatch != nil && sessionMatch.IsTV, "effective", effectiveType)
 
 		// Autofill the TV position from library history: an explicit marker on
 		// the disc wins, otherwise continue after the highest stored episode.
-		season, episode := s.autofillTV(sessionDiscName, sessionMatch, effectiveType)
+		season, episode := s.autofillTV(session.DiscName, sessionMatch, effectiveType)
 
 		// Populate per-title list
-		destRoot := moviesDir
+		destRoot := dirs.MoviesDir
 		if effectiveType == "tv" {
-			destRoot = tvDir
+			destRoot = dirs.TVDir
 		}
 		titles := populateTitles(outDir, destRoot, sessionMatch, effectiveType, season, episode)
-		s.mu.Lock()
-		session.Titles = titles
-		session.SeasonNumber = season
-		session.EpisodeNumber = episode
-		session.MediaType = effectiveType
-		s.mu.Unlock()
+		session.SetPlan(effectiveType, season, episode, titles)
 
-		// Auto-execute a queued accept if one is pending. acceptRip owns the
-		// move, the Ripped-entry recording and the rip_accepted event; the
+		// Auto-execute a queued accept if one is pending. The coordinator owns
+		// the move, the Ripped-entry recording and the rip_accepted event; the
 		// fill-limit surface here is the session itself (no HTTP caller to
-		// answer), so a blocked move marks the session StateError and skips
-		// the completion bookkeeping below.
-		s.mu.Lock()
-		var queued *PendingAccept
-		if queuedAccept && session.PendingAccept != nil && session.Match != nil {
-			queued = session.PendingAccept
-			session.PendingAccept = nil
-			session.Match = queued.Match
-		} else if queuedAccept {
-			// The queued accept could not run; drop it so the session does
-			// not advertise a queued accept it will never execute.
-			session.PendingAccept = nil
-		}
-		var in acceptInput
-		if queued != nil {
-			in = acceptInput{
-				drivePath:       drivePath,
-				discName:        discName,
-				discHash:        session.DiscHash,
-				ripDir:          session.OutputDir,
-				match:           queued.Match,
-				classifiedType:  session.MediaType,
-				requestIsTV:     false, // the queued match already carries the request's IsTV
-				overrideSeason:  queued.Season,
-				overrideEpisode: queued.Episode,
-				moviesDir:       s.cfg.MoviesDir,
-				tvDir:           s.cfg.TVDir(),
-			}
-		}
-		s.mu.Unlock()
-
-		if queued != nil {
-			logger.Info("Auto-executing queued accept", "id", session.ID, "title", queued.Match.Title, "year", queued.Match.Year)
-			if _, err := s.acceptRip(session, in); err != nil {
-				var fle fillLimitError
+		// answer), so a blocked move marks the session errored (inside
+		// ExecuteQueued) and skips the completion bookkeeping below.
+		if !failed && !cancelled {
+			if _, err := s.accepts.ExecuteQueued(session, dirs); err != nil {
+				var fle accept.FillLimitError
 				if errors.As(err, &fle) {
-					s.mu.Lock()
-					session.State = string(StateError)
-					session.Error = err.Error()
-					s.mu.Unlock()
 					return
 				}
 				// Move failure: no state change; the completion bookkeeping
-				// below proceeds exactly as before the executor existed.
+				// below proceeds exactly as before the coordinator existed.
 			}
 		}
 
@@ -866,10 +741,8 @@ func (s *Server) startAutoNaming(drivePath, discName string) {
 		s.mu.Lock()
 		s.providerMatches[drivePath] = results[0]
 		for _, sess := range s.rips {
-			if sess.DrivePath == drivePath && sess.Match == nil &&
-				(sess.State == string(StateRipping) || sess.State == string(StateQueued)) {
-				m := results[0]
-				sess.Match = &m
+			if sess.DrivePath == drivePath && sess.Active() {
+				sess.AdoptMatchIfUnnamed(results[0])
 			}
 		}
 		s.mu.Unlock()
@@ -926,20 +799,6 @@ func classifyRip(outDir string) (string, float64) {
 	}
 	// Files vary significantly — likely TV episodes
 	return "tv", median
-}
-
-// resolveMediaType determines whether a rip is a movie or TV show. The TMDb
-// match is authoritative when present: a TV match forces the "tv" layout, a
-// movie match forces the "movie" layout (extras go to Extras/). Without a
-// match, the file-size heuristic from classifyRip is used as-is.
-func resolveMediaType(classified string, match *naming.Result) string {
-	if match == nil {
-		return classified
-	}
-	if match.IsTV {
-		return "tv"
-	}
-	return "movie"
 }
 
 // handleToggleAutoNaming toggles auto-naming for a drive.
@@ -1061,17 +920,8 @@ func (s *Server) handleDriveAccept(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse optional request body
-	var body struct {
-		Provider  string `json:"provider"`
-		ExtID     string `json:"ext_id"`
-		Title     string `json:"title"`
-		Year      int    `json:"year"`
-		Poster    string `json:"poster"`
-		IsTV      bool   `json:"is_tv"`
-		TvSeason  int    `json:"tv_season"`
-		TvEpisode int    `json:"tv_episode"`
-	}
-	if !decodeJSON(w, r, &body, false) {
+	var req accept.Request
+	if !decodeJSON(w, r, &req, false) {
 		return
 	}
 
@@ -1079,9 +929,8 @@ func (s *Server) handleDriveAccept(w http.ResponseWriter, r *http.Request) {
 	// bounds accept-title uses so garbage never reaches Move (autofill can
 	// still classify the rip as TV later, at which point a stored negative
 	// season would produce Season -1/ paths).
-	if body.TvSeason < 0 || body.TvSeason > maxSeasonEpisode ||
-		body.TvEpisode < 0 || body.TvEpisode > maxSeasonEpisode {
-		http.Error(w, "tv_season and tv_episode must be between 0 and 10000", http.StatusBadRequest)
+	if err := req.Validate(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -1089,60 +938,45 @@ func (s *Server) handleDriveAccept(w http.ResponseWriter, r *http.Request) {
 
 	// 409 if a rip is already running for this drive
 	for _, sess := range s.rips {
-		if sess.DrivePath == drivePath && (sess.State == string(StateRipping) || sess.State == string(StateQueued)) {
+		if sess.DrivePath == drivePath && sess.Active() {
 			s.mu.Unlock()
 			http.Error(w, "rip in progress, use /api/rips/{id}/accept", http.StatusConflict)
 			return
 		}
 	}
 
-	// Resolve name: body.Title > providerMatches. N1: on fallback inherit the
-	// stored match's TV flag so a bodyless Accept of a TMDb-matched TV disc
-	// still lands the Season N/ layout even if classifyRip guesses "movie"
-	// (single-episode discs fool the size heuristic). Adopt the whole stored
-	// match (year, id, poster) too: the front-end's default Accept posts an
-	// empty body, and dropping Year made the move land in "The Mask/" instead
-	// of "The Mask (1994)/" (issue #98).
-	name := body.Title
-	if name == "" {
-		if match, ok := s.providerMatches[drivePath]; ok && match.Title != "" {
-			body.Provider = match.Provider
-			body.ExtID = match.MatchID()
-			body.Title = match.Title
-			body.Year = match.Year
-			body.Poster = match.Poster
-			body.IsTV = match.IsTV
-			name = match.Title
-		}
+	// Resolve name: request title > stored match. On fallback the stored
+	// match is adopted wholesale (see accept.Request.MatchForDriveAccept) so
+	// a bodyless Accept of a TMDb-matched TV disc still lands the Season N/
+	// layout even if classifyRip guesses "movie" (single-episode discs fool
+	// the size heuristic).
+	var stored *naming.Result
+	if match, ok := s.providerMatches[drivePath]; ok {
+		m := match
+		stored = &m
 	}
-	if name == "" {
+	res, ok := req.MatchForDriveAccept(stored)
+	if !ok {
 		s.mu.Unlock()
 		http.Error(w, "no naming suggestion available", http.StatusBadRequest)
 		return
 	}
 
 	s.driveAccepts[drivePath] = driveAccept{
-		result: naming.Result{
-			Provider: body.Provider,
-			ExtID:    body.ExtID,
-			Title:    name,
-			Year:     body.Year,
-			Poster:   body.Poster,
-			IsTV:     body.IsTV,
-		},
-		season:  body.TvSeason,
-		episode: body.TvEpisode,
+		result:  res,
+		season:  req.TvSeason,
+		episode: req.TvEpisode,
 	}
 	s.mu.Unlock()
 
 	s.sseMgr.Publish(sse.Event{
 		Type:    "drive_accepted",
 		Drive:   drivePath,
-		Message: fmt.Sprintf("Name accepted: %s", name),
+		Message: fmt.Sprintf("Name accepted: %s", res.Title),
 	})
-	logger.Info("Drive accept", "drive", drivePath, "title", name)
+	logger.Info("Drive accept", "drive", drivePath, "title", res.Title)
 
-	writeJSON(w, map[string]string{"status": "accepted", "title": name})
+	writeJSON(w, map[string]string{"status": "accepted", "title": res.Title})
 }
 
 // handleDriveUndoAccept cancels a pre-accepted name for a drive.
@@ -1175,14 +1009,12 @@ func (s *Server) handleCancelRip(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rip not found", http.StatusNotFound)
 		return
 	}
-	if session.State != string(StateRipping) && session.State != string(StateQueued) {
+	if !session.Active() {
 		s.mu.Unlock()
 		http.Error(w, "rip is not running", http.StatusConflict)
 		return
 	}
-	session.State = string(StateCancelled)
-	session.PendingAccept = nil
-	session.CompletedAt = time.Now()
+	session.MarkCancelled()
 	cancel := session.Cancel
 	s.mu.Unlock()
 
@@ -1252,10 +1084,8 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 	var done chan struct{}
 	var cancel context.CancelFunc
 	for _, sess := range s.rips {
-		if sess.DrivePath == drivePath && (sess.State == string(StateRipping) || sess.State == string(StateQueued)) {
-			sess.State = string(StateCancelled)
-			sess.PendingAccept = nil
-			sess.CompletedAt = time.Now()
+		if sess.DrivePath == drivePath && sess.Active() {
+			sess.MarkCancelled()
 			done, cancel = sess.Done, sess.Cancel
 			break
 		}
@@ -1286,27 +1116,11 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 // handleListRips lists all rips (including in-progress), newest first.
 func (s *Server) handleListRips(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	result := make([]RipSession, 0, len(s.rips))
+	result := make([]ripressession.Snapshot, 0, len(s.rips))
 	for _, rip := range s.rips {
-		if rip.State == string(StateAccepted) {
+		snap := rip.Snapshot()
+		if snap.State == ripressession.StateAccepted {
 			continue
-		}
-		snap := *rip
-		if rip.Progress != nil {
-			p := *rip.Progress
-			snap.Progress = &p
-		}
-		if rip.PendingAccept != nil {
-			pa := *rip.PendingAccept
-			snap.PendingAccept = &pa
-		}
-		if rip.Titles != nil {
-			titles := make([]*RipTitle, len(rip.Titles))
-			for i, t := range rip.Titles {
-				tc := *t
-				titles[i] = &tc
-			}
-			snap.Titles = titles
 		}
 		result = append(result, snap)
 	}
@@ -1349,14 +1163,14 @@ func (s *Server) Shutdown(shutdownCtx context.Context) error {
 
 	// 6. Snapshot sessions under lock, then do filesystem work outside.
 	s.mu.Lock()
-	sessions := make([]*RipSession, 0, len(s.rips))
+	sessions := make([]ripressession.Snapshot, 0, len(s.rips))
 	for _, session := range s.rips {
-		sessions = append(sessions, session)
+		sessions = append(sessions, session.Snapshot())
 	}
 	s.mu.Unlock()
 
 	for _, session := range sessions {
-		if session.State == string(StateComplete) || session.State == string(StateAccepted) {
+		if session.State == ripressession.StateComplete || session.State == ripressession.StateAccepted {
 			continue
 		}
 		matches, err := filepath.Glob(filepath.Join(session.OutputDir, "*.mkv"))
@@ -1381,7 +1195,8 @@ func (s *Server) Shutdown(shutdownCtx context.Context) error {
 // handleAccept accepts a naming suggestion and moves to library.
 // If the rip is still in progress, the accept is queued and will execute
 // when the rip completes. The user can undo the queued accept via
-// POST /api/rips/{id}/undo-accept.
+// POST /api/rips/{id}/undo-accept. The accept state machine itself lives
+// in internal/accept; this shell decodes the request and maps outcomes.
 func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if err != nil {
@@ -1390,130 +1205,67 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse optional search body (from manual TMDb search via selectSearchResult)
-	var body struct {
-		Provider  string `json:"provider"`
-		ExtID     string `json:"ext_id"`
-		Title     string `json:"title"`
-		Year      int    `json:"year"`
-		Poster    string `json:"poster"`
-		IsTV      bool   `json:"is_tv"`
-		TvSeason  int    `json:"tv_season"`
-		TvEpisode int    `json:"tv_episode"`
-	}
-	if !decodeJSON(w, r, &body, false) {
+	var req accept.Request
+	if !decodeJSON(w, r, &req, false) {
 		return
 	}
 
 	// N1: same bounds as accept-title/accept-drive — garbage season/episode
 	// must never reach the move layer.
-	if body.TvSeason < 0 || body.TvSeason > maxSeasonEpisode ||
-		body.TvEpisode < 0 || body.TvEpisode > maxSeasonEpisode {
-		http.Error(w, "tv_season and tv_episode must be between 0 and 10000", http.StatusBadRequest)
+	if err := req.Validate(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	s.mu.Lock()
 	session, ok := s.rips[id]
+	s.mu.Unlock()
 	if !ok {
-		s.mu.Unlock()
 		http.Error(w, "rip not found", http.StatusNotFound)
 		return
 	}
 
-	// If body contains a title, use it as the naming match
-	if body.Title != "" {
-		session.Match = &naming.Result{
-			Provider: body.Provider,
-			ExtID:    body.ExtID,
-			Title:    body.Title,
-			Year:     body.Year,
-			Poster:   body.Poster,
-			IsTV:     body.IsTV,
-		}
-	}
-
-	if session.Match == nil {
-		s.mu.Unlock()
-		http.Error(w, "no naming suggestion available", http.StatusBadRequest)
+	outcome, result, err := s.accepts.Handle(session, req, s.dirs())
+	if err != nil {
+		mapAcceptError(w, err)
 		return
 	}
-
-	// Handle different rip states
-	switch session.State {
-	case string(StateAccepted):
-		s.mu.Unlock()
-		http.Error(w, "already accepted", http.StatusConflict)
-		return
-	case string(StateError):
-		s.mu.Unlock()
-		http.Error(w, "rip failed, cannot accept", http.StatusConflict)
-		return
-	case string(StateQueued):
-		// A second accept while the rip is still running must update the
-		// queued request, not move files out from under the ripper.
-		if body.Title != "" {
-			session.PendingAccept = &PendingAccept{
-				Match:   session.Match,
-				Season:  body.TvSeason,
-				Episode: body.TvEpisode,
-			}
-		}
-		s.mu.Unlock()
-		w.WriteHeader(http.StatusAccepted)
-		writeJSON(w, map[string]string{
-			"status":  "queued",
-			"message": "Accept updated, will execute when rip completes",
-		})
-		return
-	case string(StateRipping):
-		// Queue the accept for deferred execution
-		session.PendingAccept = &PendingAccept{
-			Match:   session.Match,
-			Season:  body.TvSeason,
-			Episode: body.TvEpisode,
-		}
-		session.State = string(StateQueued)
-		s.mu.Unlock()
+	switch outcome {
+	case accept.OutcomeQueued:
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, map[string]string{
 			"status":  "queued",
 			"message": "Accept queued, will execute when rip completes",
 		})
+	case accept.OutcomeUpdated:
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(w, map[string]string{
+			"status":  "queued",
+			"message": "Accept updated, will execute when rip completes",
+		})
+	default:
+		writeJSON(w, result)
+	}
+}
+
+// mapAcceptError answers an HTTP error for an accept failure: 400/409 for
+// state errors, 507 when the fill limit blocked the move, 500 for a failed
+// move.
+func mapAcceptError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, accept.ErrNoNamingSuggestion):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	case errors.Is(err, accept.ErrAlreadyAccepted), errors.Is(err, accept.ErrRipFailed):
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-
-	// session.State == "complete" — execute immediately
-	matchResult := session.Match
-	session.PendingAccept = nil // clear any pending accept
-	// Snapshot the Accept context under lock to avoid races with a
-	// concurrent config PUT.
-	in := acceptInput{
-		drivePath:       session.DrivePath,
-		discName:        session.DiscName,
-		discHash:        session.DiscHash,
-		ripDir:          session.OutputDir,
-		match:           matchResult,
-		classifiedType:  session.MediaType,
-		requestIsTV:     body.IsTV,
-		overrideSeason:  body.TvSeason,
-		overrideEpisode: body.TvEpisode,
-		moviesDir:       s.cfg.MoviesDir,
-		tvDir:           s.cfg.TVDir(),
-	}
-	s.mu.Unlock()
-
-	logger.Info("Rip accepted", "id", id, "title", matchResult.Title, "year", matchResult.Year)
-
-	// acceptRip serialises against a concurrent accept-title / auto-execute
-	// on this same session so two moves cannot race over the rip directory
-	// or claim the same destination folder.
-	result, err := s.acceptRip(session, in)
-	if err != nil {
-		mapAcceptError(w, err)
+	var fle accept.FillLimitError
+	if errors.As(err, &fle) {
+		http.Error(w, err.Error(), http.StatusInsufficientStorage)
 		return
 	}
-
-	writeJSON(w, result)
+	http.Error(w, err.Error(), http.StatusInternalServerError)
 }
 
 // handleAcceptTitle accepts a single title from a rip and moves it to the library.
@@ -1524,171 +1276,42 @@ func (s *Server) handleAcceptTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var body struct {
-		TitleName string         `json:"title_name"` // the title name (from TMDb or original)
-		Index     *int           `json:"index,omitempty"`
-		Year      int            `json:"year"`
-		IsMain    bool           `json:"is_main"`
-		TvSeason  int            `json:"tv_season,omitempty"`
-		TvEpisode int            `json:"tv_episode,omitempty"`
-		Match    *naming.Result `json:"match,omitempty"`
-	}
-	if !decodeJSON(w, r, &body, true) {
+	var req accept.TitleRequest
+	if !decodeJSON(w, r, &req, true) {
 		return
 	}
 
 	// M8: 0 means "not TV" (movie); negative or absurd values used to reach
 	// MoveTitleFile verbatim, producing Season -1/ paths and S-1E-3 names.
-	if body.TvSeason < 0 || body.TvSeason > maxSeasonEpisode ||
-		body.TvEpisode < 0 || body.TvEpisode > maxSeasonEpisode {
+	if err := req.Validate(); err != nil {
 		logger.Info("accept-title rejected: season/episode out of bounds",
-			"rip_id", id, "tv_season", body.TvSeason, "tv_episode", body.TvEpisode)
-		http.Error(w, "tv_season and tv_episode must be between 0 and 10000", http.StatusBadRequest)
+			"rip_id", id, "tv_season", req.TvSeason, "tv_episode", req.TvEpisode)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	s.mu.Lock()
 	session, ok := s.rips[id]
+	s.mu.Unlock()
 	if !ok {
-		s.mu.Unlock()
 		http.Error(w, "rip not found", http.StatusNotFound)
 		return
 	}
 
-	// Prefer the clicked row's index: matching by name alone can pick the
-	// wrong title when two titles share a base file name. The name match is
-	// kept as a fallback for old cached frontends that omit the index.
-	var titleIdx int
-	found := false
-	if body.Index != nil {
-		i := *body.Index
-		if i < 0 || i >= len(session.Titles) {
-			s.mu.Unlock()
-			http.Error(w, "title index out of range", http.StatusNotFound)
-			return
-		}
-		if session.Titles[i].State != "pending" {
-			s.mu.Unlock()
-			http.Error(w, "title not found or already accepted", http.StatusNotFound)
-			return
-		}
-		titleIdx = i
-		found = true
-	} else {
-		for i, t := range session.Titles {
-			if t.SourceFile == body.TitleName && t.State == "pending" {
-				titleIdx = i
-				found = true
-				break
-			}
-		}
-	}
-	if !found {
-		s.mu.Unlock()
-		http.Error(w, "title not found or already accepted", http.StatusNotFound)
-		return
-	}
-
-	title := session.Titles[titleIdx]
-	if body.Year == 0 {
-		body.Year = title.Year
-	}
-	if body.Match != nil {
-		title.Match = body.Match
-		session.Match = body.Match
-	}
-
-	ripDir := session.OutputDir
-	session.Titles[titleIdx].State = "accepting"
-	// Snapshot MoviesDir under lock to avoid race with concurrent PUT
-	moviesDir := s.cfg.MoviesDir
-	tvDir := s.cfg.TVDir()
-	discName := session.DiscName
-	var entryProvider, entryMatchID string
-	var entryTMDBID int
-	if title.Match != nil {
-		entryProvider = title.Match.Provider
-		entryMatchID = title.Match.MatchID()
-		entryTMDBID = title.Match.ID
-	}
-	if entryMatchID == "" && session.Match != nil {
-		entryProvider = session.Match.Provider
-		entryMatchID = session.Match.MatchID()
-		entryTMDBID = session.Match.ID
-	}
-	s.mu.Unlock()
-
-	logger.Info("Accepting title", "title", body.TitleName, "rip_id", id)
-
-	// Serialise against concurrent accepts on this session (see handleAccept).
-	mu := session.acceptLock()
-	mu.Lock()
-	defer mu.Unlock()
-
-	// Move exactly the selected title's source file; MoveTitleFile never
-	// re-picks by name/size heuristics.
-	titleDestRoot := moviesDir
-	if body.TvSeason > 0 {
-		titleDestRoot = tvDir
-	}
-	if err := s.checkMoveFillLimit(session.DrivePath, titleDestRoot, ripDir); err != nil {
-		http.Error(w, err.Error(), http.StatusInsufficientStorage)
-		return
-	}
-	result, err := move.MoveTitleFile(ripDir, moviesDir, tvDir, title.AcceptedName, body.Year, title.SourceFile, title.IsMainFile, body.TvSeason, body.TvEpisode)
+	result, err := s.accepts.ExecuteTitle(session, req, s.dirs())
 	if err != nil {
-		logger.Error("Move failed", "title", body.TitleName, "error", err)
-		s.mu.Lock()
-		session.Titles[titleIdx].State = "error"
-		session.Titles[titleIdx].Error = err.Error()
-		s.mu.Unlock()
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	s.mu.Lock()
-	session.Titles[titleIdx].State = "accepted"
-	session.Titles[titleIdx].Destination = result.Dest
-	// Mark session accepted when all titles have been moved
-	allAccepted := true
-	for _, t := range session.Titles {
-		if t.State != "accepted" {
-			allAccepted = false
-			break
+		switch {
+		case errors.Is(err, ripressession.ErrTitleIndex), errors.Is(err, ripressession.ErrTitleNotFound):
+			http.Error(w, err.Error(), http.StatusNotFound)
+		default:
+			var fle accept.FillLimitError
+			if errors.As(err, &fle) {
+				http.Error(w, err.Error(), http.StatusInsufficientStorage)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
-	}
-	if allAccepted {
-		session.State = string(StateAccepted)
-	}
-	s.mu.Unlock()
-
-	recordTitle := title.AcceptedName
-	if recordTitle == "" {
-		recordTitle = body.TitleName
-	}
-	tmdbID := entryTMDBID
-	mediaType := "movie"
-	if body.TvSeason > 0 {
-		mediaType = "tv"
-	}
-	s.recordRipEntry(library.Entry{
-		OutputPath: result.Dest,
-		DiscName:   discName,
-		DiscHash:   session.DiscHash,
-		Title:      recordTitle,
-		Year:       body.Year,
-		MediaType:  mediaType,
-		Season:     body.TvSeason,
-		Episode:    body.TvEpisode,
-		Provider:   entryProvider,
-		ProviderID: entryMatchID,
-		TMDBID:     tmdbID,
-		MovedAt:    time.Now().UTC().Format(time.RFC3339),
-	})
-
-	logger.Info("Moved title to", "destination", result.Dest)
-	if allAccepted {
-		s.maybeAutoEject(session.DrivePath, discName)
+		return
 	}
 
 	writeJSON(w, map[string]string{"status": "ok", "destination": result.Dest})
@@ -1704,21 +1327,17 @@ func (s *Server) handleUndoAccept(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	session, ok := s.rips[id]
+	s.mu.Unlock()
 	if !ok {
-		s.mu.Unlock()
 		http.Error(w, "rip not found", http.StatusNotFound)
 		return
 	}
-	if session.State != string(StateQueued) || session.PendingAccept == nil {
-		s.mu.Unlock()
-		http.Error(w, "no queued accept to undo", http.StatusConflict)
+
+	if err := s.accepts.UndoQueued(session); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	session.PendingAccept = nil
-	session.State = string(StateRipping)
-	s.mu.Unlock()
 
-	logger.Info("Undo accept", "id", id, "message", "queued accept cancelled")
 	writeJSON(w, map[string]string{"status": "ok", "message": "Accept cancelled, rip will continue"})
 }
 
@@ -2193,7 +1812,7 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 }
 
 // populateTitles builds the per-title list with proposed destinations.
-func populateTitles(ripDir, moviesDir string, match *naming.Result, mediaType string, season, episode int) []*RipTitle {
+func populateTitles(ripDir, moviesDir string, match *naming.Result, mediaType string, season, episode int) []*ripressession.Title {
 	if match == nil {
 		// No naming match — just list files, named after the file itself.
 		return listFilesAsTitles(ripDir, mediaType, season, episode, "", 0, nil)
@@ -2208,15 +1827,15 @@ func populateTitles(ripDir, moviesDir string, match *naming.Result, mediaType st
 		return listFilesAsTitles(ripDir, mediaType, season, episode, title, year, match)
 	}
 
-	var titles []*RipTitle
+	var titles []*ripressession.Title
 	for _, p := range previews {
-		titles = append(titles, &RipTitle{
+		titles = append(titles, &ripressession.Title{
 			SourceFile:          p.SourceFile,
 			SizeMB:              p.SizeMB,
 			IsMainFile:          p.IsMainFile,
 			AcceptedName:        title,
 			Year:                year,
-			Match:                match,
+			Match:               match,
 			ProposedDestination: p.ProposedDestination,
 			TvSeason:            p.TvSeason,
 			TvEpisode:           p.TvEpisode,
@@ -2227,11 +1846,11 @@ func populateTitles(ripDir, moviesDir string, match *naming.Result, mediaType st
 	return titles
 }
 
-// listFilesAsTitles lists the MKVs in ripDir as pending RipTitles. acceptedName/
+// listFilesAsTitles lists the MKVs in ripDir as pending titles. acceptedName/
 // year/tmdb come from a naming match when one exists; without one each title is
 // named after its own file.
-func listFilesAsTitles(ripDir, mediaType string, season, episode int, acceptedName string, year int, match *naming.Result) []*RipTitle {
-	var titles []*RipTitle
+func listFilesAsTitles(ripDir, mediaType string, season, episode int, acceptedName string, year int, match *naming.Result) []*ripressession.Title {
+	var titles []*ripressession.Title
 	files, err := move.FindMKVs(ripDir)
 	if err != nil || len(files) == 0 {
 		return titles
@@ -2257,13 +1876,13 @@ func listFilesAsTitles(ripDir, mediaType string, season, episode int, acceptedNa
 		if acceptedName != "" {
 			name = acceptedName
 		}
-		titles = append(titles, &RipTitle{
+		titles = append(titles, &ripressession.Title{
 			SourceFile:   base,
 			SizeMB:       sizeMB,
 			IsMainFile:   isMain,
 			AcceptedName: name,
 			Year:         year,
-			Match:         match,
+			Match:        match,
 			State:        "pending",
 			TvSeason:     tvSeason,
 			TvEpisode:    tvEpisode,

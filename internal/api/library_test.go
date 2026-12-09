@@ -16,6 +16,7 @@ import (
 	"riply/internal/library"
 	"riply/internal/metrics"
 	"riply/internal/naming"
+	"riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
@@ -155,36 +156,6 @@ func TestLibraryConflictsWithRunningScan(t *testing.T) {
 	}
 }
 
-func TestRecordRipEntryAbsolutePath(t *testing.T) {
-	st, err := library.Open(filepath.Join(t.TempDir(), "library.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	s := newServerWithLib(t, st, t.TempDir())
-
-	s.recordRipEntry(library.Entry{
-		Title:      "Relative Rip",
-		MediaType:  "movie",
-		OutputPath: filepath.Join("movies", "Relative Rip (2001)", "Relative Rip (2001).mkv"),
-	})
-
-	snap, err := st.Snapshot(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snap.Entries) != 1 {
-		t.Fatalf("entries = %d, want 1", len(snap.Entries))
-	}
-	got := snap.Entries[0].OutputPath
-	if !filepath.IsAbs(got) {
-		t.Errorf("recorded path = %q, want an absolute path so a scan can flag it missing", got)
-	}
-	if snap.Entries[0].Source != "rip" {
-		t.Errorf("source = %q, want rip", snap.Entries[0].Source)
-	}
-}
-
 func TestAcceptRecordsHistory(t *testing.T) {
 	s, st := newLibServer(t)
 
@@ -195,14 +166,11 @@ func TestAcceptRecordsHistory(t *testing.T) {
 
 	s.mu.Lock()
 	s.ripCount = 1
-	s.rips[1] = &RipSession{
-		ID:        1,
-		State:     "complete",
-		OutputDir: ripDir,
-		Match:     &naming.Result{ID: 27205, ExtID: "27205", Provider: "tmdb", Title: "Inception", Year: 2010},
-		MediaType: "movie",
-		DiscName:  "INCEPTION",
-	}
+	sess := ripressession.New(1, "", "INCEPTION", "", ripDir, 0, nil, nil)
+	sess.MarkComplete()
+	sess.SetMatch(&naming.Result{ID: 27205, ExtID: "27205", Provider: "tmdb", Title: "Inception", Year: 2010})
+	sess.SetPlan("movie", 0, 0, nil)
+	s.rips[1] = sess
 	s.mu.Unlock()
 
 	body := strings.NewReader(`{}`)
