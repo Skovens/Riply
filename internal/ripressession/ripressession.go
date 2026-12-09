@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"riply/internal/naming"
+	"riply/internal/placement"
 	"riply/internal/sse"
 )
 
@@ -79,28 +80,29 @@ var (
 type Session struct {
 	mu sync.Mutex
 
-	ID             int                `json:"id"`
-	DrivePath      string             `json:"drive_path"`
-	DiscName       string             `json:"disc_name"`
-	DiscHash       string             `json:"-"`     // disc fingerprint; empty when unknown
-	State          State              `json:"state"` // "ripping", "queued", "complete", "accepted", "error"
-	OutputDir      string             `json:"-"`     // internal: path to rip output directory
-	OutputPath     string             `json:"output_path,omitempty"`
-	Match          *naming.Result     `json:"match,omitempty"`
-	Progress       *sse.Progress      `json:"progress,omitempty"`
-	DiscSizeBytes  int64              `json:"-"` // media capacity in bytes; drives progress total estimate
-	Error          string             `json:"error,omitempty"`
-	MediaType      string             `json:"media_type,omitempty"`     // "movie", "tv", or "unknown"; effective type after SetPlan
-	Classification string             `json:"-"`                        // the Placement guess from the file-size heuristic; never overwritten
-	ParsedTitle    string             `json:"parsed_title,omitempty"`   // from ParseTitle()
-	Collision      []string           `json:"collision,omitempty"`      // destination files a Transfer refused to overwrite
-	SeasonNumber   int                `json:"season_number,omitempty"`  // for TV shows
-	EpisodeNumber  int                `json:"episode_number,omitempty"` // for TV shows
-	PendingAccept  *PendingAccept     `json:"pending_accept,omitempty"` // queued accept data
-	Cancel         context.CancelFunc `json:"-"`
-	Done           chan struct{}      `json:"-"`
-	CompletedAt    time.Time          `json:"completed_at,omitempty"` // timestamp when rip reached terminal state
-	Titles         []*Title           `json:"titles,omitempty"`       // per-title tracking for multi-title rips
+	ID             int            `json:"id"`
+	DrivePath      string         `json:"drive_path"`
+	DiscName       string         `json:"disc_name"`
+	DiscHash       string         `json:"-"`     // disc fingerprint; empty when unknown
+	State          State          `json:"state"` // "ripping", "queued", "complete", "accepted", "error"
+	OutputDir      string         `json:"-"`     // internal: path to rip output directory
+	OutputPath     string         `json:"output_path,omitempty"`
+	Match          *naming.Result `json:"match,omitempty"`
+	Progress       *sse.Progress  `json:"progress,omitempty"`
+	DiscSizeBytes  int64          `json:"-"` // media capacity in bytes; drives progress total estimate
+	Error          string         `json:"error,omitempty"`
+	Classification string         `json:"-"`                      // the Placement guess from the file-size heuristic; never overwritten
+	ParsedTitle    string         `json:"parsed_title,omitempty"` // from ParseTitle()
+	Collision      []string       `json:"collision,omitempty"`    // destination files a Transfer refused to overwrite
+	// Plan is the resolved Placement decision: stored at rip completion,
+	// replaced when an accept re-resolves it. The wire fields (media_type,
+	// season_number, episode_number) are projections in Snapshot.
+	Plan          placement.Decision
+	PendingAccept *PendingAccept     `json:"pending_accept,omitempty"` // queued accept data
+	Cancel        context.CancelFunc `json:"-"`
+	Done          chan struct{}      `json:"-"`
+	CompletedAt   time.Time          `json:"completed_at,omitempty"` // timestamp when rip reached terminal state
+	Titles        []*Title           `json:"titles,omitempty"`       // per-title tracking for multi-title rips
 
 	// acceptMu serialises accepts for this session so two concurrent accepts
 	// (drive-level auto-accept racing a manual one) cannot pick the same
@@ -141,26 +143,32 @@ func (s *Session) AcceptMu() *sync.Mutex {
 // serialise outside the record's lock. The JSON fields match Session's so
 // a snapshot marshals identically to the live record.
 type Snapshot struct {
-	ID             int            `json:"id"`
-	DrivePath      string         `json:"drive_path"`
-	DiscName       string         `json:"disc_name"`
-	DiscHash       string         `json:"-"`
-	State          State          `json:"state"`
-	OutputDir      string         `json:"-"`
-	OutputPath     string         `json:"output_path,omitempty"`
-	Match          *naming.Result `json:"match,omitempty"`
-	Progress       *sse.Progress  `json:"progress,omitempty"`
-	DiscSizeBytes  int64          `json:"-"`
-	Error          string         `json:"error,omitempty"`
-	MediaType      string         `json:"media_type,omitempty"` // "movie", "tv", or "unknown"; effective type after SetPlan
-	Classification string         `json:"-"`                    // the Placement guess from the file-size heuristic; never overwritten
-	ParsedTitle    string         `json:"parsed_title,omitempty"`
-	Collision      []string       `json:"collision,omitempty"` // destination files a Transfer refused to overwrite
-	SeasonNumber   int            `json:"season_number,omitempty"`
-	EpisodeNumber  int            `json:"episode_number,omitempty"`
-	PendingAccept  *PendingAccept `json:"pending_accept,omitempty"`
-	CompletedAt    time.Time      `json:"completed_at,omitempty"`
-	Titles         []*Title       `json:"titles,omitempty"`
+	ID            int            `json:"id"`
+	DrivePath     string         `json:"drive_path"`
+	DiscName      string         `json:"disc_name"`
+	DiscHash      string         `json:"-"`
+	State         State          `json:"state"`
+	OutputDir     string         `json:"-"`
+	OutputPath    string         `json:"output_path,omitempty"`
+	Match         *naming.Result `json:"match,omitempty"`
+	Progress      *sse.Progress  `json:"progress,omitempty"`
+	DiscSizeBytes int64          `json:"-"`
+	Error         string         `json:"error,omitempty"`
+	// MediaType, SeasonNumber and EpisodeNumber are projections of Plan
+	// (until it exists, MediaType mirrors the Classification guess); the
+	// wire shape is unchanged.
+	MediaType      string   `json:"media_type,omitempty"`
+	Classification string   `json:"-"`
+	ParsedTitle    string   `json:"parsed_title,omitempty"`
+	Collision      []string `json:"collision,omitempty"` // destination files a Transfer refused to overwrite
+	SeasonNumber   int      `json:"season_number,omitempty"`
+	EpisodeNumber  int      `json:"episode_number,omitempty"`
+	// Plan is the stored Placement decision, for callers that re-resolve
+	// (the accept coordinator); never serialised.
+	Plan          placement.Decision `json:"-"`
+	PendingAccept *PendingAccept     `json:"pending_accept,omitempty"`
+	CompletedAt   time.Time          `json:"completed_at,omitempty"`
+	Titles        []*Title           `json:"titles,omitempty"`
 }
 
 // Snapshot returns a deep copy of the record safe to read or serialise
@@ -169,6 +177,12 @@ type Snapshot struct {
 func (s *Session) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	mediaType := s.Classification
+	season, episode := 0, 0
+	if s.Plan.Kind != "" {
+		mediaType = string(s.Plan.Kind)
+		season, episode = s.Plan.Season, s.Plan.Episode
+	}
 	snap := Snapshot{
 		ID:             s.ID,
 		DrivePath:      s.DrivePath,
@@ -180,12 +194,13 @@ func (s *Session) Snapshot() Snapshot {
 		Match:          s.Match,
 		DiscSizeBytes:  s.DiscSizeBytes,
 		Error:          s.Error,
-		MediaType:      s.MediaType,
+		MediaType:      mediaType,
 		Classification: s.Classification,
 		ParsedTitle:    s.ParsedTitle,
 		Collision:      s.Collision,
-		SeasonNumber:   s.SeasonNumber,
-		EpisodeNumber:  s.EpisodeNumber,
+		SeasonNumber:   season,
+		EpisodeNumber:  episode,
+		Plan:           s.Plan,
 		CompletedAt:    s.CompletedAt,
 	}
 	if s.Progress != nil {
@@ -412,73 +427,38 @@ func (s *Session) UndoQueuedAccept() bool {
 	return true
 }
 
-// EffectivePosition resolves the TV position for an accept (N1): when the
-// accept is TV, an explicit request position wins over the values
-// classified/autofilled during the rip, and positions floor at 1 because a
-// single-episode disc can fool the Placement size heuristic into "movie"
-// and season/episode 0 never names a real file. The resolved position is
-// stored back on the record. Returns 0,0 for a movie accept.
-func (s *Session) EffectivePosition(overrideSeason, overrideEpisode int, isTV bool) (season, episode int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !isTV {
-		return 0, 0
-	}
-	season = overrideSeason
-	if season <= 0 {
-		season = s.SeasonNumber
-	}
-	if season <= 0 {
-		season = 1
-	}
-	episode = overrideEpisode
-	if episode <= 0 {
-		episode = s.EpisodeNumber
-	}
-	if episode <= 0 {
-		episode = 1
-	}
-	s.SeasonNumber = season
-	s.EpisodeNumber = episode
-	return season, episode
-}
-
-// MarkAccepted records a successful full-rip accept. Season/Episode are
-// stored only when positive (a movie accept passes 0,0 and leaves any
-// stored position untouched).
-func (s *Session) MarkAccepted(outputPath string, season, episode int) {
+// MarkAccepted records a successful full-rip accept. The position lives on
+// the stored Placement decision (the accept re-resolve stores it).
+func (s *Session) MarkAccepted(outputPath string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.State = StateAccepted
 	s.OutputPath = outputPath
 	s.CompletedAt = time.Now()
-	if season > 0 {
-		s.SeasonNumber = season
-		s.EpisodeNumber = episode
-	}
 }
 
 // SetClassification stores the Placement guess from the file-size heuristic
 // and the parsed display title. Classification holds the guess for the rest
-// of the session (it is the decision input accept reads); MediaType mirrors
-// it for the wire until SetPlan resolves the effective type.
+// of the session (it is a decision input); until SetDecision resolves the
+// decision, the wire's media_type mirrors it.
 func (s *Session) SetClassification(classification, parsedTitle string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Classification = classification
-	s.MediaType = classification
 	s.ParsedTitle = parsedTitle
 }
 
-// SetPlan stores the resolved post-rip plan: the effective media type (the
-// Placement decision), TV position and per-title list, atomically.
-func (s *Session) SetPlan(mediaType string, season, episode int, titles []*Title) {
+// SetDecision stores the resolved Placement decision. The completion
+// pipeline resolves it and passes the per-title list in the same call
+// (atomically); an accept re-resolve passes nil titles to keep the stored
+// list.
+func (s *Session) SetDecision(d placement.Decision, titles []*Title) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.MediaType = mediaType
-	s.SeasonNumber = season
-	s.EpisodeNumber = episode
-	s.Titles = titles
+	s.Plan = d
+	if titles != nil {
+		s.Titles = titles
+	}
 }
 
 // FindPendingTitle locates a pending title for accept-title. Prefer the

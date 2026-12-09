@@ -102,41 +102,6 @@ func TestMarkErrorCancelledGuard(t *testing.T) {
 	}
 }
 
-// TestEffectivePosition pins the N1 positional mechanics at the record: an
-// explicit request position wins over the autofilled one, positions floor
-// at 1, and a movie accept leaves the stored position untouched.
-func TestEffectivePosition(t *testing.T) {
-	t.Run("movie leaves position", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
-		s.SetPlan("movie", 2, 9, nil)
-		season, episode := s.EffectivePosition(0, 0, false)
-		if season != 0 || episode != 0 {
-			t.Errorf("movie position = (%d,%d), want (0,0)", season, episode)
-		}
-		if snap := s.Snapshot(); snap.SeasonNumber != 2 || snap.EpisodeNumber != 9 {
-			t.Errorf("stored position = (%d,%d), want untouched (2,9)", snap.SeasonNumber, snap.EpisodeNumber)
-		}
-	})
-
-	t.Run("override wins, floors at 1", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
-		s.SetPlan("tv", 0, 0, nil)
-		season, episode := s.EffectivePosition(0, 7, true)
-		if season != 1 || episode != 7 {
-			t.Errorf("position = (%d,%d), want (1,7)", season, episode)
-		}
-	})
-
-	t.Run("stored position backs the override", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
-		s.SetPlan("tv", 2, 0, nil)
-		season, episode := s.EffectivePosition(0, 4, true)
-		if season != 2 || episode != 4 {
-			t.Errorf("position = (%d,%d), want (2,4)", season, episode)
-		}
-	})
-}
-
 // TestUndoQueuedAccept pins the undo guard: only a queued session with a
 // pending request reverts to ripping.
 func TestUndoQueuedAccept(t *testing.T) {

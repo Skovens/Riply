@@ -101,12 +101,13 @@ func Classify(outDir string) (Guess, float64) {
 	return GuessTV, median
 }
 
-// Resolve returns the final Kind: an explicit request signal (the user
-// forced TV or picked a season) wins over the naming match, the naming
-// match is authoritative over the size guess, and an unknown guess floors
-// to Movie — unidentified content still lands in the Movies folder so the
-// accept queue never stalls.
-func Resolve(guess Guess, match *naming.Result, requestIsTV bool, overrideSeason int) Kind {
+// resolve ranks the naming match and the request signal over the file-size
+// guess: an explicit request signal (the user forced TV or picked a
+// season) wins over the naming match, the naming match is authoritative
+// over the size guess, and an unknown guess floors to Movie —
+// unidentified content still lands in the Movies folder so the accept
+// queue never stalls.
+func resolve(guess Guess, match *naming.Result, requestIsTV bool, overrideSeason int) Kind {
 	if requestIsTV || overrideSeason > 0 {
 		return TV
 	}
@@ -125,7 +126,62 @@ func Resolve(guess Guess, match *naming.Result, requestIsTV bool, overrideSeason
 // TitleKind resolves the Kind for a single-title accept: the request's
 // explicit season is the only signal there.
 func TitleKind(season int) Kind {
-	return Resolve(GuessUnknown, nil, false, season)
+	return resolve(GuessUnknown, nil, false, season)
+}
+
+// Request is the explicit signal an accept carries: what the user (or a
+// queued request) asked for, before any authority ranking. Zero values mean
+// "not specified".
+type Request struct {
+	IsTV    bool
+	Season  int
+	Episode int
+}
+
+// Decision is the resolved Placement decision: where the content lands and,
+// for TV, at which season/episode. Resolved once per rip and stored on the
+// rip session record; an accept carrying an explicit request re-resolves
+// through Decide and the stored answer is replaced.
+type Decision struct {
+	Kind    Kind
+	Season  int
+	Episode int
+}
+
+// Decide resolves the Placement decision in one call from all its inputs:
+// the file-size guess, the naming match, the explicit request signal, the
+// previously resolved decision, and the library history for what nothing
+// else specified. The trust order: the request signal wins over the naming
+// match, the match is authoritative over the guess, the library history
+// (with the disc's own episode marker) fills in what is missing, and
+// everything floors at season 1 / episode 1 — the accept queue never
+// stalls. Dimensions the request leaves unspecified keep the previous
+// decision's answer; with nothing specified and nothing stored, the
+// library autofills the position.
+func Decide(ctx context.Context, lib Filler, discName string, guess Guess, match *naming.Result, req Request, prev Decision) Decision {
+	kind := resolve(guess, match, req.IsTV, req.Season)
+	if kind != TV {
+		return Decision{Kind: kind}
+	}
+	season := req.Season
+	if season <= 0 {
+		season = prev.Season
+	}
+	episode := req.Episode
+	if episode <= 0 {
+		episode = prev.Episode
+	}
+	if season <= 0 && episode <= 0 {
+		pos := fill(ctx, lib, discName, match, true)
+		return Decision{Kind: kind, Season: pos.Season, Episode: pos.Episode}
+	}
+	if season <= 0 {
+		season = 1
+	}
+	if episode <= 0 {
+		episode = 1
+	}
+	return Decision{Kind: kind, Season: season, Episode: episode}
 }
 
 // Position is a resolved TV position.
@@ -150,11 +206,11 @@ func SeriesName(discName string, match *naming.Result) string {
 	return naming.ParseSeriesTitle(discName)
 }
 
-// Fill resolves the position for a full-rip Accept (the queued/autofill
+// fill resolves the position for a full-rip Accept (the queued/autofill
 // shape): an explicit episode marker on the disc wins over library history,
 // and both season and episode floor at 1 so a TV accept always has a place
 // to land — the queue never stalls. Returns the zero Position for a movie.
-func Fill(ctx context.Context, lib Filler, discName string, match *naming.Result, isTV bool) Position {
+func fill(ctx context.Context, lib Filler, discName string, match *naming.Result, isTV bool) Position {
 	if !isTV {
 		return Position{}
 	}

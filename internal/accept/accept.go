@@ -116,28 +116,20 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 	}
 
 	// session state is complete — execute immediately. Clear any pending
-	// accept first, then snapshot the session: a queued request that raced
-	// the completion is superseded by this explicit accept.
+	// accept first: a queued request that raced the completion is
+	// superseded by this explicit accept. Execute reads everything
+	// session-derived off the record itself.
 	sess.ClearPendingAccept()
 	snap := sess.Snapshot()
-	in := Input{
-		DrivePath:       snap.DrivePath,
-		DiscName:        snap.DiscName,
-		DiscHash:        snap.DiscHash,
-		RipDir:          snap.OutputDir,
-		Match:           match,
-		Guess:           placement.Guess(snap.Classification),
-		RequestIsTV:     req.IsTV,
-		Override:        req.Override,
-		OverrideSeason:  req.TvSeason,
-		OverrideEpisode: req.TvEpisode,
-		MoviesDir:       dirs.MoviesDir,
-		TVDir:           dirs.TVDir,
-	}
 
 	logger.Info("Rip accepted", "id", sess.ID, "title", match.Title, "year", match.Year)
 
-	result, err := c.Execute(sess, in)
+	result, err := c.Execute(sess, Signals{
+		IsTV:     req.IsTV,
+		Season:   req.TvSeason,
+		Episode:  req.TvEpisode,
+		Override: req.Override,
+	}, dirs)
 	if err != nil {
 		var ce move.CollisionError
 		if errors.As(err, &ce) {
@@ -153,7 +145,7 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 			c.publish(sse.Event{
 				Type:    "accept_collision",
 				RipID:   sess.ID,
-				Drive:   in.DrivePath,
+				Drive:   snap.DrivePath,
 				Message: "Destination file(s) already exist — override?",
 			})
 			return OutcomeCollision, nil, ce
@@ -162,32 +154,52 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 	return OutcomeExecuted, result, err
 }
 
-// Execute performs one full-rip Accept (a rip): derives the effective media
-// type and TV position, checks the destination fill limit, moves the rip
+// Execute performs one full-rip Accept (a rip): resolves the Placement
+// decision (placement.Decide — the stored decision backs what the request
+// leaves unspecified), checks the destination fill limit, moves the rip
 // output into the library, records the moved files as Ripped (title)
 // entries, publishes rip_accepted and auto-ejects via the caller's hook.
 // It takes the session's accept mutex itself so callers cannot forget the
 // serialisation that keeps two accepts from racing over the rip directory
 // or the destination folder.
 //
-// On success the session is left Accepted with OutputPath, CompletedAt and
-// (for TV) SeasonNumber/EpisodeNumber set. A fill-limit failure or a failed
-// move leaves the session state untouched, with nothing recorded.
-func (c *Coordinator) Execute(sess *ripressession.Session, in Input) (*move.MoveResult, error) {
+// Everything session-derived — the match, the classification, the stored
+// decision, disc identity, the rip dir — is read off the record here;
+// Signals carries only what the request itself said. On success the
+// session is left Accepted with OutputPath and CompletedAt set, and a TV
+// decision is stored back. A fill-limit failure or a failed move leaves
+// the session state untouched, with nothing recorded.
+func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs) (*move.MoveResult, error) {
 	acceptMu := sess.AcceptMu()
 	acceptMu.Lock()
 	defer acceptMu.Unlock()
 
-	// The Placement decision is made once, here: the request's explicit TV
-	// signal wins over the match, the match over the size guess.
-	kind := placement.Resolve(in.Guess, in.Match, in.RequestIsTV, in.OverrideSeason)
-	tvSeason, tvEpisode := sess.EffectivePosition(in.OverrideSeason, in.OverrideEpisode, kind == placement.TV)
+	// The queued request is authoritative at execution time and every
+	// QueueAccept is accompanied by SetMatch, so the record's match is the
+	// match to move with.
+	snap := sess.Snapshot()
+	match := sess.CurrentMatch()
 
-	destRoot := in.MoviesDir
-	if kind == placement.TV {
-		destRoot = in.TVDir
+	// The Placement decision, resolved in one place: the request signal
+	// wins, the stored decision backs the dimensions it leaves
+	// unspecified, the match wins over the size guess.
+	d := placement.Decide(c.ctx, c.lib, snap.DiscName,
+		placement.Guess(snap.Classification), match,
+		placement.Request{IsTV: in.IsTV, Season: in.Season, Episode: in.Episode},
+		snap.Plan)
+	tvSeason, tvEpisode := d.Season, d.Episode
+	if d.Kind == placement.TV {
+		// The re-resolved answer replaces the stored one. A movie decision
+		// stores nothing: it carries no position, and a movie accept leaves
+		// the session's stored position untouched.
+		sess.SetDecision(d, nil)
 	}
-	if err := c.fillLimit(in.DrivePath, destRoot, in.RipDir); err != nil {
+
+	destRoot := dirs.MoviesDir
+	if d.Kind == placement.TV {
+		destRoot = dirs.TVDir
+	}
+	if err := c.fillLimit(snap.DrivePath, destRoot, snap.OutputDir); err != nil {
 		return nil, FillLimitError{err}
 	}
 
@@ -195,49 +207,49 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Input) (*move.Move
 	// POST /cancel-transfer with full rollback in the mover.
 	progress, canceled := c.startTransfer(sess)
 	defer c.stopTransfer(sess)
-	result, err := move.Move(in.RipDir, in.MoviesDir, in.TVDir, in.Match.Title, strconv.Itoa(in.Match.Year), tvSeason, tvEpisode, move.Options{
+	result, err := move.Move(snap.OutputDir, dirs.MoviesDir, dirs.TVDir, match.Title, strconv.Itoa(match.Year), tvSeason, tvEpisode, move.Options{
 		Override: in.Override,
 		Progress: progress,
 		Canceled: canceled,
 	})
 	if err != nil {
 		if errors.Is(err, move.ErrCanceled) {
-			logger.Info("Transfer canceled", "id", sess.ID, "title", in.Match.Title)
+			logger.Info("Transfer canceled", "id", sess.ID, "title", match.Title)
 			c.publish(sse.Event{
 				Type:    "transfer_canceled",
 				RipID:   sess.ID,
-				Drive:   in.DrivePath,
+				Drive:   snap.DrivePath,
 				Message: "Transfer canceled — destination files cleaned up",
 			})
 			return nil, err
 		}
 		var ce move.CollisionError
 		if errors.As(err, &ce) {
-			logger.Info("Transfer blocked by existing destination", "id", sess.ID, "title", in.Match.Title, "paths", ce.Paths)
+			logger.Info("Transfer blocked by existing destination", "id", sess.ID, "title", match.Title, "paths", ce.Paths)
 			return nil, err
 		}
 		failed := 0
 		if result != nil {
 			failed = result.FailedExtras
 		}
-		logger.Error("Move failed", "title", in.Match.Title, "failed_extras", failed, "error", err)
+		logger.Error("Move failed", "title", match.Title, "failed_extras", failed, "error", err)
 		return nil, err
 	}
 
 	sess.ClearCollision()
-	sess.MarkAccepted(result.Destination, tvSeason, tvEpisode)
+	sess.MarkAccepted(result.Destination)
 
 	// Record the moved files as Ripped (title) entries before the event so
 	// SSE consumers reading the library see the Accept complete.
 	movedAt := time.Now().UTC().Format(time.RFC3339)
 	base := library.Entry{
-		DiscName:   in.DiscName,
-		DiscHash:   in.DiscHash,
-		Title:      in.Match.Title,
-		Year:       in.Match.Year,
-		Provider:   in.Match.Provider,
-		ProviderID: in.Match.MatchID(),
-		TMDBID:     in.Match.ID,
+		DiscName:   snap.DiscName,
+		DiscHash:   snap.DiscHash,
+		Title:      match.Title,
+		Year:       match.Year,
+		Provider:   match.Provider,
+		ProviderID: match.MatchID(),
+		TMDBID:     match.ID,
 		MovedAt:    movedAt,
 	}
 	if len(result.Episodes) > 0 {
@@ -254,21 +266,21 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Input) (*move.Move
 	} else {
 		e := base
 		e.OutputPath = result.MainFile
-		e.MediaType = string(kind)
+		e.MediaType = string(d.Kind)
 		e.Season = tvSeason
 		e.Episode = tvEpisode
 		c.recordEntry(e)
 	}
 
-	logger.Info("Moved to", "destination", result.Destination, "media_type", string(kind), "season", tvSeason, "episode", tvEpisode)
+	logger.Info("Moved to", "destination", result.Destination, "media_type", string(d.Kind), "season", tvSeason, "episode", tvEpisode)
 
 	c.publish(sse.Event{
 		Type:    "rip_accepted",
 		RipID:   sess.ID,
-		Drive:   in.DrivePath,
+		Drive:   snap.DrivePath,
 		Message: fmt.Sprintf("Moved to %s", result.Destination),
 	})
-	c.afterAccept(in.DrivePath, in.DiscName)
+	c.afterAccept(snap.DrivePath, snap.DiscName)
 
 	return result, nil
 }
@@ -285,22 +297,12 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*mo
 		return nil, nil
 	}
 	snap := sess.Snapshot()
-	in := Input{
-		DrivePath:       snap.DrivePath,
-		DiscName:        snap.DiscName,
-		DiscHash:        snap.DiscHash,
-		RipDir:          snap.OutputDir,
-		Match:           pa.Match,
-		Guess:           placement.Guess(snap.Classification),
-		RequestIsTV:     false, // the queued match already carries the request's IsTV
-		OverrideSeason:  pa.Season,
-		OverrideEpisode: pa.Episode,
-		MoviesDir:       dirs.MoviesDir,
-		TVDir:           dirs.TVDir,
-	}
 	logger.Info("Auto-executing queued accept", "id", sess.ID, "title", pa.Match.Title, "year", pa.Match.Year)
 
-	result, err := c.Execute(sess, in)
+	// The queued request's explicit position is the request signal; its
+	// match is already the session's (every QueueAccept is accompanied by
+	// SetMatch), so Execute reads it off the record.
+	result, err := c.Execute(sess, Signals{Season: pa.Season, Episode: pa.Episode}, dirs)
 	var ce move.CollisionError
 	if errors.As(err, &ce) {
 		// Hold, never stall: the request stays queued with the Override
@@ -568,20 +570,7 @@ func (c *Coordinator) ResolveCollision(sess *ripressession.Session, override boo
 		sess.ClearCollision()
 		return nil, ErrNoQueuedAccept
 	}
-	in := Input{
-		DrivePath:       snap.DrivePath,
-		DiscName:        snap.DiscName,
-		DiscHash:        snap.DiscHash,
-		RipDir:          snap.OutputDir,
-		Match:           pa.Match,
-		Guess:           placement.Guess(snap.Classification),
-		Override:        true,
-		OverrideSeason:  pa.Season,
-		OverrideEpisode: pa.Episode,
-		MoviesDir:       dirs.MoviesDir,
-		TVDir:           dirs.TVDir,
-	}
-	result, err := c.Execute(sess, in)
+	result, err := c.Execute(sess, Signals{Season: pa.Season, Episode: pa.Episode, Override: true}, dirs)
 	if err != nil {
 		if errors.Is(err, move.ErrCanceled) {
 			// The held request was consumed by the canceled attempt; the

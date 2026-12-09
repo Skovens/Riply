@@ -114,7 +114,7 @@ func TestListRipsShape(t *testing.T) {
 
 	// Accepted rips are hidden from the list.
 	sess, _ := tc.cycle.session(id)
-	sess.MarkAccepted("", 0, 0)
+	sess.MarkAccepted("")
 	if rips := tc.cycle.View(context.Background()).Rips; len(rips) != 0 {
 		t.Errorf("accepted rip listed: %v", rips)
 	}

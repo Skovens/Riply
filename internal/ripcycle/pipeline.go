@@ -249,26 +249,26 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 		snap := session.Snapshot()
 		sessionMatch = snap.Match
 
-		// The Placement decision, made once: the naming match is
-		// authoritative over the file-size guess; an unknown guess floors to
-		// movie so the queued accept still lands (the queue never stalls).
-		kind := placement.Resolve(placement.Guess(snap.Classification), sessionMatch, false, 0)
-		logger.Info("Resolved media type", "guess", snap.Classification, "match_is_tv", sessionMatch != nil && sessionMatch.IsTV, "kind", string(kind))
-
-		// Fill the TV position from library history: an explicit marker on
-		// the disc wins, otherwise continue after the highest stored episode.
-		pos := placement.Fill(c.baseCtx, c.lib, session.DiscName, sessionMatch, kind == placement.TV)
-		if kind == placement.TV {
-			logger.Info("Autofilled TV position", "disc", session.DiscName, "season", pos.Season, "episode", pos.Episode)
+		// The Placement decision, resolved in one call and stored on the
+		// record: the naming match is authoritative over the file-size
+		// guess; an unknown guess floors to movie so the queued accept still
+		// lands (the queue never stalls). Accept re-resolves only when a
+		// request signal says otherwise.
+		d := placement.Decide(c.baseCtx, c.lib, session.DiscName,
+			placement.Guess(snap.Classification), sessionMatch,
+			placement.Request{}, placement.Decision{})
+		logger.Info("Resolved media type", "guess", snap.Classification, "match_is_tv", sessionMatch != nil && sessionMatch.IsTV, "kind", string(d.Kind))
+		if d.Kind == placement.TV {
+			logger.Info("Autofilled TV position", "disc", session.DiscName, "season", d.Season, "episode", d.Episode)
 		}
 
 		// Populate per-title list
 		destRoot := dirs.MoviesDir
-		if kind == placement.TV {
+		if d.Kind == placement.TV {
 			destRoot = dirs.TVDir
 		}
-		titles := populateTitles(outDir, destRoot, sessionMatch, string(kind), pos.Season, pos.Episode)
-		session.SetPlan(string(kind), pos.Season, pos.Episode, titles)
+		titles := populateTitles(outDir, destRoot, sessionMatch, string(d.Kind), d.Season, d.Episode)
+		session.SetDecision(d, titles)
 
 		// Auto-execute a queued accept if one is pending. The coordinator owns
 		// the move, the Ripped-entry recording and the rip_accepted event; the

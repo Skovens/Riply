@@ -83,22 +83,15 @@ func TestAcceptTVOverrideMatrix(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			sess := ripressession.New(1, "", "TEST DISC", "", ripDir, 0, nil, nil)
-			sess.SetPlan("movie", tc.sessionSeason, tc.sessionEpi, nil)
+			sess := ripressession.New(1, "", "TEST DISC", "hash-1", ripDir, 0, nil, nil)
+			sess.SetMatch(tc.match)
+			sess.SetDecision(placement.Decision{Kind: placement.Movie, Season: tc.sessionSeason, Episode: tc.sessionEpi}, nil)
 
-			result, err := c.Execute(sess, Input{
-				DrivePath:       "",
-				DiscName:        "TEST DISC",
-				DiscHash:        "hash-1",
-				RipDir:          ripDir,
-				Match:           tc.match,
-				Guess:           placement.GuessMovie,
-				RequestIsTV:     tc.requestIsTV,
-				OverrideSeason:  tc.override[0],
-				OverrideEpisode: tc.override[1],
-				MoviesDir:       moviesDir,
-				TVDir:           tvDir,
-			})
+			result, err := c.Execute(sess, Signals{
+				IsTV:    tc.requestIsTV,
+				Season:  tc.override[0],
+				Episode: tc.override[1],
+			}, Dirs{MoviesDir: moviesDir, TVDir: tvDir})
 			if err != nil {
 				t.Fatalf("Execute: %v", err)
 			}
@@ -168,11 +161,8 @@ func TestEntryPathsAreAbsolute(t *testing.T) {
 	}
 
 	sess := ripressession.New(1, "", "RELATIVE RIP", "", ripDir, 0, nil, nil)
-	if _, err := c.Execute(sess, Input{
-		DiscName:  "RELATIVE RIP",
-		RipDir:    ripDir,
-		Match:     &naming.Result{Provider: "tmdb", Title: "Relative Rip", Year: 2001},
-		Guess:     placement.GuessMovie,
+	sess.SetMatch(&naming.Result{Provider: "tmdb", Title: "Relative Rip", Year: 2001})
+	if _, err := c.Execute(sess, Signals{}, Dirs{
 		MoviesDir: filepath.Join("movies", "Relative Rip (2001)"),
 		TVDir:     t.TempDir(),
 	}); err != nil {
@@ -206,15 +196,9 @@ func TestAcceptMoveFailureRecordsNothing(t *testing.T) {
 	// No files in ripDir: move.Move has nothing to move and must fail.
 
 	sess := ripressession.New(1, "", "TEST DISC", "", ripDir, 0, nil, nil)
-	sess.SetPlan("movie", 0, 0, nil)
-	_, err := c.Execute(sess, Input{
-		DiscName:  "TEST DISC",
-		RipDir:    ripDir,
-		Match:     &naming.Result{Provider: "tmdb", Title: "Solo Movie", Year: 2021},
-		Guess:     placement.GuessMovie,
-		MoviesDir: t.TempDir(),
-		TVDir:     t.TempDir(),
-	})
+	sess.SetMatch(&naming.Result{Provider: "tmdb", Title: "Solo Movie", Year: 2021})
+	sess.SetDecision(placement.Decision{Kind: placement.Movie}, nil)
+	_, err := c.Execute(sess, Signals{}, Dirs{MoviesDir: t.TempDir(), TVDir: t.TempDir()})
 	if err == nil {
 		t.Fatal("Execute with empty rip dir, want an error")
 	}
