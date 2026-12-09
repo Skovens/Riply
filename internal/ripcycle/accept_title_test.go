@@ -11,6 +11,7 @@ import (
 
 	"riply/internal/accept"
 	"riply/internal/naming"
+	"riply/internal/placement"
 	"riply/internal/ripressession"
 )
 
@@ -26,7 +27,7 @@ func seedCompletedRip(t *testing.T, tc *testCycle, discName, outDir string, titl
 	sess := ripressession.New(id, "/dev/sr0", discName, "", outDir, 0, nil, make(chan struct{}))
 	sess.MarkComplete()
 	if titles != nil {
-		sess.SetPlan("movie", 0, 0, titles)
+		sess.SetDecision(placement.Decision{Kind: placement.Movie}, titles)
 	}
 	close(sess.Done)
 	tc.cycle.rips[id] = sess

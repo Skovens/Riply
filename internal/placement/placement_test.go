@@ -76,8 +76,10 @@ func TestResolve(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Resolve(tt.guess, tt.match, tt.requestIsTV, tt.overrideSeason); got != tt.want {
-				t.Errorf("Resolve(%q, %+v, %v, %d) = %q, want %q", tt.guess, tt.match, tt.requestIsTV, tt.overrideSeason, got, tt.want)
+			d := Decide(context.Background(), nil, "", tt.guess, tt.match,
+				Request{IsTV: tt.requestIsTV, Season: tt.overrideSeason}, Decision{})
+			if got := d.Kind; got != tt.want {
+				t.Errorf("Decide(%q, %+v, %v, %d).Kind = %q, want %q", tt.guess, tt.match, tt.requestIsTV, tt.overrideSeason, got, tt.want)
 			}
 		})
 	}
@@ -127,38 +129,70 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-func TestFill(t *testing.T) {
+// TestDecideAutofill pins the library-consultation shape: with nothing
+// requested and nothing stored, the disc marker and the library history
+// fill the position, floored at 1 — the queue never stalls.
+func TestDecideAutofill(t *testing.T) {
 	lib := newFakeFiller()
 	ctx := context.Background()
 
 	tests := []struct {
 		name     string
 		discName string
+		guess    Guess
 		match    *naming.Result
-		isTV     bool
-		want     Position
+		want     Decision
 	}{
-		{"episode marker wins", "KLOVN - S02E05 - X", &naming.Result{Title: "KLOVN", IsTV: true}, true, Position{2, 5}},
-		{"season-only marker continues", "KLOVN S02", &naming.Result{Title: "KLOVN", IsTV: true}, true, Position{2, 5}},
-		{"no marker continues after highest", "KLOVN", &naming.Result{Title: "KLOVN", IsTV: true}, true, Position{2, 5}},
-		{"brand new show floors at one", "Brand New Show", &naming.Result{Title: "Brand New Show", IsTV: true}, true, Position{1, 1}},
-		{"movie gets zero", "Inception", nil, false, Position{0, 0}},
-		{"generic disc name falls back to floor", "UNKNOWN", nil, true, Position{1, 1}},
+		{"episode marker wins", "KLOVN - S02E05 - X", GuessUnknown, &naming.Result{Title: "KLOVN", IsTV: true}, Decision{Kind: TV, Season: 2, Episode: 5}},
+		{"season-only marker continues", "KLOVN S02", GuessUnknown, &naming.Result{Title: "KLOVN", IsTV: true}, Decision{Kind: TV, Season: 2, Episode: 5}},
+		{"no marker continues after highest", "KLOVN", GuessUnknown, &naming.Result{Title: "KLOVN", IsTV: true}, Decision{Kind: TV, Season: 2, Episode: 5}},
+		{"brand new show floors at one", "Brand New Show", GuessUnknown, &naming.Result{Title: "Brand New Show", IsTV: true}, Decision{Kind: TV, Season: 1, Episode: 1}},
+		{"movie gets no position", "Inception", GuessMovie, nil, Decision{Kind: Movie}},
+		{"generic disc name falls back to floor", "UNKNOWN", GuessTV, nil, Decision{Kind: TV, Season: 1, Episode: 1}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := Fill(ctx, lib, tt.discName, tt.match, tt.isTV); got != tt.want {
-				t.Errorf("Fill(%q) = %+v, want %+v", tt.discName, got, tt.want)
+			got := Decide(ctx, lib, tt.discName, tt.guess, tt.match, Request{}, Decision{})
+			if got != tt.want {
+				t.Errorf("Decide(%q) = %+v, want %+v", tt.discName, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestFillNilLibrary(t *testing.T) {
+func TestDecideNilLibrary(t *testing.T) {
 	// No library history: a TV accept still floors at S1E1 (never stalls).
-	got := Fill(context.Background(), nil, "Brand New Show", &naming.Result{Title: "Brand New Show", IsTV: true}, true)
-	if got != (Position{1, 1}) {
-		t.Errorf("Fill with nil library = %+v, want S1E1", got)
+	got := Decide(context.Background(), nil, "Brand New Show", GuessUnknown, &naming.Result{Title: "Brand New Show", IsTV: true}, Request{}, Decision{})
+	if got != (Decision{Kind: TV, Season: 1, Episode: 1}) {
+		t.Errorf("Decide with nil library = %+v, want S1E1", got)
+	}
+}
+
+// TestDecidePrecedence pins the re-resolution shape at the one entry: a
+// stored decision backs what the request leaves unspecified, an explicit
+// request position wins, and a movie decision ignores positions entirely.
+func TestDecidePrecedence(t *testing.T) {
+	ctx := context.Background()
+	tvMatch := &naming.Result{Title: "KLOVN", IsTV: true}
+
+	// Nothing specified consumes the stored decision as-is (no fresh
+	// library consult, so a concurrent accept cannot move the answer).
+	prev := Decision{Kind: TV, Season: 2, Episode: 5}
+	if got := Decide(ctx, nil, "KLOVN", GuessUnknown, tvMatch, Request{}, prev); got != prev {
+		t.Errorf("Decide(no request) = %+v, want stored %+v", got, prev)
+	}
+	// An explicit position wins; the unspecified dimension keeps the
+	// stored answer.
+	if got := Decide(ctx, nil, "KLOVN", GuessUnknown, tvMatch, Request{Episode: 4}, prev); got != (Decision{Kind: TV, Season: 2, Episode: 4}) {
+		t.Errorf("Decide(episode override) = %+v, want S02E04", got)
+	}
+	// A partial override with nothing stored floors the missing dimension.
+	if got := Decide(ctx, nil, "KLOVN", GuessUnknown, tvMatch, Request{Season: 3}, Decision{}); got != (Decision{Kind: TV, Season: 3, Episode: 1}) {
+		t.Errorf("Decide(season override, nothing stored) = %+v, want S03E01", got)
+	}
+	// A movie decision ignores positions entirely.
+	if got := Decide(ctx, nil, "X", GuessUnknown, nil, Request{}, Decision{Kind: Movie, Season: 2, Episode: 9}); got != (Decision{Kind: Movie}) {
+		t.Errorf("Decide(movie) = %+v, want movie, no position", got)
 	}
 }
 

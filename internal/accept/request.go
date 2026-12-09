@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"riply/internal/naming"
-	"riply/internal/placement"
 )
 
 // Request is the one accept request form. All three accept surfaces
@@ -104,31 +103,18 @@ type Dirs struct {
 	TVDir     string
 }
 
-// Input carries the context a caller resolves before handing an Accept (a
-// rip) to Execute. Everything is snapshotted by the caller — config dirs,
-// the match, the session's classified media type — so the executor never
-// races a concurrent config PUT or rip completion, and its own locking
-// stays confined to the session state it writes.
-type Input struct {
-	DrivePath string
-	DiscName  string
-	DiscHash  string
-	RipDir    string
-	Match     *naming.Result
-	// Guess is the Placement file-size heuristic's answer before any match
-	// override. It is only consulted when Match is nil and the request
-	// carries no explicit TV signal.
-	Guess       placement.Guess
-	RequestIsTV bool
+// Signals carries what the request itself said: the explicit placement
+// signals (what the user or the queued request asked for) and the
+// move-level Override answer. Everything session-derived — the match, the
+// classification, the stored decision, disc identity, the rip dir — is
+// read off the record by Execute, never re-encoded here.
+type Signals struct {
+	IsTV    bool
+	Season  int
+	Episode int
 	// Override replaces existing destination files (the collision
 	// question's answer); false makes any collision a CollisionError.
 	Override bool
-	// OverrideSeason/OverrideEpisode are explicit request positions (N1);
-	// 0 means "not specified".
-	OverrideSeason  int
-	OverrideEpisode int
-	MoviesDir       string
-	TVDir           string
 }
 
 // FillLimitError marks a blocked fill-limit check. The shells use it to

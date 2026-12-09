@@ -89,7 +89,7 @@ func (c *Cycle) View(ctx context.Context) View {
 			drives[i].Poster = match.Poster
 			// Snapshot the resolved type under lock; the out loop below runs
 			// without c.mu and must not touch providerMatches again.
-			outMediaTypes[i] = string(placement.Resolve(placement.GuessMovie, &match, false, 0))
+			outMediaTypes[i] = string(placement.Decide(ctx, nil, drives[i].DiscName, placement.GuessMovie, &match, placement.Request{}, placement.Decision{}).Kind)
 		}
 	}
 	// Merge drive-level accepts (pre-accepted before rip started)

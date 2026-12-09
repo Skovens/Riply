@@ -44,23 +44,23 @@ func TestFillAgainstLibrary(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if pos := placement.Fill(ctx, st, "KLOVN - S02E05 - X", &naming.Result{Title: "KLOVN", IsTV: true}, true); pos != (placement.Position{Season: 2, Episode: 5}) {
-		t.Errorf("explicit marker = %+v, want S02E05", pos)
+	if d := placement.Decide(ctx, st, "KLOVN - S02E05 - X", placement.GuessUnknown, &naming.Result{Title: "KLOVN", IsTV: true}, placement.Request{}, placement.Decision{}); d != (placement.Decision{Kind: placement.TV, Season: 2, Episode: 5}) {
+		t.Errorf("explicit marker = %+v, want S02E05", d)
 	}
 
 	// Season hint only: continue after the stored highest episode.
-	if pos := placement.Fill(ctx, st, "KLOVN S02", &naming.Result{Title: "KLOVN", IsTV: true}, true); pos != (placement.Position{Season: 2, Episode: 2}) {
-		t.Errorf("season hint = %+v, want S02E02", pos)
+	if d := placement.Decide(ctx, st, "KLOVN S02", placement.GuessUnknown, &naming.Result{Title: "KLOVN", IsTV: true}, placement.Request{}, placement.Decision{}); d != (placement.Decision{Kind: placement.TV, Season: 2, Episode: 2}) {
+		t.Errorf("season hint = %+v, want S02E02", d)
 	}
 
 	// Movies never autofill.
-	if pos := placement.Fill(ctx, st, "Inception", nil, false); pos != (placement.Position{}) {
-		t.Errorf("movie = %+v, want zero", pos)
+	if d := placement.Decide(ctx, st, "Inception", placement.GuessMovie, nil, placement.Request{}, placement.Decision{}); d != (placement.Decision{Kind: placement.Movie}) {
+		t.Errorf("movie = %+v, want zero", d)
 	}
 
 	// No library hit: defaults to S1E1.
-	if pos := placement.Fill(ctx, st, "Brand New Show", &naming.Result{Title: "Brand New Show", IsTV: true}, true); pos != (placement.Position{Season: 1, Episode: 1}) {
-		t.Errorf("unknown show = %+v, want S1E1", pos)
+	if d := placement.Decide(ctx, st, "Brand New Show", placement.GuessUnknown, &naming.Result{Title: "Brand New Show", IsTV: true}, placement.Request{}, placement.Decision{}); d != (placement.Decision{Kind: placement.TV, Season: 1, Episode: 1}) {
+		t.Errorf("unknown show = %+v, want S1E1", d)
 	}
 }
 
