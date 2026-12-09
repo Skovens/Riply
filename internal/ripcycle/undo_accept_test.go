@@ -114,4 +114,9 @@ func TestUndoAcceptWhileRipRunningRevertsToRipping(t *testing.T) {
 	}
 
 	close(slow.release) // let the fake finish so the goroutine exits
+	// Wait for the rip goroutine (and its completion bookkeeping) to exit
+	// before the test's TempDir cleanup removes the output directory.
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatalf("rip goroutine did not exit: %v", err)
+	}
 }
