@@ -53,6 +53,7 @@ See `README.md` for the full architecture diagram. Key modules:
 | `internal/drive` | Drive scanning, state machine |
 | `internal/rip` | MakeMKV implementation |
 | `internal/naming` | TMDb HTTP client (rate-limited) |
+| `internal/placement` | The Placement decision: kind (movie/TV) + season/episode, one trust order |
 | `internal/move` | File organization |
 | `internal/sse` | Event broadcast |
 | `internal/metrics` | Atomic counters |

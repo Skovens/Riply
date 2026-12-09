@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"riply/internal/naming"
+	"riply/internal/placement"
 )
 
 // Request is the one accept request form. All three accept surfaces
@@ -108,10 +109,11 @@ type Input struct {
 	DiscHash  string
 	RipDir    string
 	Match     *naming.Result
-	// ClassifiedType is the file-size heuristic's answer before any match
-	// override ("movie", "tv", "unknown").
-	ClassifiedType string
-	RequestIsTV    bool
+	// Guess is the Placement file-size heuristic's answer before any match
+	// override. It is only consulted when Match is nil and the request
+	// carries no explicit TV signal.
+	Guess       placement.Guess
+	RequestIsTV bool
 	// OverrideSeason/OverrideEpisode are explicit request positions (N1);
 	// 0 means "not specified".
 	OverrideSeason  int

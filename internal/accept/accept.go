@@ -26,7 +26,7 @@ import (
 	"riply/internal/library"
 	"riply/internal/logger"
 	"riply/internal/move"
-	"riply/internal/naming"
+	"riply/internal/placement"
 	"riply/internal/ripressession"
 	"riply/internal/sse"
 )
@@ -104,7 +104,7 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 		DiscHash:        snap.DiscHash,
 		RipDir:          snap.OutputDir,
 		Match:           match,
-		ClassifiedType:  snap.MediaType,
+		Guess:           placement.Guess(snap.Classification),
 		RequestIsTV:     req.IsTV,
 		OverrideSeason:  req.TvSeason,
 		OverrideEpisode: req.TvEpisode,
@@ -134,13 +134,13 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Input) (*move.Move
 	acceptMu.Lock()
 	defer acceptMu.Unlock()
 
-	// N1: TV when the request says TV, the match is TV, or the request
-	// carries an explicit season.
-	isTV := in.RequestIsTV || in.Match.IsTV || in.OverrideSeason > 0
-	tvSeason, tvEpisode := sess.EffectivePosition(in.OverrideSeason, in.OverrideEpisode, isTV)
+	// The Placement decision is made once, here: the request's explicit TV
+	// signal wins over the match, the match over the size guess.
+	kind := placement.Resolve(in.Guess, in.Match, in.RequestIsTV, in.OverrideSeason)
+	tvSeason, tvEpisode := sess.EffectivePosition(in.OverrideSeason, in.OverrideEpisode, kind == placement.TV)
 
 	destRoot := in.MoviesDir
-	if tvSeason > 0 {
+	if kind == placement.TV {
 		destRoot = in.TVDir
 	}
 	if err := c.fillLimit(in.DrivePath, destRoot, in.RipDir); err != nil {
@@ -186,13 +186,13 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Input) (*move.Move
 	} else {
 		e := base
 		e.OutputPath = result.MainFile
-		e.MediaType = ripMediaType(tvSeason, naming.ResolveMediaType(in.ClassifiedType, in.Match))
+		e.MediaType = string(kind)
 		e.Season = tvSeason
 		e.Episode = tvEpisode
 		c.recordEntry(e)
 	}
 
-	logger.Info("Moved to", "destination", result.Destination, "media_type", naming.ResolveMediaType(in.ClassifiedType, in.Match), "season", tvSeason, "episode", tvEpisode)
+	logger.Info("Moved to", "destination", result.Destination, "media_type", string(kind), "season", tvSeason, "episode", tvEpisode)
 
 	c.publish(sse.Event{
 		Type:    "rip_accepted",
@@ -222,7 +222,7 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*mo
 		DiscHash:        snap.DiscHash,
 		RipDir:          snap.OutputDir,
 		Match:           pa.Match,
-		ClassifiedType:  snap.MediaType,
+		Guess:           placement.Guess(snap.Classification),
 		RequestIsTV:     false, // the queued match already carries the request's IsTV
 		OverrideSeason:  pa.Season,
 		OverrideEpisode: pa.Episode,
@@ -288,9 +288,11 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 	acceptMu.Lock()
 	defer acceptMu.Unlock()
 
-	// Move exactly the selected title's source file.
+	// Move exactly the selected title's source file. The single signal here
+	// is the request's explicit season.
+	kind := placement.TitleKind(req.TvSeason)
 	destRoot := dirs.MoviesDir
-	if req.TvSeason > 0 {
+	if kind == placement.TV {
 		destRoot = dirs.TVDir
 	}
 	if err := c.fillLimit(sess.DrivePath, destRoot, snap.OutputDir); err != nil {
@@ -309,17 +311,13 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 	if recordTitle == "" {
 		recordTitle = req.TitleName
 	}
-	mediaType := "movie"
-	if req.TvSeason > 0 {
-		mediaType = "tv"
-	}
 	c.recordEntry(library.Entry{
 		OutputPath: result.Dest,
 		DiscName:   snap.DiscName,
 		DiscHash:   snap.DiscHash,
 		Title:      recordTitle,
 		Year:       year,
-		MediaType:  mediaType,
+		MediaType:  string(kind),
 		Season:     req.TvSeason,
 		Episode:    req.TvEpisode,
 		Provider:   entryProvider,
@@ -375,13 +373,4 @@ func (c *Coordinator) publish(ev sse.Event) {
 		return
 	}
 	c.sse.Publish(ev)
-}
-
-// ripMediaType maps a season number and classified media type to the
-// library media_type: TV when either marks it as such, movie otherwise.
-func ripMediaType(season int, mediaType string) string {
-	if season > 0 || mediaType == "tv" {
-		return "tv"
-	}
-	return "movie"
 }

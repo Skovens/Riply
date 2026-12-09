@@ -325,6 +325,14 @@
         suggestHtml = `<div class="next-up">Suggested for this disc: S${String(d.suggest.season).padStart(2, '0')}E${String(d.suggest.episode).padStart(2, '0')}</div>`;
       }
 
+      // Needs your input: a disc sits in the drive and Riply could match
+      // neither a title nor any suggestion for it. Hidden mid-rip — the
+      // card already has a job there.
+      let needsInputHtml = '';
+      if (d.needs_input && d.state !== 'ripping') {
+        needsInputHtml = `<div class="needs-input" role="status">⚠ Needs your input — no title match, nothing to suggest</div>`;
+      }
+
       return `
         <div class="drive-card" data-drive="${esc(d.path)}">
           <div class="drive-thumbnail clickable" role="button" aria-label="Search metadata" onclick="openDriveSearch(${index})">
@@ -339,6 +347,7 @@
           ${nextUpHtml}
           ${lastRipHtml}
           ${suggestHtml}
+          ${needsInputHtml}
           <label class="auto-naming-toggle">
             <input type="checkbox" ${autoNamingChecked} onchange="toggleAutoNaming(${index}, this.checked)">
             <span>Auto-Naming</span>

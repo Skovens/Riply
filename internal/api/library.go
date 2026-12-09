@@ -15,49 +15,6 @@ import (
 	"riply/internal/sse"
 )
 
-// autofillTV returns the season and starting episode for a TV rip. An explicit
-// episode marker on the disc wins; otherwise the library's highest existing
-// episode in the hinted (or highest) season determines the next one.
-func (s *Server) autofillTV(discName string, match *naming.Result, mediaType string) (season, episode int) {
-	isTV := mediaType == "tv" || (match != nil && match.IsTV)
-	if !isTV {
-		return 0, 0
-	}
-
-	seasonHint, episodeHint := naming.ParseSeasonEpisode(discName)
-
-	title, matchProvider, matchID := "", "", ""
-	if match != nil {
-		title, matchProvider, matchID = match.Title, match.Provider, match.MatchID()
-	} else {
-		title = naming.ParseSeriesTitle(discName)
-	}
-
-	libSeason, libEpisode := 0, 0
-	if s.lib != nil && searchableName(title) {
-		libSeason, libEpisode, _ = s.lib.NextUp(s.baseCtx, title, matchProvider, matchID, seasonHint)
-	}
-
-	season = seasonHint
-	if season <= 0 {
-		season = libSeason
-	}
-	if season <= 0 {
-		season = 1
-	}
-
-	episode = episodeHint
-	if episode <= 0 {
-		episode = libEpisode
-	}
-	if episode <= 0 {
-		episode = 1
-	}
-
-	logger.Info("Autofilled TV position", "disc", discName, "title", title, "season", season, "episode", episode)
-	return season, episode
-}
-
 // duplicateWarning checks library history for a previous rip of this disc and
 // publishes a warning SSE event. A non-empty disc hash is checked first —
 // it is reliable even when the disc name is generic ("DVD_VIDEO"); the
@@ -91,7 +48,7 @@ func (s *Server) duplicateWarning(ctx context.Context, drivePath, discName, disc
 		})
 		return
 	}
-	if !searchableName(discName) {
+	if !naming.Searchable(discName) {
 		return
 	}
 	matches, err := s.lib.RipMatches(ctx, discName)
@@ -113,27 +70,6 @@ func (s *Server) duplicateWarning(ctx context.Context, drivePath, discName, disc
 		Drive:   drivePath,
 		Message: fmt.Sprintf("Looks like you already ripped %q → %s", label, m.OutputPath),
 	})
-}
-
-// suggestTV returns a season/episode suggestion for the search modal: an
-// explicit episode marker wins; a season-only marker (or none) continues
-// after the highest stored episode.
-func (s *Server) suggestTV(discName string, match *naming.Result) (season, episode int, ok bool) {
-	seasonHint, episodeHint := naming.ParseSeasonEpisode(discName)
-	if episodeHint > 0 {
-		return seasonHint, episodeHint, true
-	}
-	title, matchProvider, matchID := "", "", ""
-	if match != nil {
-		title, matchProvider, matchID = match.Title, match.Provider, match.MatchID()
-	} else {
-		title = naming.ParseSeriesTitle(discName)
-	}
-	if s.lib == nil || !searchableName(title) {
-		return 0, 0, false
-	}
-	season, episode, ok = s.lib.NextUp(s.baseCtx, title, matchProvider, matchID, seasonHint)
-	return season, episode, ok
 }
 
 // nextUpInfo is the inline next-up suggestion on a drive card.
@@ -174,10 +110,11 @@ type suggestInfo struct {
 // driveResponse decorates a drive with its library next-up position.
 type driveResponse struct {
 	drive.Drive
-	NextUp    *nextUpInfo  `json:"next_up,omitempty"`
-	LastRip   *lastRipInfo `json:"last_rip,omitempty"`
-	Suggest   *suggestInfo `json:"suggest,omitempty"`
-	MediaType string       `json:"media_type,omitempty"` // "movie" or "tv" from the TMDb match
+	NextUp     *nextUpInfo  `json:"next_up,omitempty"`
+	LastRip    *lastRipInfo `json:"last_rip,omitempty"`
+	Suggest    *suggestInfo `json:"suggest,omitempty"`
+	MediaType  string       `json:"media_type,omitempty"`  // "movie" or "tv" from the TMDb match
+	NeedsInput bool         `json:"needs_input,omitempty"` // disc present, but no match and no usable suggestion
 }
 
 // handleGetLibrary returns the full library snapshot.

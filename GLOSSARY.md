@@ -23,3 +23,7 @@ An Accept recorded while the rip is still running. It is held on the rip session
 ## Rip session (record)
 
 The in-memory record of one rip, from start through accept: what is ripping, its progress, its naming match, its per-title list, and any Queued accept. Lives in `internal/ripressession`; the record guards itself — every mutation goes through a method that takes the record's own lock. The Accept state machine around it lives in `internal/accept`.
+
+## Placement decision
+
+The one answer to "is this a movie or a TV show, and at which season/episode does it land?" — movie or TV, season, episode. Lives in `internal/placement`. One trust order, applied everywhere: an explicit request signal wins over the naming match, the naming match is authoritative over the file-size guess, the library history fills in what is missing, and everything floors at season 1 / episode 1. A guess of "unknown" is honest (unidentifiable content) and floors to the movie layout; the accept queue never stalls on it. Contrast the raw **file-size guess** (`placement.Classify`): a single-episode disc fools it into "movie", which is why the guess is an input, never the answer.

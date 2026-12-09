@@ -25,18 +25,13 @@ import (
 	"riply/internal/metrics"
 	"riply/internal/move"
 	"riply/internal/naming"
+	"riply/internal/placement"
 	"riply/internal/rip"
 	"riply/internal/ripressession"
 	"riply/internal/sse"
 	"riply/internal/version"
 	"riply/web"
 )
-
-// searchableName reports whether name is usable as a TMDb query.
-func searchableName(name string) bool {
-	name = strings.TrimSpace(name)
-	return name != "" && !strings.EqualFold(name, "unknown")
-}
 
 // maxRequestBody bounds every request body we decode — all are tiny JSON, so
 // the limit only stops abusive or runaway clients (M7).
@@ -323,7 +318,7 @@ func (s *Server) handleDrives(w http.ResponseWriter, r *http.Request) {
 			drives[i].Poster = match.Poster
 			// Snapshot the resolved type under lock; the out loop below runs
 			// without s.mu and must not touch providerMatches again.
-			outMediaTypes[i] = naming.ResolveMediaType("movie", &match)
+			outMediaTypes[i] = string(placement.Resolve(placement.GuessMovie, &match, false, 0))
 		}
 	}
 	// Merge drive-level accepts (pre-accepted before rip started)
@@ -352,34 +347,39 @@ func (s *Server) handleDrives(w http.ResponseWriter, r *http.Request) {
 		if outMediaTypes[i] != "" {
 			resp.MediaType = outMediaTypes[i]
 		}
+		s.mu.Lock()
+		match, haveMatch := s.providerMatches[d.Path]
+		s.mu.Unlock()
+		var matchPtr *naming.Result
+		if haveMatch {
+			m := match
+			matchPtr = &m
+		}
 		if s.lib != nil {
-			series := d.CanonicalName
-			if series == "" {
-				series = naming.ParseSeriesTitle(d.DiscName)
-			}
-			if searchableName(series) {
-				hint, _ := naming.ParseSeasonEpisode(d.DiscName)
-				if season, episode, ok := s.lib.NextUp(r.Context(), series, d.CanonicalProvider, d.CanonicalExtID, hint); ok {
-					resp.NextUp = &nextUpInfo{Series: series, Season: season, Episode: episode}
+			// Up next: pure library continuation for the series on this disc.
+			if pos, ok := placement.NextUp(r.Context(), s.lib, d.DiscName, matchPtr); ok {
+				resp.NextUp = &nextUpInfo{
+					Series:  placement.SeriesName(d.DiscName, matchPtr),
+					Season:  pos.Season,
+					Episode: pos.Episode,
 				}
 			}
 		}
 		if lastRip != nil && resp.AutoSequenceEnabled {
 			resp.LastRip = lastRip
 			if d.HasDisc {
-				s.mu.Lock()
-				match, haveMatch := s.providerMatches[d.Path]
-				s.mu.Unlock()
-				var matchPtr *naming.Result
-				if haveMatch {
-					m := match
-					matchPtr = &m
-				}
-				if season, episode, ok := s.suggestTV(d.DiscName, matchPtr); ok {
-					resp.Suggest = &suggestInfo{Season: season, Episode: episode}
+				// Suggested for this disc: episode marker or library next-up,
+				// never floored — no basis means no suggestion.
+				if pos, ok := placement.Suggest(r.Context(), s.lib, d.DiscName, matchPtr); ok {
+					resp.Suggest = &suggestInfo{Season: pos.Season, Episode: pos.Episode}
 				}
 			}
 		}
+		// Needs your input: a disc is sitting in the drive and Riply could
+		// produce neither a title match nor any usable suggestion — nothing
+		// to auto-place with, nothing to show. The frontend hides the cue
+		// while a rip is in progress on the drive.
+		resp.NeedsInput = d.HasDisc && resp.MediaType == "" && resp.Suggest == nil && resp.NextUp == nil
 		out[i] = resp
 	}
 
@@ -546,8 +546,8 @@ func (s *Server) startRipForPath(drivePath string) (*ripressession.Session, erro
 		logger.Info("Rip complete", "drive", drivePath)
 
 		// Smart classification
-		mediaType, medianMB := classifyRip(outDir)
-		logger.Debug("classifyRip", "type", mediaType, "median_mb", fmt.Sprintf("%.1f", medianMB))
+		guess, medianMB := placement.Classify(outDir)
+		logger.Debug("Classified rip", "guess", string(guess), "median_mb", fmt.Sprintf("%.1f", medianMB))
 
 		// Parse title for display
 		parsedTitle := naming.ParseTitle(discName)
@@ -560,7 +560,7 @@ func (s *Server) startRipForPath(drivePath string) (*ripressession.Session, erro
 		s.mu.Lock()
 		autoMatch, hasAutoMatch := s.providerMatches[drivePath]
 		s.mu.Unlock()
-		session.SetClassification(mediaType, parsedTitle)
+		session.SetClassification(string(guess), parsedTitle)
 		if hasAutoMatch {
 			session.SetMatch(&autoMatch)
 			logger.Info("Auto-naming match available", "title", autoMatch.Title, "year", autoMatch.Year)
@@ -571,8 +571,7 @@ func (s *Server) startRipForPath(drivePath string) (*ripressession.Session, erro
 			cleanName = discName
 		}
 		shouldSearch := sessionMatch == nil && s.namer != nil && s.namer.Enabled() &&
-			searchableName(cleanName)
-		classified := mediaType
+			naming.Searchable(cleanName)
 
 		if !shouldSearch && sessionMatch == nil && s.namer != nil && s.namer.Enabled() {
 			logger.Info("Skipping post-rip metadata search", "drive", drivePath, "parsed", parsedTitle, "disc", discName)
@@ -589,7 +588,7 @@ func (s *Server) startRipForPath(drivePath string) (*ripressession.Session, erro
 				results []naming.Result
 				err     error
 			)
-			if mt, ok := naming.MediaTypeOf(classified); ok {
+			if mt, ok := guess.MediaType(); ok {
 				results, err = s.namer.Search(s.baseCtx, cleanName, mt)
 			} else {
 				results, err = s.namer.SearchAuto(s.baseCtx, cleanName)
@@ -613,25 +612,27 @@ func (s *Server) startRipForPath(drivePath string) (*ripressession.Session, erro
 		dirs := s.dirs()
 		snap := session.Snapshot()
 		sessionMatch = snap.Match
-		sessionMediaType := snap.MediaType
 
-		// The TMDb match is authoritative over the file-size heuristic: a movie
-		// match forces the movie layout (extras to Extras/), a TV match forces
-		// the TV layout, so a misclassified disc still lands correctly.
-		effectiveType := naming.ResolveMediaType(sessionMediaType, sessionMatch)
-		logger.Info("Resolved media type", "classified", sessionMediaType, "tmdb_is_tv", sessionMatch != nil && sessionMatch.IsTV, "effective", effectiveType)
+		// The Placement decision, made once: the naming match is
+		// authoritative over the file-size guess; an unknown guess floors to
+		// movie so the queued accept still lands (the queue never stalls).
+		kind := placement.Resolve(placement.Guess(snap.Classification), sessionMatch, false, 0)
+		logger.Info("Resolved media type", "guess", snap.Classification, "match_is_tv", sessionMatch != nil && sessionMatch.IsTV, "kind", string(kind))
 
-		// Autofill the TV position from library history: an explicit marker on
+		// Fill the TV position from library history: an explicit marker on
 		// the disc wins, otherwise continue after the highest stored episode.
-		season, episode := s.autofillTV(session.DiscName, sessionMatch, effectiveType)
+		pos := placement.Fill(s.baseCtx, s.lib, session.DiscName, sessionMatch, kind == placement.TV)
+		if kind == placement.TV {
+			logger.Info("Autofilled TV position", "disc", session.DiscName, "season", pos.Season, "episode", pos.Episode)
+		}
 
 		// Populate per-title list
 		destRoot := dirs.MoviesDir
-		if effectiveType == "tv" {
+		if kind == placement.TV {
 			destRoot = dirs.TVDir
 		}
-		titles := populateTitles(outDir, destRoot, sessionMatch, effectiveType, season, episode)
-		session.SetPlan(effectiveType, season, episode, titles)
+		titles := populateTitles(outDir, destRoot, sessionMatch, string(kind), pos.Season, pos.Episode)
+		session.SetPlan(string(kind), pos.Season, pos.Episode, titles)
 
 		// Auto-execute a queued accept if one is pending. The coordinator owns
 		// the move, the Ripped-entry recording and the rip_accepted event; the
@@ -703,7 +704,7 @@ func (s *Server) startAutoNaming(drivePath, discName string) {
 
 	// Clean the disc name for better search results
 	cleanName := naming.ParseTitle(discName)
-	if !searchableName(cleanName) {
+	if !naming.Searchable(cleanName) {
 		logger.Debug("Skipping auto-naming", "drive", drivePath, "reason", "empty/unknown disc name")
 		return
 	}
@@ -755,50 +756,6 @@ func (s *Server) startAutoNaming(drivePath, discName string) {
 			Message: fmt.Sprintf("Found match: %s (%d)", results[0].Title, results[0].Year),
 		})
 	}()
-}
-
-// classifyRip determines if a rip is a movie or TV show based on file sizes.
-// Returns (type, medianSizeMB).
-func classifyRip(outDir string) (string, float64) {
-	entries, err := os.ReadDir(outDir)
-	if err != nil {
-		return "unknown", 0
-	}
-
-	var sizes []float64
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".mkv") {
-			info, err := e.Info()
-			if err == nil {
-				sizes = append(sizes, float64(info.Size())/1024/1024)
-			}
-		}
-	}
-
-	if len(sizes) == 0 {
-		return "unknown", 0
-	}
-
-	// Sort and find median
-	sort.Float64s(sizes)
-	median := sizes[len(sizes)/2]
-
-	// If all files are similar size → movie (single title)
-	// If files vary significantly → TV (multiple episodes)
-	if len(sizes) <= 2 {
-		return "movie", median
-	}
-
-	// Multiple files: check if sizes are similar (movie with extras) or varied (TV episodes)
-	max, min := sizes[len(sizes)-1], sizes[0]
-	ratio := float64(min) / float64(max)
-
-	if ratio > 0.5 {
-		// Files are similar size — likely extras, not TV
-		return "movie", median
-	}
-	// Files vary significantly — likely TV episodes
-	return "tv", median
 }
 
 // handleToggleAutoNaming toggles auto-naming for a drive.
@@ -948,8 +905,8 @@ func (s *Server) handleDriveAccept(w http.ResponseWriter, r *http.Request) {
 	// Resolve name: request title > stored match. On fallback the stored
 	// match is adopted wholesale (see accept.Request.MatchForDriveAccept) so
 	// a bodyless Accept of a TMDb-matched TV disc still lands the Season N/
-	// layout even if classifyRip guesses "movie" (single-episode discs fool
-	// the size heuristic).
+	// layout even if the Placement guess is "movie" (single-episode discs
+	// fool the size heuristic).
 	var stored *naming.Result
 	if match, ok := s.providerMatches[drivePath]; ok {
 		m := match

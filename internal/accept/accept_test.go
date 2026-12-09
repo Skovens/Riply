@@ -9,6 +9,7 @@ import (
 
 	"riply/internal/library"
 	"riply/internal/naming"
+	"riply/internal/placement"
 	"riply/internal/ripressession"
 	"riply/internal/sse"
 )
@@ -91,7 +92,7 @@ func TestAcceptTVOverrideMatrix(t *testing.T) {
 				DiscHash:        "hash-1",
 				RipDir:          ripDir,
 				Match:           tc.match,
-				ClassifiedType:  "movie",
+				Guess:           placement.GuessMovie,
 				RequestIsTV:     tc.requestIsTV,
 				OverrideSeason:  tc.override[0],
 				OverrideEpisode: tc.override[1],
@@ -168,12 +169,12 @@ func TestEntryPathsAreAbsolute(t *testing.T) {
 
 	sess := ripressession.New(1, "", "RELATIVE RIP", "", ripDir, 0, nil, nil)
 	if _, err := c.Execute(sess, Input{
-		DiscName:       "RELATIVE RIP",
-		RipDir:         ripDir,
-		Match:          &naming.Result{Provider: "tmdb", Title: "Relative Rip", Year: 2001},
-		ClassifiedType: "movie",
-		MoviesDir:      filepath.Join("movies", "Relative Rip (2001)"),
-		TVDir:          t.TempDir(),
+		DiscName:  "RELATIVE RIP",
+		RipDir:    ripDir,
+		Match:     &naming.Result{Provider: "tmdb", Title: "Relative Rip", Year: 2001},
+		Guess:     placement.GuessMovie,
+		MoviesDir: filepath.Join("movies", "Relative Rip (2001)"),
+		TVDir:     t.TempDir(),
 	}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -207,12 +208,12 @@ func TestAcceptMoveFailureRecordsNothing(t *testing.T) {
 	sess := ripressession.New(1, "", "TEST DISC", "", ripDir, 0, nil, nil)
 	sess.SetPlan("movie", 0, 0, nil)
 	_, err := c.Execute(sess, Input{
-		DiscName:       "TEST DISC",
-		RipDir:         ripDir,
-		Match:          &naming.Result{Provider: "tmdb", Title: "Solo Movie", Year: 2021},
-		ClassifiedType: "movie",
-		MoviesDir:      t.TempDir(),
-		TVDir:          t.TempDir(),
+		DiscName:  "TEST DISC",
+		RipDir:    ripDir,
+		Match:     &naming.Result{Provider: "tmdb", Title: "Solo Movie", Year: 2021},
+		Guess:     placement.GuessMovie,
+		MoviesDir: t.TempDir(),
+		TVDir:     t.TempDir(),
 	})
 	if err == nil {
 		t.Fatal("Execute with empty rip dir, want an error")

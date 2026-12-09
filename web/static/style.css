@@ -701,6 +701,7 @@ h2 {
 .input-row { display: flex; gap: 0.5rem; }
 .input-row input { flex: 1; }
 .next-up { color: var(--primary); font-size: 0.85rem; }
+.needs-input { color: var(--warning); font-size: 0.85rem; font-weight: 600; }
 .library-summary { color: var(--text-secondary); margin-bottom: 1rem; }
 .series-item, .library-item { padding: 0.6rem 0; border-bottom: 1px solid var(--border); }
 .missing-tag { color: var(--text-secondary); font-size: 0.8rem; margin-left: 0.5rem; }

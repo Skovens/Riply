@@ -16,6 +16,7 @@ import (
 	"riply/internal/library"
 	"riply/internal/metrics"
 	"riply/internal/naming"
+	"riply/internal/placement"
 	"riply/internal/ripressession"
 	"riply/internal/sse"
 )
@@ -34,8 +35,8 @@ func newLibServer(t *testing.T) (*Server, *library.Store) {
 	return s, st
 }
 
-func TestAFillTV(t *testing.T) {
-	s, st := newLibServer(t)
+func TestFillAgainstLibrary(t *testing.T) {
+	_, st := newLibServer(t)
 	ctx := context.Background()
 
 	// Explicit disc marker wins over the library.
@@ -45,23 +46,23 @@ func TestAFillTV(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if season, episode := s.autofillTV("KLOVN - S02E05 - X", &naming.Result{Title: "KLOVN", IsTV: true}, "tv"); season != 2 || episode != 5 {
-		t.Errorf("explicit marker = (%d,%d), want (2,5)", season, episode)
+	if pos := placement.Fill(ctx, st, "KLOVN - S02E05 - X", &naming.Result{Title: "KLOVN", IsTV: true}, true); pos != (placement.Position{Season: 2, Episode: 5}) {
+		t.Errorf("explicit marker = %+v, want S02E05", pos)
 	}
 
 	// Season hint only: continue after the stored highest episode.
-	if season, episode := s.autofillTV("KLOVN S02", &naming.Result{Title: "KLOVN", IsTV: true}, "tv"); season != 2 || episode != 2 {
-		t.Errorf("season hint = (%d,%d), want (2,2)", season, episode)
+	if pos := placement.Fill(ctx, st, "KLOVN S02", &naming.Result{Title: "KLOVN", IsTV: true}, true); pos != (placement.Position{Season: 2, Episode: 2}) {
+		t.Errorf("season hint = %+v, want S02E02", pos)
 	}
 
 	// Movies never autofill.
-	if season, episode := s.autofillTV("Inception", nil, "movie"); season != 0 || episode != 0 {
-		t.Errorf("movie = (%d,%d), want (0,0)", season, episode)
+	if pos := placement.Fill(ctx, st, "Inception", nil, false); pos != (placement.Position{}) {
+		t.Errorf("movie = %+v, want zero", pos)
 	}
 
 	// No library hit: defaults to S1E1.
-	if season, episode := s.autofillTV("Brand New Show", &naming.Result{Title: "Brand New Show", IsTV: true}, "tv"); season != 1 || episode != 1 {
-		t.Errorf("unknown show = (%d,%d), want (1,1)", season, episode)
+	if pos := placement.Fill(ctx, st, "Brand New Show", &naming.Result{Title: "Brand New Show", IsTV: true}, true); pos != (placement.Position{Season: 1, Episode: 1}) {
+		t.Errorf("unknown show = %+v, want S1E1", pos)
 	}
 }
 
