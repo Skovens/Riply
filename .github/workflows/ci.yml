@@ -7,20 +7,28 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-test:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: go build ./...
-      - run: go vet ./...
-      # Coverage floor: baseline 70.0% (2026-11-25, issue #103). Raise the
-      # floor as coverage improves; never lower it.
-      - run: go test -race -coverprofile=coverage.out ./...
-      - run: |
-          go tool cover -func=coverage.out | tee coverage.txt
-          total=$(grep -oE '[0-9]+\.[0-9]+%$' coverage.txt | tail -1 | tr -d '%')
-          floor=65.0
-          awk -v t="$total" -v f="$floor" 'BEGIN { if (t+0 < f+0) { print "coverage " t "% is below the " f "% floor"; exit 1 } print "coverage " t "% >= " f "% floor" }'
+      # One home for "green": scripts/check.sh owns the recipe
+      # (build, vet, coverage-floor test, test -race, coverage floor).
+      - run: scripts/check.sh
+
+  # Guardrail for the shell/YAML layer itself: check.sh runs the scripts,
+  # this job lints them and the workflows that wire them. Direct binary
+  # downloads (no third-party action) so the job can't break upstream.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck 0.10.0
+        run: |
+          curl -fsSL https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz | tar -xJ
+          sudo install -m 755 shellcheck-v0.10.0/shellcheck /usr/local/bin/shellcheck
+      - name: Install actionlint
+        run: bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+      - run: ./actionlint -shellcheck="$(command -v shellcheck)"

@@ -37,6 +37,8 @@ Project adapter config lives in `.omp/dap.json`; it pins the `dlv` adapter and s
 
 When logs are still useful, use `RIPLY_DEBUG=1` for per-line DEBUG output.
 
+**Bare `[build failed]` / `FAIL ... [build failed]` with no error text:** parts of the home directory are deliberately mounted read-only (the OMP jail — this is intentional, not a bug), so the Go build cache (`~/.cache/go-build`) can be unwritable and cache-miss builds die silently. Workaround, standing as long as the jail exists: run with `GOCACHE=/tmp/gocache` (or another writable path). If a build failure shows real text, this is not the cause.
+
 Manual Delve fallback (for humans or non-DAP shells):
 - Launch: `dlv debug ./cmd/server`
 - Attach: `dlv attach <PID>`
@@ -110,7 +112,7 @@ See `README.md` for the full architecture diagram. Key modules:
 
 - **One branch + one PR per feature or fix.** Before starting work, create a branch: `git switch -c feat/<topic>` or `fix/<topic>` (never commit directly to `main`).
 - The PR is the review surface: CI (build + vet + `go test -race`) gates the change before it reaches `main`, and the PR serves as permanent history for what changed and why.
-- **CI must pass before a task is done.** Before pushing, run locally exactly what CI runs (`go build ./...`, `go vet ./...`, `go test -race ./...`) so the first push is expected green. After pushing, watch the run (`gh pr checks <N> --watch`) and fix any failure before reporting completion — a red run means the task is not finished. Never merge on a failing check.
+- **CI must pass before a task is done.** Before pushing, run locally exactly what CI runs: `scripts/check.sh` — the single home for the green-check recipe (build, vet, coverage-floor test, `go test -race`, coverage floor); CI and the release pipeline both run it. After pushing, watch the run (`gh pr checks <N> --watch`) and fix any failure before reporting completion — a red run means the task is not finished. Never merge on a failing check.
 - Do not switch branches with uncommitted changes in the tree — commit or ask first; a switch would yank files out from under an in-progress session.
 - Push and open the PR with `gh pr create` once the change is verified; merge via PR, never by pushing to `main` directly.
 - **Branch hygiene: a merged branch is a dead branch.** After a PR merges (whether merged locally or via the API), delete both sides — `git branch -d <branch>` locally and `git push origin --delete <branch>` remotely (or merge with `gh pr merge --delete-branch`). Before deleting, confirm the branch is fully merged (`git branch -r --merged origin/main`); never delete unmerged work. A repo cluttered with merged `feat/*`/`fix/*` branches hides which work is actually in flight.

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Deliberate patterns, not bugs: SC2015 pass/fail chains report, never
+# branch; SC2016 jq filters are correctly single-quoted; SC2317 helper
+# predicates run indirectly through wait_for; SC2012/SC2010 filenames
+# are /dev nodes.
+# shellcheck disable=SC2015,SC2016,SC2317,SC2012,SC2010
 # e2e-movie.sh — Riply end-to-end test on real hardware (movie disc).
 #
 # You MUST run this in your own terminal (it needs a /dev/sr* drive with the
@@ -19,7 +24,7 @@
 
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 REPO="$PWD"
 START_TS=$(date +%s)
 
@@ -92,8 +97,12 @@ for tool in makemkvcon curl jq eject lsblk; do
   check "found $tool" command -v "$tool"
 done
 
-if ls /dev/sr* >/dev/null 2>&1; then pass "optical drive present ($(ls /dev/sr* | tr '\n' ' '))"; else
-  fail "no /dev/sr* — is a drive powered and plugged in? (kernel sees: $(ls /sys/block 2>/dev/null | grep -c '^sr' | tr -d '\n') device(s)); if sysfs has the node but /dev is missing, the udev node was not created (replug; as root: 'udevadm trigger --action=add --sysname-match=sr*')"
+shopt -s nullglob
+drives=(/dev/sr*)
+ksr=(/sys/block/sr*)
+shopt -u nullglob
+if ((${#drives[@]} > 0)); then pass "optical drive present (${drives[*]})"; else
+  fail "no /dev/sr* — is a drive powered and plugged in? (kernel sees: ${#ksr[@]} device(s)); if sysfs has the node but /dev is missing, the udev node was not created (replug; as root: 'udevadm trigger --action=add --sysname-match=sr*)"
   exit 1
 fi
 
