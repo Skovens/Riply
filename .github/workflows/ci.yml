@@ -24,6 +24,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: rhysd/actionlint-action@v0
+      - uses: raven-actions/actionlint@v1
         with:
-          shellcheck: "0.10.0"   # pins the shellcheck the action installs
+          shellcheck: true   # also shellchecks scripts/*.sh referenced by run steps
