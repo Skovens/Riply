@@ -507,25 +507,15 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 	}()
 
 	// Consumer: parse MakeMKV events, publish progress from bytes written.
+	// All estimation state lives in the tracker (tracker.go); this loop is
+	// plumbing: process lifecycle, raw capture, output-dir scans, channel
+	// writes.
 	go func() {
 		defer close(ch)
 
-		var totalTitles, savedTitles, failedTitles int
-		var currentPhase string
-		var prgvFrac float64
-		var havePRGV bool
-		var announcedTitles int
-		var lastEmittedPct float64
-		var prgvLogged bool
-		rippingPhase := "scanning"
-		// Speed readout: sample the write rate every 5s and average the last
-		// 6 samples (~30s window) so the UI's MB/s and ETA don't jitter with
-		// per-second disk speed fluctuation.
-		var speedSamples [6]float64
-		var speedSampleCount, speedSampleIdx int
-		var lastSampleTime time.Time
-		var lastSampleSize int64
+		tracker := newTracker(estTotal)
 
+		// Raw capture tail: the last lines, surfaced in exit diagnostics.
 		const rawTailLimit = 100
 		rawTail := make([]string, 0, rawTailLimit)
 		appendRaw := func(line string) {
@@ -539,65 +529,6 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
-
-		// N3: per-title save position from MSG:5017 (index/total), surfaced
-		// on every "ripping" emit so the UI can show "Saving title 2 of 5".
-		var savedIdx, savedTotal int
-
-		// emit recomputes progress from the output directory and publishes it.
-		// Percent is byte-driven when a total estimate exists; PRGV fallback otherwise.
-		emit := func(now time.Time) {
-			count, bytes := mkvStats(outDir)
-			var pct float64
-			if estTotal > 0 {
-				pct = 100.0 * float64(bytes) / float64(estTotal)
-			} else if havePRGV && announcedTitles > 0 {
-				pct = 99 * float64(count+int(prgvFrac)) / float64(announcedTitles)
-			} else if havePRGV {
-				pct = 99 * prgvFrac
-			} else if announcedTitles > 0 {
-				pct = 99 * float64(count) / float64(announcedTitles)
-			}
-			if pct < 0 {
-				pct = 0
-			}
-			if pct > 99 {
-				pct = 99
-			}
-			// Progress never regresses
-			if pct < lastEmittedPct {
-				pct = lastEmittedPct
-			}
-			lastEmittedPct = pct
-			// Speed: take a rate sample every 5s, average the last 6.
-			var speed float64
-			if lastSampleTime.IsZero() {
-				lastSampleTime = now
-				lastSampleSize = bytes
-			} else if now.Sub(lastSampleTime) >= 5*time.Second {
-				dt := now.Sub(lastSampleTime).Seconds()
-				rate := float64(bytes-lastSampleSize) / 1024 / 1024 / dt
-				if rate < 0 {
-					rate = 0
-				}
-				speedSamples[speedSampleIdx] = rate
-				speedSampleIdx = (speedSampleIdx + 1) % 6
-				if speedSampleCount < 6 {
-					speedSampleCount++
-				}
-				lastSampleTime = now
-				lastSampleSize = bytes
-			}
-			if speedSampleCount > 0 {
-				sum := 0.0
-				for i := range speedSampleCount {
-					sum += speedSamples[i]
-				}
-				speed = sum / float64(speedSampleCount)
-			}
-			logger.Debug("emit", "bytes", bytes, "est_total", estTotal, "pct", fmt.Sprintf("%.1f", pct), "speed", fmt.Sprintf("%.1f", speed))
-			ch <- RipProgress{Status: "ripping", Title: count, Percent: pct, SpeedMBPS: speed, TotalBytes: bytes, EstimatedTotal: estTotal, Phase: currentPhase, TitleIndex: savedIdx, TitleTotal: savedTotal, RipPhase: rippingPhase}
-		}
 
 		for {
 			select {
@@ -616,6 +547,7 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 						return
 					}
 					count, bytes := mkvStats(outDir)
+					savedTitles, failedTitles := tracker.saveResult()
 					logger.Info("MakeMKV exited", "files", count,
 						"size_mb", fmt.Sprintf("%.1f", float64(bytes)/1024/1024),
 						"saved", savedTitles, "failed", failedTitles)
@@ -642,59 +574,16 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 					m.writeRawLine(line)
 				}
 				p := parseProgress(line)
-				if p == nil {
-					continue
-				}
-				switch p.Status {
-				case "phase":
-					currentPhase = p.Phase
-					logger.Info("MakeMKV phase", "phase", currentPhase)
-					emit(time.Now())
-				case "subphase":
-					if p.Phase != "" {
-						currentPhase = p.Phase
-						emit(time.Now())
-					}
-				case "prgv":
-					prgvFrac = p.Percent / 100
-					havePRGV = true
-					if !prgvLogged {
-						logger.Info("MakeMKV progress stream", "current", p.Current, "max", p.Max, "percent", int(p.Percent))
-						prgvLogged = true
-					}
-					emit(time.Now())
-				case "saving":
-					totalTitles = p.Title
-					announcedTitles = p.Title
-					rippingPhase = "saving"
-					logger.Info("Saving titles", "count", totalTitles)
-					emit(time.Now())
-				case "save_result":
-					savedTitles, failedTitles = p.Saved, p.Failed
-					logger.Info("Save result", "saved", savedTitles, "failed", failedTitles)
-					emit(time.Now())
-				case "title_saved":
-					if p.TitleIndex > 0 {
-						savedIdx = p.TitleIndex
-					} else {
-						savedIdx++
-					}
-					if p.TitleTotal > 0 {
-						savedTotal = p.TitleTotal
-					} else if totalTitles > 0 {
-						savedTotal = totalTitles
-					}
-					logger.Info("Title saved", "index", savedIdx, "total", savedTotal)
-					emit(time.Now())
-				default:
-					logger.Debug("MakeMKV event", "status", p.Status, "title", p.Title, "message", p.Message)
+				if p != nil && tracker.onEvent(p) {
+					count, bytes := mkvStats(outDir)
+					ch <- tracker.sample(time.Now(), count, bytes)
 				}
 			case now := <-ticker.C:
-				emit(now)
+				count, bytes := mkvStats(outDir)
+				ch <- tracker.sample(now, count, bytes)
 			}
 		}
 	}()
-
 	return ch
 }
 
