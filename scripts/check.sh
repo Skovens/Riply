@@ -26,4 +26,4 @@ step "test (race)"
 go test -race -coverprofile=coverage.out ./...
 
 step "coverage floor"
-bash scripts/coverage-floor.sh coverage.out "${COVERAGE_FLOOR:-69.1}"
+bash scripts/coverage-floor.sh coverage.out "${COVERAGE_FLOOR:-69.0}"

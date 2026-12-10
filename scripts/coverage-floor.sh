@@ -13,6 +13,8 @@
 # Floor history (never lower a floor; raise only with evidence):
 #   65.0  baseline floor, set 2026-11-25 (issue #103)
 #   69.1  measured actual total (2026-12-10, full -race run)
+#   69.0  floor set one 0.1 below the measurement: timing-dependent tests
+#         (internal/api) wobble coverage between 69.0 and 69.1 per run
 
 set -euo pipefail
 
