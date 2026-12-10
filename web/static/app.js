@@ -229,10 +229,10 @@
       const isReady = d.state === 'ready';
       const isComplete = d.state === 'complete';
       const index = drives.indexOf(d);
-      const activeRip = rips.find(r => r.drive_path === d.path && (r.state === 'ripping' || r.state === 'queued' || r.state === 'complete'));
-      const displayTitle = esc(d.canonical_name || activeRip?.match?.title || '');
-      const displayYear = esc(d.canonical_year || (activeRip?.match ? activeRip.match.year : ''));
-      const poster = d.poster || activeRip?.match?.poster || '';
+      const activeRip = d.active_rip || null;
+      const displayTitle = esc(d.canonical_name || activeRip?.title || '');
+      const displayYear = esc(d.canonical_year || (activeRip?.year || ''));
+      const poster = d.poster || activeRip?.poster || '';
       const autoNamingChecked = d.auto_naming_enabled ? 'checked' : '';
       const autoRipChecked = d.autorip_enabled ? 'checked' : '';
       const hasName = !!(d.disc_name && displayTitle);
@@ -668,7 +668,7 @@
 
   window.acceptName = async (index) => {
     const d = drives[index];
-    const activeRip = rips.find(r => r.drive_path === d.path && (r.state === 'ripping' || r.state === 'queued' || r.state === 'complete'));
+    const activeRip = d.active_rip;
     if (activeRip) {
       await acceptRip(activeRip.id);
       loadDrives();
@@ -775,15 +775,15 @@
   function lastRipFor(d) { return d && d.last_rip ? d.last_rip : null; }
 
   window.openDriveSearch = (index) => {
-    const activeRip = rips.find(r => r.drive_path === drives[index]?.path && (r.state === 'ripping' || r.state === 'queued'));
+    const activeRip = drives[index]?.active_rip;
     if (activeRip) {
       searchMode = 'rip';
       searchRipId = activeRip.id;
-      const title = activeRip.match?.title || drives[index]?.canonical_name || drives[index]?.disc_name || 'Movie';
+      const title = activeRip.title || drives[index]?.canonical_name || drives[index]?.disc_name || 'Movie';
       openModal(`Search for ${title}`);
       searchInput.value = title;
-      if (activeRip.match) {
-        renderSearchResults([activeRip.match]);
+      if (activeRip.title) {
+        renderSearchResults([{ provider: activeRip.provider || '', ext_id: activeRip.ext_id || '', title: activeRip.title, year: activeRip.year || 0, poster: activeRip.poster || '' }]);
       } else {
         runSearch(title);
       }

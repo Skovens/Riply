@@ -9,6 +9,7 @@ import (
 
 	"riply/internal/drive"
 	"riply/internal/naming"
+	"riply/internal/ripressession"
 )
 
 // TestDriveResponseExposesMediaType pins the API contract the UI badge relies
@@ -95,5 +96,77 @@ func TestRipRowCarriesResolvedMediaType(t *testing.T) {
 	}
 	if !strings.Contains(body, `"media_type":"movie"`) {
 		t.Errorf("rip response missing media_type movie — %s", body)
+	}
+}
+
+// TestDriveRowCarriesActiveRip pins the drive→active-rip link (GLOSSARY.md:
+// Active (rip)): View computes it under one policy — ripping, queued, or
+// complete-but-unaccepted — and carries the match's display facts, so the
+// frontend renders without joining the rip rows. An accepted rip no longer
+// occupies its drive; a drive with no session carries no link at all.
+func TestDriveRowCarriesActiveRip(t *testing.T) {
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
+	for _, p := range []string{"/dev/sr0", "/dev/sr1", "/dev/sr2", "/dev/sr3"} {
+		tc.scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DriveDiscovered, Path: p})
+	}
+	seed := func(id int, drivePath, title string, state ripressession.State) {
+		sess := ripressession.New(id, drivePath, "DISC "+title, "", t.TempDir(), 0, nil, make(chan struct{}))
+		sess.SetMatch(&naming.Result{ID: id, Title: title, Year: 2020, Provider: "tmdb", ExtID: "123"})
+		switch state {
+		case ripressession.StateComplete:
+			sess.MarkComplete()
+		case ripressession.StateAccepted:
+			sess.MarkAccepted("/tmp/moved")
+		}
+		tc.cycle.mu.Lock()
+		tc.cycle.rips[id] = sess
+		tc.cycle.mu.Unlock()
+	}
+	seed(1, "/dev/sr0", "Ripping Rip", ripressession.StateRipping)
+	seed(2, "/dev/sr1", "Complete Rip", ripressession.StateComplete)
+	seed(3, "/dev/sr2", "Accepted Rip", ripressession.StateAccepted)
+	// /dev/sr3 stays without a session.
+
+	out, err := json.Marshal(tc.cycle.View(context.Background()).Drives)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drives []map[string]any
+	if err := json.Unmarshal(out, &drives); err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]map[string]any{}
+	for _, d := range drives {
+		byPath[d["path"].(string)] = d
+	}
+
+	link := func(p string) map[string]any {
+		t.Helper()
+		raw, ok := byPath[p]["active_rip"]
+		if !ok {
+			return nil
+		}
+		return raw.(map[string]any)
+	}
+
+	sr0 := link("/dev/sr0")
+	if sr0 == nil {
+		t.Fatal("ripping session: drive has no active_rip link")
+	}
+	if sr0["id"].(float64) != 1 || sr0["state"] != "ripping" {
+		t.Errorf("sr0 link = %v, want id 1 state ripping", sr0)
+	}
+	if sr0["title"] != "Ripping Rip" || sr0["year"].(float64) != 2020 {
+		t.Errorf("sr0 display facts = %v", sr0)
+	}
+	sr1 := link("/dev/sr1")
+	if sr1 == nil || sr1["state"] != "complete" {
+		t.Errorf("complete-but-unaccepted session must stay active, got %v", sr1)
+	}
+	if link("/dev/sr2") != nil {
+		t.Error("accepted rip must not be active")
+	}
+	if link("/dev/sr3") != nil {
+		t.Error("drive without a session must not carry a link")
 	}
 }
