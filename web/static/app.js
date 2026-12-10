@@ -84,135 +84,56 @@
 
     sse = new EventSource('/events');
 
-    sse.addEventListener('drive_ready', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'info');
-      delete driveProgressMap[data.drive];
-      loadDrives();
-    });
+    // The display policy for every regular SSE event type, as data: what to
+    // toast, which loaders to refresh, whether to clear the drive's rip
+    // progress bar. Irregular rows add an action closure; the connection
+    // lifecycle (shutdown/open/onerror) stays explicit below — it owns the
+    // reconnect backoff (L10).
+    const EVENTS = {
+      drive_ready:        { toast: 'info',    refresh: ['drives'], clearProgress: true },
+      drive_loading:      { toast: 'info',    refresh: ['drives'] },
+      drive_ejected:      { toast: 'info',    refresh: ['drives'], clearProgress: true },
+      drive_accepted:     { toast: 'success', refresh: ['drives'] },
+      rip_duplicate:      { toast: 'warning' },
+      naming_started:     { toast: 'info' },
+      naming_match:       { toast: 'success', refresh: ['drives', 'rips'] },
+      naming_failed:      { toast: 'warning' },
+      rip_complete:       { toast: 'success', refresh: ['drives', 'rips'], clearProgress: true },
+      rip_failed:         { toast: 'error',   refresh: ['drives', 'rips'], clearProgress: true },
+      rip_cancelled:      { toast: 'info',    refresh: ['drives', 'rips'], clearProgress: true },
+      accept_collision:   { toast: 'info',    refresh: ['rips'] },
+      library_scanned:    { toast: 'success', refresh: ['library'], action: enableScanButton },
+      library_scan_failed:{ toast: 'error',   refresh: ['library'], action: enableScanButton },
+      library_reset:      { toast: 'info',    refresh: ['library'], action() { enableScanButton(); hideResetConfirm(); } },
+      // Transfer bookkeeping keyed on rip_id, not drive:
+      rip_accepted:       { toast: 'success', refresh: ['rips'], action(data) { transfers.delete(data.rip_id); } },
+      transfer_canceled:  { toast: 'info',    refresh: ['rips'], action(data) { transfers.delete(data.rip_id); renderTransferSlot(data.rip_id); } },
+      // Live bar on the rip's row while an Accept copies into the library.
+      transfer_progress:  { action(data) {
+                              const p = data.progress;
+                              if (!p) return;
+                              transfers.set(data.rip_id, { pct: p.percent, speed: p.speed_mbps });
+                              renderTransferSlot(data.rip_id);
+                            } },
+      // Byte-driven rip progress: no toast, no loader — the drive card bar.
+      rip_progress:       { action(data) { updateProgress(data.drive, data.progress); } },
+    };
 
-    sse.addEventListener('drive_loading', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'info');
-      loadDrives();
-    });
+    const loaders = {
+      drives: loadDrives,
+      rips: loadRips,
+      library: loadLibrary,
+    };
 
-    sse.addEventListener('rip_duplicate', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'warning');
-    });
-
-    sse.addEventListener('rip_progress', (e) => {
-      const data = JSON.parse(e.data);
-      updateProgress(data.drive, data.progress);
-    });
-
-    sse.addEventListener('rip_complete', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'success');
-      delete driveProgressMap[data.drive];
-      loadDrives();
-      loadRips();
-    });
-
-    sse.addEventListener('naming_started', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'info');
-    });
-
-    sse.addEventListener('naming_match', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'success');
-      loadDrives();
-      loadRips();
-    });
-
-    sse.addEventListener('naming_failed', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'warning');
-    });
-
-    sse.addEventListener('rip_failed', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'error');
-      delete driveProgressMap[data.drive];
-      loadDrives();
-      loadRips();
-    });
-
-    sse.addEventListener('rip_accepted', (e) => {
-      const data = JSON.parse(e.data);
-      transfers.delete(data.rip_id);
-      toast(data.message, 'success');
-      loadRips();
-    });
-
-    // Transfer progress: live bar on the rip's row while an Accept copies
-    // files into the library.
-    sse.addEventListener('transfer_progress', (e) => {
-      const data = JSON.parse(e.data);
-      const p = data.progress;
-      if (!p) return;
-      transfers.set(data.rip_id, { pct: p.percent, speed: p.speed_mbps });
-      renderTransferSlot(data.rip_id);
-    });
-
-    sse.addEventListener('transfer_canceled', (e) => {
-      const data = JSON.parse(e.data);
-      transfers.delete(data.rip_id);
-      renderTransferSlot(data.rip_id);
-      toast(data.message, 'info');
-      loadRips();
-    });
-
-    sse.addEventListener('accept_collision', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'info');
-      loadRips();
-    });
-
-    sse.addEventListener('rip_cancelled', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'info');
-      delete driveProgressMap[data.drive];
-      loadDrives();
-      loadRips();
-    });
-
-    sse.addEventListener('drive_accepted', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'success');
-      loadDrives();
-    });
-
-    sse.addEventListener('drive_ejected', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'info');
-      delete driveProgressMap[data.drive];
-      loadDrives();
-    });
-
-    sse.addEventListener('library_scanned', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'success');
-      enableScanButton();
-      loadLibrary();
-    });
-
-    sse.addEventListener('library_scan_failed', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'error');
-      enableScanButton();
-      loadLibrary();
-    });
-
-    sse.addEventListener('library_reset', (e) => {
-      const data = JSON.parse(e.data);
-      toast(data.message, 'info');
-      enableScanButton();
-      hideResetConfirm();
-      loadLibrary();
-    });
+    for (const [type, spec] of Object.entries(EVENTS)) {
+      sse.addEventListener(type, (e) => {
+        const data = JSON.parse(e.data);
+        if (spec.action) spec.action(data);
+        if (spec.toast) toast(data.message, spec.toast);
+        if (spec.clearProgress) delete driveProgressMap[data.drive];
+        for (const name of spec.refresh || []) loaders[name]();
+      });
+    }
 
     sse.addEventListener('shutdown', (e) => {
       // The server is going away for a restart; EventSource would

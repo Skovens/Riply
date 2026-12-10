@@ -463,7 +463,8 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 }
 
 // UndoQueued cancels a queued accept for a rip that is still in progress.
-// ErrNoQueuedAccept (409 in the shell) when there is nothing to undo.
+// ErrNoQueuedAccept when there is nothing to undo (409 at the respond
+// mapper, internal/api).
 func (c *Coordinator) UndoQueued(sess *ripressession.Session) error {
 	if !sess.CancelQueued() {
 		return ErrNoQueuedAccept

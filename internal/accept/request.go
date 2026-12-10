@@ -155,16 +155,17 @@ const (
 	OutcomeFailed
 )
 
-// Error sentinels with the exact messages the HTTP layer answers with.
+// Error sentinels; the sentinel → HTTP status mapping lives in one place,
+// respond in internal/api (ADR-0006).
 var (
-	// ErrNoNamingSuggestion → 400.
+	// ErrNoNamingSuggestion: no naming match to accept with.
 	ErrNoNamingSuggestion = errors.New("no naming suggestion available")
-	// ErrAlreadyAccepted → 409.
+	// ErrAlreadyAccepted: this rip already reached the library.
 	ErrAlreadyAccepted = errors.New("already accepted")
-	// ErrRipFailed → 409.
+	// ErrRipFailed: the rip failed, nothing to accept.
 	ErrRipFailed = errors.New("rip failed, cannot accept")
-	// ErrNoQueuedAccept → 409.
+	// ErrNoQueuedAccept: nothing queued to undo.
 	ErrNoQueuedAccept = errors.New("no queued accept to undo")
-	// ErrNoCollision → 409; nothing is held for the session.
+	// ErrNoCollision: nothing is held for the session.
 	ErrNoCollision = errors.New("no collision to resolve")
 )

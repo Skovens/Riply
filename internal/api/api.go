@@ -20,11 +20,9 @@ import (
 	"riply/internal/library"
 	"riply/internal/logger"
 	"riply/internal/metrics"
-	"riply/internal/move"
 	"riply/internal/naming"
 	"riply/internal/rip"
 	"riply/internal/ripcycle"
-	"riply/internal/ripressession"
 	"riply/internal/sse"
 	"riply/internal/version"
 	"riply/web"
@@ -217,12 +215,9 @@ func (s *Server) handleStartRip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rep, err := s.cycle.Apply(r.Context(), ripcycle.StartRip{DrivePath: drivePath})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	writeJSON(w, map[string]int{"rip_id": rep.(ripcycle.Started).Rip})
+	cmd := ripcycle.StartRip{DrivePath: drivePath}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleToggleAutoNaming toggles auto-naming for a drive.
@@ -322,12 +317,9 @@ func (s *Server) handleSetName(w http.ResponseWriter, r *http.Request) {
 		Poster:   body.Poster,
 		IsTV:     body.IsTV,
 	}
-	if _, err := s.cycle.Apply(r.Context(), ripcycle.SetName{DrivePath: drivePath, Match: match}); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	writeJSON(w, map[string]string{"status": "ok", "canonical_name": name})
+	cmd := ripcycle.SetName{DrivePath: drivePath, Match: match}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleDriveAccept accepts a naming suggestion for a drive before or without a rip.
@@ -352,20 +344,9 @@ func (s *Server) handleDriveAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rep, err := s.cycle.Apply(r.Context(), ripcycle.AcceptDrive{DrivePath: drivePath, Req: req})
-	if err != nil {
-		switch {
-		case errors.Is(err, ripcycle.ErrRipActive):
-			http.Error(w, err.Error(), http.StatusConflict)
-		case errors.Is(err, ripcycle.ErrNoSuggestion):
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		default:
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
-		return
-	}
-
-	writeJSON(w, map[string]string{"status": "accepted", "title": rep.(ripcycle.Accepted).Title})
+	cmd := ripcycle.AcceptDrive{DrivePath: drivePath, Req: req}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleDriveUndoAccept cancels a pre-accepted name for a drive.
@@ -375,12 +356,9 @@ func (s *Server) handleDriveUndoAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := s.cycle.Apply(r.Context(), ripcycle.UndoDriveAccept{DrivePath: drivePath}); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	writeJSON(w, map[string]string{"status": "ok", "message": "Accept cancelled"})
+	cmd := ripcycle.UndoDriveAccept{DrivePath: drivePath}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleCancelRip cancels an active rip by ID.
@@ -391,20 +369,9 @@ func (s *Server) handleCancelRip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = s.cycle.Apply(r.Context(), ripcycle.CancelRip{Rip: id})
-	if err != nil {
-		switch {
-		case errors.Is(err, ripcycle.ErrNotFound):
-			http.Error(w, err.Error(), http.StatusNotFound)
-		case errors.Is(err, ripcycle.ErrRipNotActive):
-			http.Error(w, err.Error(), http.StatusConflict)
-		default:
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
-		return
-	}
-
-	writeJSON(w, map[string]string{"status": "cancelled"})
+	cmd := ripcycle.CancelRip{Rip: id}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleEject ejects the disc from the given drive.
@@ -419,12 +386,9 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := s.cycle.Apply(r.Context(), ripcycle.Eject{DrivePath: drivePath}); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	writeJSON(w, map[string]string{"status": "ok"})
+	cmd := ripcycle.Eject{DrivePath: drivePath}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleListRips lists all rips (including in-progress), newest first —
@@ -468,61 +432,9 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rep, err := s.cycle.Apply(r.Context(), ripcycle.Accept{Rip: id, Req: req})
-	if err != nil {
-		if errors.Is(err, ripcycle.ErrNotFound) {
-			http.Error(w, "rip not found", http.StatusNotFound)
-			return
-		}
-		mapAcceptError(w, err)
-		return
-	}
-	switch rep := rep.(type) {
-	case ripcycle.Collided:
-		// 409 with the colliding paths: the rip row now holds the
-		// Override question; the frontend re-renders it from the
-		// session's collision field.
-		w.WriteHeader(http.StatusConflict)
-		writeJSON(w, map[string]any{
-			"collision": rep.Paths,
-			"message":   "Destination file(s) already exist — override?",
-		})
-	case ripcycle.Queued:
-		w.WriteHeader(http.StatusAccepted)
-		if rep.Updated {
-			writeJSON(w, map[string]string{
-				"status":  "queued",
-				"message": "Accept updated, will execute when rip completes",
-			})
-		} else {
-			writeJSON(w, map[string]string{
-				"status":  "queued",
-				"message": "Accept queued, will execute when rip completes",
-			})
-		}
-	case ripcycle.Moved:
-		writeJSON(w, rep.Result)
-	}
-}
-
-// mapAcceptError answers an HTTP error for an accept failure: 400/409 for
-// state errors, 507 when the fill limit blocked the move, 500 for a failed
-// move.
-func mapAcceptError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, accept.ErrNoNamingSuggestion):
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	case errors.Is(err, accept.ErrAlreadyAccepted), errors.Is(err, accept.ErrRipFailed):
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	var fle accept.FillLimitError
-	if errors.As(err, &fle) {
-		http.Error(w, err.Error(), http.StatusInsufficientStorage)
-		return
-	}
-	http.Error(w, err.Error(), http.StatusInternalServerError)
+	cmd := ripcycle.Accept{Rip: id, Req: req}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleAcceptTitle accepts a single title from a rip and moves it to the library.
@@ -547,37 +459,9 @@ func (s *Server) handleAcceptTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rep, err := s.cycle.Apply(r.Context(), ripcycle.AcceptTitle{Rip: id, Req: req})
-	if err != nil {
-		switch {
-		case errors.Is(err, ripcycle.ErrNotFound):
-			http.Error(w, "rip not found", http.StatusNotFound)
-		case errors.Is(err, ripressession.ErrTitleIndex), errors.Is(err, ripressession.ErrTitleNotFound):
-			http.Error(w, err.Error(), http.StatusNotFound)
-		case errors.Is(err, move.ErrCanceled):
-			http.Error(w, err.Error(), http.StatusConflict)
-		default:
-			var ce move.CollisionError
-			if errors.As(err, &ce) {
-				// Nothing moved; the frontend asks whether to override.
-				w.WriteHeader(http.StatusConflict)
-				writeJSON(w, map[string]any{
-					"collision": ce.Paths,
-					"message":   "Destination file already exists — override?",
-				})
-				return
-			}
-			var fle accept.FillLimitError
-			if errors.As(err, &fle) {
-				http.Error(w, err.Error(), http.StatusInsufficientStorage)
-				return
-			}
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
-		return
-	}
-
-	writeJSON(w, map[string]string{"status": "ok", "destination": rep.(ripcycle.Moved).Dest})
+	cmd := ripcycle.AcceptTitle{Rip: id, Req: req}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleUndoAccept cancels a queued accept for a rip that is still in progress.
@@ -588,18 +472,9 @@ func (s *Server) handleUndoAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = s.cycle.Apply(r.Context(), ripcycle.UndoAccept{Rip: id})
-	if err != nil {
-		switch {
-		case errors.Is(err, ripcycle.ErrNotFound):
-			http.Error(w, "rip not found", http.StatusNotFound)
-		default:
-			http.Error(w, err.Error(), http.StatusConflict)
-		}
-		return
-	}
-
-	writeJSON(w, map[string]string{"status": "ok", "message": "Accept cancelled, rip will continue"})
+	cmd := ripcycle.UndoAccept{Rip: id}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleResolveCollision answers the Override question a held Transfer is
@@ -619,30 +494,9 @@ func (s *Server) handleResolveCollision(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	rep, err := s.cycle.Apply(r.Context(), ripcycle.ResolveCollision{Rip: id, Override: body.Override})
-	if err != nil {
-		switch {
-		case errors.Is(err, ripcycle.ErrNotFound):
-			http.Error(w, "rip not found", http.StatusNotFound)
-		case errors.Is(err, accept.ErrNoCollision), errors.Is(err, accept.ErrNoQueuedAccept),
-			errors.Is(err, move.ErrCanceled):
-			http.Error(w, err.Error(), http.StatusConflict)
-		default:
-			var fle accept.FillLimitError
-			if errors.As(err, &fle) {
-				http.Error(w, err.Error(), http.StatusInsufficientStorage)
-				return
-			}
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
-		return
-	}
-	if result := rep.(ripcycle.Moved).Result; result == nil {
-		writeJSON(w, map[string]string{"status": "declined", "message": "Accept dropped, files untouched"})
-		return
-	} else {
-		writeJSON(w, result)
-	}
+	cmd := ripcycle.ResolveCollision{Rip: id, Override: body.Override}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleCancelTransfer cancels the session's in-flight Transfer: the mover
@@ -654,18 +508,9 @@ func (s *Server) handleCancelTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = s.cycle.Apply(r.Context(), ripcycle.CancelTransfer{Rip: id})
-	if err != nil {
-		if errors.Is(err, ripcycle.ErrNotFound) {
-			http.Error(w, "rip not found", http.StatusNotFound)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	w.WriteHeader(http.StatusAccepted)
-	writeJSON(w, map[string]string{"status": "canceling", "message": "Transfer cancel requested"})
+	cmd := ripcycle.CancelTransfer{Rip: id}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleSearch allows manual metadata search. The optional `type` query
