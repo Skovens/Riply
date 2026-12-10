@@ -48,6 +48,13 @@ type Coordinator struct {
 	// can cancel it (POST /cancel-transfer). Keyed by session pointer.
 	mu        sync.Mutex
 	transfers map[*ripressession.Session]*transferHandle
+
+	// acceptLocks serialises accepts per session: two concurrent accepts
+	// (a drive-level auto-accept racing a manual one) must not pick the
+	// same destination folder or race over the rip output directory. The
+	// mutexes live here, keyed by session pointer, and never escape the
+	// coordinator.
+	acceptLocks map[*ripressession.Session]*sync.Mutex
 }
 
 // transferHandle is one in-flight Transfer's cancel handle plus the state
@@ -71,7 +78,20 @@ func NewCoordinator(ctx context.Context, lib *library.Store, sseMgr *sse.Manager
 		fillLimit:   fillLimit,
 		afterAccept: afterAccept,
 		transfers:   make(map[*ripressession.Session]*transferHandle),
+		acceptLocks: make(map[*ripressession.Session]*sync.Mutex),
 	}
+}
+
+// acceptLock returns the per-session accept mutex, creating it on demand.
+func (c *Coordinator) acceptLock(sess *ripressession.Session) *sync.Mutex {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m, ok := c.acceptLocks[sess]
+	if !ok {
+		m = &sync.Mutex{}
+		c.acceptLocks[sess] = m
+	}
+	return m
 }
 
 // Handle processes an accept request against a session: a request naming a
@@ -120,7 +140,6 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 	// superseded by this explicit accept. Execute reads everything
 	// session-derived off the record itself.
 	sess.ClearPendingAccept()
-	snap := sess.Snapshot()
 
 	logger.Info("Rip accepted", "id", sess.ID, "title", match.Title, "year", match.Year)
 
@@ -145,7 +164,7 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 			c.publish(sse.Event{
 				Type:    "accept_collision",
 				RipID:   sess.ID,
-				Drive:   snap.DrivePath,
+				Drive:   sess.DrivePath,
 				Message: "Destination file(s) already exist — override?",
 			})
 			return OutcomeCollision, nil, ce
@@ -170,23 +189,24 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 // decision is stored back. A fill-limit failure or a failed move leaves
 // the session state untouched, with nothing recorded.
 func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs) (*move.MoveResult, error) {
-	acceptMu := sess.AcceptMu()
+	// Serialise against concurrent accepts on this session; the lock lives
+	// here, keyed by session, and never escapes the coordinator.
+	acceptMu := c.acceptLock(sess)
 	acceptMu.Lock()
 	defer acceptMu.Unlock()
 
 	// The queued request is authoritative at execution time and every
 	// QueueAccept is accompanied by SetMatch, so the record's match is the
 	// match to move with.
-	snap := sess.Snapshot()
 	match := sess.CurrentMatch()
 
 	// The Placement decision, resolved in one place: the request signal
 	// wins, the stored decision backs the dimensions it leaves
 	// unspecified, the match wins over the size guess.
-	d := placement.Decide(c.ctx, c.lib, snap.DiscName,
-		placement.Guess(snap.Classification), match,
+	d := placement.Decide(c.ctx, c.lib, sess.DiscName,
+		placement.Guess(sess.Classification()), match,
 		placement.Request{IsTV: in.IsTV, Season: in.Season, Episode: in.Episode},
-		snap.Plan)
+		sess.Plan())
 	tvSeason, tvEpisode := d.Season, d.Episode
 	if d.Kind == placement.TV {
 		// The re-resolved answer replaces the stored one. A movie decision
@@ -199,7 +219,7 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 	if d.Kind == placement.TV {
 		destRoot = dirs.TVDir
 	}
-	if err := c.fillLimit(snap.DrivePath, destRoot, snap.OutputDir); err != nil {
+	if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
 		return nil, FillLimitError{err}
 	}
 
@@ -207,7 +227,7 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 	// POST /cancel-transfer with full rollback in the mover.
 	progress, canceled := c.startTransfer(sess)
 	defer c.stopTransfer(sess)
-	result, err := move.Move(snap.OutputDir, dirs.MoviesDir, dirs.TVDir, match.Title, strconv.Itoa(match.Year), tvSeason, tvEpisode, move.Options{
+	result, err := move.Move(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, match.Title, strconv.Itoa(match.Year), tvSeason, tvEpisode, move.Options{
 		Override: in.Override,
 		Progress: progress,
 		Canceled: canceled,
@@ -218,7 +238,7 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 			c.publish(sse.Event{
 				Type:    "transfer_canceled",
 				RipID:   sess.ID,
-				Drive:   snap.DrivePath,
+				Drive:   sess.DrivePath,
 				Message: "Transfer canceled — destination files cleaned up",
 			})
 			return nil, err
@@ -243,8 +263,8 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 	// SSE consumers reading the library see the Accept complete.
 	movedAt := time.Now().UTC().Format(time.RFC3339)
 	base := library.Entry{
-		DiscName:   snap.DiscName,
-		DiscHash:   snap.DiscHash,
+		DiscName:   sess.DiscName,
+		DiscHash:   sess.DiscHash,
 		Title:      match.Title,
 		Year:       match.Year,
 		Provider:   match.Provider,
@@ -277,10 +297,10 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 	c.publish(sse.Event{
 		Type:    "rip_accepted",
 		RipID:   sess.ID,
-		Drive:   snap.DrivePath,
+		Drive:   sess.DrivePath,
 		Message: fmt.Sprintf("Moved to %s", result.Destination),
 	})
-	c.afterAccept(snap.DrivePath, snap.DiscName)
+	c.afterAccept(sess.DrivePath, sess.DiscName)
 
 	return result, nil
 }
@@ -296,7 +316,6 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*mo
 	if !ok {
 		return nil, nil
 	}
-	snap := sess.Snapshot()
 	logger.Info("Auto-executing queued accept", "id", sess.ID, "title", pa.Match.Title, "year", pa.Match.Year)
 
 	// The queued request's explicit position is the request signal; its
@@ -312,7 +331,7 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*mo
 		c.publish(sse.Event{
 			Type:    "accept_collision",
 			RipID:   sess.ID,
-			Drive:   snap.DrivePath,
+			Drive:   sess.DrivePath,
 			Message: "Destination file(s) already exist — override?",
 		})
 		return nil, ce
@@ -381,8 +400,9 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 	sess.BeginTitle(idx)
 	logger.Info("Accepting title", "title", req.TitleName, "rip_id", sess.ID)
 
-	// Serialise against concurrent accepts on this session (see Execute).
-	acceptMu := sess.AcceptMu()
+	// Serialise against concurrent accepts on this session (see Execute);
+	// the lock lives on the coordinator, keyed by session.
+	acceptMu := c.acceptLock(sess)
 	acceptMu.Lock()
 	defer acceptMu.Unlock()
 
@@ -393,13 +413,13 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 	if kind == placement.TV {
 		destRoot = dirs.TVDir
 	}
-	if err := c.fillLimit(sess.DrivePath, destRoot, snap.OutputDir); err != nil {
+	if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
 		return nil, FillLimitError{err}
 	}
 	// Transfer controls: same progress/cancel surface as a full accept.
 	progress, canceled := c.startTransfer(sess)
 	defer c.stopTransfer(sess)
-	result, err := move.MoveTitleFile(snap.OutputDir, dirs.MoviesDir, dirs.TVDir, title.AcceptedName, year, title.SourceFile, title.IsMainFile, req.TvSeason, req.TvEpisode, move.Options{
+	result, err := move.MoveTitleFile(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, title.AcceptedName, year, title.SourceFile, title.IsMainFile, req.TvSeason, req.TvEpisode, move.Options{
 		Override: req.Override,
 		Progress: progress,
 		Canceled: canceled,
@@ -410,7 +430,7 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 			c.publish(sse.Event{
 				Type:    "transfer_canceled",
 				RipID:   sess.ID,
-				Drive:   snap.DrivePath,
+				Drive:   sess.DrivePath,
 				Message: "Transfer canceled — destination file cleaned up",
 			})
 			// Nothing landed: the title row stays pending, retriable.
@@ -435,8 +455,8 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 	}
 	c.recordEntry(library.Entry{
 		OutputPath: result.Dest,
-		DiscName:   snap.DiscName,
-		DiscHash:   snap.DiscHash,
+		DiscName:   sess.DiscName,
+		DiscHash:   sess.DiscHash,
 		Title:      recordTitle,
 		Year:       year,
 		MediaType:  string(kind),
@@ -450,7 +470,7 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 
 	logger.Info("Moved title to", "destination", result.Dest)
 	if allAccepted {
-		c.afterAccept(sess.DrivePath, snap.DiscName)
+		c.afterAccept(sess.DrivePath, sess.DiscName)
 	}
 
 	return result, nil

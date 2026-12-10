@@ -7,13 +7,13 @@
 // Concurrency contract:
 //
 //   - Fields that are immutable after New (ID, DrivePath, DiscName,
-//     DiscHash, OutputDir, DiscSizeBytes, Cancel, Done) may be read
-//     directly once the record is published.
-//   - Everything else is read through Snapshot/Status/Match or mutated
-//     through the methods below. When the caller already holds a lock that
-//     orders before the record's own lock (e.g. the api Server's map lock),
-//     taking the record's lock inside it is safe: the lock order is
-//     server-mu → acceptMu → session-mu, never the reverse.
+//     DiscHash, OutputDir, DiscSizeBytes, Cancel, Done) are exported and
+//     may be read directly once the record is published.
+//   - Everything else is unexported: read it through Snapshot, Status,
+//     Classification or Plan, and mutate it through the methods. When the
+//     caller already holds a lock that orders before the record's own lock
+//     (e.g. the api Server's map lock), taking the record's lock inside it
+//     is safe — never the reverse.
 package ripressession
 
 import (
@@ -77,38 +77,39 @@ var (
 )
 
 // Session tracks an active or completed rip.
+//
+// The fields that are immutable after New (ID, DrivePath, DiscName,
+// DiscHash, OutputDir, DiscSizeBytes, Cancel, Done) are exported and may be
+// read freely once the record is published. Everything else is unexported:
+// read it through Snapshot/Status or the accessors, and mutate it only
+// through the methods — the record guards itself.
 type Session struct {
 	mu sync.Mutex
 
-	ID             int            `json:"id"`
-	DrivePath      string         `json:"drive_path"`
-	DiscName       string         `json:"disc_name"`
-	DiscHash       string         `json:"-"`     // disc fingerprint; empty when unknown
-	State          State          `json:"state"` // "ripping", "queued", "complete", "accepted", "error"
-	OutputDir      string         `json:"-"`     // internal: path to rip output directory
-	OutputPath     string         `json:"output_path,omitempty"`
-	Match          *naming.Result `json:"match,omitempty"`
-	Progress       *sse.Progress  `json:"progress,omitempty"`
-	DiscSizeBytes  int64          `json:"-"` // media capacity in bytes; drives progress total estimate
-	Error          string         `json:"error,omitempty"`
-	Classification string         `json:"-"`                      // the Placement guess from the file-size heuristic; never overwritten
-	ParsedTitle    string         `json:"parsed_title,omitempty"` // from ParseTitle()
-	Collision      []string       `json:"collision,omitempty"`    // destination files a Transfer refused to overwrite
-	// Plan is the resolved Placement decision: stored at rip completion,
-	// replaced when an accept re-resolves it. The wire fields (media_type,
-	// season_number, episode_number) are projections in Snapshot.
-	Plan          placement.Decision
-	PendingAccept *PendingAccept     `json:"pending_accept,omitempty"` // queued accept data
+	ID            int                `json:"id"`
+	DrivePath     string             `json:"drive_path"`
+	DiscName      string             `json:"disc_name"`
+	DiscHash      string             `json:"-"` // disc fingerprint; empty when unknown
+	OutputDir     string             `json:"-"` // path to the rip output directory
+	DiscSizeBytes int64              `json:"-"` // media capacity in bytes; drives progress total estimate
 	Cancel        context.CancelFunc `json:"-"`
 	Done          chan struct{}      `json:"-"`
-	CompletedAt   time.Time          `json:"completed_at,omitempty"` // timestamp when rip reached terminal state
-	Titles        []*Title           `json:"titles,omitempty"`       // per-title tracking for multi-title rips
 
-	// acceptMu serialises accepts for this session so two concurrent accepts
-	// (drive-level auto-accept racing a manual one) cannot pick the same
-	// destination folder or race over the rip output directory. Pointer so
-	// snapshot copies share the same lock and never copy it.
-	acceptMu *sync.Mutex
+	state          State          // "ripping", "queued", "complete", "accepted", "error"
+	outputPath     string         // where the accept moved the files
+	match          *naming.Result // the canonical naming match
+	progress       *sse.Progress  // live rip progress
+	errMsg         string         // error message once the rip failed
+	classification string         // the Placement guess from the file-size heuristic; never overwritten
+	parsedTitle    string         // from ParseTitle()
+	collision      []string       // destination files a Transfer refused to overwrite
+	// plan is the resolved Placement decision: stored at rip completion,
+	// replaced when an accept re-resolves it. The wire fields (media_type,
+	// season_number, episode_number) are projections in Snapshot.
+	plan          placement.Decision
+	pendingAccept *PendingAccept // queued accept data
+	completedAt   time.Time      // timestamp when rip reached terminal state
+	titles        []*Title       // per-title tracking for multi-title rips
 }
 
 // New creates a session in the Ripping state. Cancel/Done must be non-nil
@@ -120,55 +121,38 @@ func New(id int, drivePath, discName, discHash, outputDir string, discSize int64
 		DrivePath:     drivePath,
 		DiscName:      discName,
 		DiscHash:      discHash,
-		State:         StateRipping,
+		state:         StateRipping,
 		OutputDir:     outputDir,
 		DiscSizeBytes: discSize,
 		Cancel:        cancel,
 		Done:          done,
-		acceptMu:      &sync.Mutex{},
 	}
-}
-
-// AcceptMu returns the session's accept mutex, allocating one if the
-// session was created without it (tests seed sessions directly). Callers
-// hold a lock ordering before it or are otherwise sole owners at that point.
-func (s *Session) AcceptMu() *sync.Mutex {
-	if s.acceptMu == nil {
-		s.acceptMu = &sync.Mutex{}
-	}
-	return s.acceptMu
 }
 
 // Snapshot is a point-in-time copy of a Session, safe to read and to
-// serialise outside the record's lock. The JSON fields match Session's so
-// a snapshot marshals identically to the live record.
+// serialise outside the record's lock. It is the wire shape: only the
+// fields the JSON API serves. Session facts that are not on the wire are
+// read off the record directly (immutable fields) or through its accessors.
 type Snapshot struct {
-	ID            int            `json:"id"`
-	DrivePath     string         `json:"drive_path"`
-	DiscName      string         `json:"disc_name"`
-	DiscHash      string         `json:"-"`
-	State         State          `json:"state"`
-	OutputDir     string         `json:"-"`
-	OutputPath    string         `json:"output_path,omitempty"`
-	Match         *naming.Result `json:"match,omitempty"`
-	Progress      *sse.Progress  `json:"progress,omitempty"`
-	DiscSizeBytes int64          `json:"-"`
-	Error         string         `json:"error,omitempty"`
-	// MediaType, SeasonNumber and EpisodeNumber are projections of Plan
-	// (until it exists, MediaType mirrors the Classification guess); the
+	ID         int            `json:"id"`
+	DrivePath  string         `json:"drive_path"`
+	DiscName   string         `json:"disc_name"`
+	State      State          `json:"state"`
+	OutputPath string         `json:"output_path,omitempty"`
+	Match      *naming.Result `json:"match,omitempty"`
+	Progress   *sse.Progress  `json:"progress,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	// MediaType, SeasonNumber and EpisodeNumber are projections of plan
+	// (until it exists, MediaType mirrors the classification guess); the
 	// wire shape is unchanged.
-	MediaType      string   `json:"media_type,omitempty"`
-	Classification string   `json:"-"`
-	ParsedTitle    string   `json:"parsed_title,omitempty"`
-	Collision      []string `json:"collision,omitempty"` // destination files a Transfer refused to overwrite
-	SeasonNumber   int      `json:"season_number,omitempty"`
-	EpisodeNumber  int      `json:"episode_number,omitempty"`
-	// Plan is the stored Placement decision, for callers that re-resolve
-	// (the accept coordinator); never serialised.
-	Plan          placement.Decision `json:"-"`
-	PendingAccept *PendingAccept     `json:"pending_accept,omitempty"`
-	CompletedAt   time.Time          `json:"completed_at,omitempty"`
-	Titles        []*Title           `json:"titles,omitempty"`
+	MediaType     string         `json:"media_type,omitempty"`
+	ParsedTitle   string         `json:"parsed_title,omitempty"`
+	Collision     []string       `json:"collision,omitempty"` // destination files a Transfer refused to overwrite
+	SeasonNumber  int            `json:"season_number,omitempty"`
+	EpisodeNumber int            `json:"episode_number,omitempty"`
+	PendingAccept *PendingAccept `json:"pending_accept,omitempty"`
+	CompletedAt   time.Time      `json:"completed_at,omitempty"`
+	Titles        []*Title       `json:"titles,omitempty"`
 }
 
 // Snapshot returns a deep copy of the record safe to read or serialise
@@ -177,43 +161,38 @@ type Snapshot struct {
 func (s *Session) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	mediaType := s.Classification
+	mediaType := s.classification
 	season, episode := 0, 0
-	if s.Plan.Kind != "" {
-		mediaType = string(s.Plan.Kind)
-		season, episode = s.Plan.Season, s.Plan.Episode
+	if s.plan.Kind != "" {
+		mediaType = string(s.plan.Kind)
+		season, episode = s.plan.Season, s.plan.Episode
 	}
 	snap := Snapshot{
-		ID:             s.ID,
-		DrivePath:      s.DrivePath,
-		DiscName:       s.DiscName,
-		DiscHash:       s.DiscHash,
-		State:          s.State,
-		OutputDir:      s.OutputDir,
-		OutputPath:     s.OutputPath,
-		Match:          s.Match,
-		DiscSizeBytes:  s.DiscSizeBytes,
-		Error:          s.Error,
-		MediaType:      mediaType,
-		Classification: s.Classification,
-		ParsedTitle:    s.ParsedTitle,
-		Collision:      s.Collision,
-		SeasonNumber:   season,
-		EpisodeNumber:  episode,
-		Plan:           s.Plan,
-		CompletedAt:    s.CompletedAt,
+		ID:            s.ID,
+		DrivePath:     s.DrivePath,
+		DiscName:      s.DiscName,
+		State:         s.state,
+		OutputPath:    s.outputPath,
+		Match:         s.match,
+		Error:         s.errMsg,
+		MediaType:     mediaType,
+		ParsedTitle:   s.parsedTitle,
+		Collision:     s.collision,
+		SeasonNumber:  season,
+		EpisodeNumber: episode,
+		CompletedAt:   s.completedAt,
 	}
-	if s.Progress != nil {
-		p := *s.Progress
+	if s.progress != nil {
+		p := *s.progress
 		snap.Progress = &p
 	}
-	if s.PendingAccept != nil {
-		pa := *s.PendingAccept
+	if s.pendingAccept != nil {
+		pa := *s.pendingAccept
 		snap.PendingAccept = &pa
 	}
-	if s.Titles != nil {
-		titles := make([]*Title, len(s.Titles))
-		for i, t := range s.Titles {
+	if s.titles != nil {
+		titles := make([]*Title, len(s.titles))
+		for i, t := range s.titles {
 			tc := *t
 			titles[i] = &tc
 		}
@@ -226,7 +205,24 @@ func (s *Session) Snapshot() Snapshot {
 func (s *Session) Status() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.State
+	return s.state
+}
+
+// Classification returns the Placement guess stored at classification
+// time: the file-size heuristic's answer, before any match or request
+// override ("movie", "tv", or "unknown").
+func (s *Session) Classification() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.classification
+}
+
+// Plan returns the stored Placement decision: what the completion pipeline
+// resolved, or what a later accept re-resolved it to.
+func (s *Session) Plan() placement.Decision {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.plan
 }
 
 // Active reports whether a rip is currently running or queued on this
@@ -240,7 +236,7 @@ func (s *Session) Active() bool {
 func (s *Session) SetProgress(p *sse.Progress) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Progress = p
+	s.progress = p
 }
 
 // MarkError records a rip error unless the rip was already cancelled, in
@@ -248,12 +244,12 @@ func (s *Session) SetProgress(p *sse.Progress) {
 func (s *Session) MarkError(msg string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.State == StateCancelled {
+	if s.state == StateCancelled {
 		return false
 	}
-	s.State = StateError
-	s.Error = msg
-	s.CompletedAt = time.Now()
+	s.state = StateError
+	s.errMsg = msg
+	s.completedAt = time.Now()
 	return true
 }
 
@@ -263,8 +259,8 @@ func (s *Session) MarkError(msg string) bool {
 func (s *Session) Fail(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.State = StateError
-	s.Error = msg
+	s.state = StateError
+	s.errMsg = msg
 }
 
 // MarkComplete transitions Ripping/Queued → Complete and reports whether
@@ -274,37 +270,37 @@ func (s *Session) Fail(msg string) {
 func (s *Session) MarkComplete() (failed, cancelled bool, errMsg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	failed = s.State == StateError
-	cancelled = s.State == StateCancelled
+	failed = s.state == StateError
+	cancelled = s.state == StateCancelled
 	if !failed && !cancelled {
-		s.State = StateComplete
-		s.Progress = &sse.Progress{Percent: 100}
-		s.CompletedAt = time.Now()
+		s.state = StateComplete
+		s.progress = &sse.Progress{Percent: 100}
+		s.completedAt = time.Now()
 	}
-	return failed, cancelled, s.Error
+	return failed, cancelled, s.errMsg
 }
 
 // MarkCancelled cancels the rip terminal state and drops any queued accept.
 func (s *Session) MarkCancelled() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.State = StateCancelled
-	s.PendingAccept = nil
-	s.CompletedAt = time.Now()
+	s.state = StateCancelled
+	s.pendingAccept = nil
+	s.completedAt = time.Now()
 }
 
 // SetMatch overwrites the naming match unconditionally.
 func (s *Session) SetMatch(m *naming.Result) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Match = m
+	s.match = m
 }
 
 // Match returns the current naming match.
 func (s *Session) CurrentMatch() *naming.Result {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.Match
+	return s.match
 }
 
 // AdoptMatchIfUnnamed sets the match only when none is stored; reports
@@ -314,10 +310,10 @@ func (s *Session) CurrentMatch() *naming.Result {
 func (s *Session) AdoptMatchIfUnnamed(m naming.Result) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.Match != nil {
+	if s.match != nil {
 		return false
 	}
-	s.Match = &m
+	s.match = &m
 	return true
 }
 
@@ -327,8 +323,8 @@ func (s *Session) AdoptMatchIfUnnamed(m naming.Result) bool {
 func (s *Session) QueueAccept(pa *PendingAccept) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.PendingAccept = pa
-	s.State = StateQueued
+	s.pendingAccept = pa
+	s.state = StateQueued
 }
 
 // UpdateQueuedAccept replaces the queued accept request without touching
@@ -337,7 +333,7 @@ func (s *Session) QueueAccept(pa *PendingAccept) {
 func (s *Session) UpdateQueuedAccept(pa *PendingAccept) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.PendingAccept = pa
+	s.pendingAccept = pa
 }
 
 // TakeQueuedAccept pops the queued accept for auto-execution. It reports
@@ -349,15 +345,15 @@ func (s *Session) UpdateQueuedAccept(pa *PendingAccept) {
 func (s *Session) TakeQueuedAccept() (*PendingAccept, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.PendingAccept == nil {
+	if s.pendingAccept == nil {
 		return nil, false
 	}
-	pa := s.PendingAccept
-	s.PendingAccept = nil
-	if s.Match == nil {
+	pa := s.pendingAccept
+	s.pendingAccept = nil
+	if s.match == nil {
 		return nil, false
 	}
-	s.Match = pa.Match
+	s.match = pa.Match
 	return pa, true
 }
 
@@ -368,12 +364,12 @@ func (s *Session) TakeQueuedAccept() (*PendingAccept, bool) {
 func (s *Session) PeekPendingAccept() (*PendingAccept, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.PendingAccept == nil {
+	if s.pendingAccept == nil {
 		return nil, false
 	}
-	pa := s.PendingAccept
-	if s.Match == nil {
-		s.PendingAccept = nil
+	pa := s.pendingAccept
+	if s.match == nil {
+		s.pendingAccept = nil
 		return nil, false
 	}
 	return pa, true
@@ -386,7 +382,7 @@ func (s *Session) PeekPendingAccept() (*PendingAccept, bool) {
 func (s *Session) SetPending(pa *PendingAccept) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.PendingAccept = pa
+	s.pendingAccept = pa
 }
 
 // SetCollision records the destination files a Transfer refused to
@@ -394,7 +390,7 @@ func (s *Session) SetPending(pa *PendingAccept) {
 func (s *Session) SetCollision(paths []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Collision = paths
+	s.collision = paths
 }
 
 // ClearCollision drops the Override question, e.g. once the held Transfer
@@ -402,7 +398,7 @@ func (s *Session) SetCollision(paths []string) {
 func (s *Session) ClearCollision() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Collision = nil
+	s.collision = nil
 }
 
 // ClearPendingAccept drops any queued accept without touching the state;
@@ -410,7 +406,7 @@ func (s *Session) ClearCollision() {
 func (s *Session) ClearPendingAccept() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.PendingAccept = nil
+	s.pendingAccept = nil
 }
 
 // UndoQueuedAccept reverts a queued accept on a session that is still
@@ -419,11 +415,11 @@ func (s *Session) ClearPendingAccept() {
 func (s *Session) UndoQueuedAccept() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.State != StateQueued || s.PendingAccept == nil {
+	if s.state != StateQueued || s.pendingAccept == nil {
 		return false
 	}
-	s.PendingAccept = nil
-	s.State = StateRipping
+	s.pendingAccept = nil
+	s.state = StateRipping
 	return true
 }
 
@@ -432,9 +428,9 @@ func (s *Session) UndoQueuedAccept() bool {
 func (s *Session) MarkAccepted(outputPath string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.State = StateAccepted
-	s.OutputPath = outputPath
-	s.CompletedAt = time.Now()
+	s.state = StateAccepted
+	s.outputPath = outputPath
+	s.completedAt = time.Now()
 }
 
 // SetClassification stores the Placement guess from the file-size heuristic
@@ -444,8 +440,8 @@ func (s *Session) MarkAccepted(outputPath string) {
 func (s *Session) SetClassification(classification, parsedTitle string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Classification = classification
-	s.ParsedTitle = parsedTitle
+	s.classification = classification
+	s.parsedTitle = parsedTitle
 }
 
 // SetDecision stores the resolved Placement decision. The completion
@@ -455,9 +451,9 @@ func (s *Session) SetClassification(classification, parsedTitle string) {
 func (s *Session) SetDecision(d placement.Decision, titles []*Title) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Plan = d
+	s.plan = d
 	if titles != nil {
-		s.Titles = titles
+		s.titles = titles
 	}
 }
 
@@ -470,15 +466,15 @@ func (s *Session) FindPendingTitle(index *int, name string) (int, *Title, error)
 	defer s.mu.Unlock()
 	if index != nil {
 		i := *index
-		if i < 0 || i >= len(s.Titles) {
+		if i < 0 || i >= len(s.titles) {
 			return 0, nil, ErrTitleIndex
 		}
-		if s.Titles[i].State != "pending" {
+		if s.titles[i].State != "pending" {
 			return 0, nil, ErrTitleNotFound
 		}
-		return i, s.Titles[i], nil
+		return i, s.titles[i], nil
 	}
-	for i, t := range s.Titles {
+	for i, t := range s.titles {
 		if t.SourceFile == name && t.State == "pending" {
 			return i, t, nil
 		}
@@ -490,15 +486,15 @@ func (s *Session) FindPendingTitle(index *int, name string) (int, *Title, error)
 func (s *Session) BeginTitle(idx int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Titles[idx].State = "accepting"
+	s.titles[idx].State = "accepting"
 }
 
 // TitleFailed records a failed title move.
 func (s *Session) TitleFailed(idx int, errMsg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Titles[idx].State = "error"
-	s.Titles[idx].Error = errMsg
+	s.titles[idx].State = "error"
+	s.titles[idx].Error = errMsg
 }
 
 // TitleAccepted records a moved title and reports whether every title on
@@ -507,14 +503,14 @@ func (s *Session) TitleFailed(idx int, errMsg string) {
 func (s *Session) TitleAccepted(idx int, dest string) (allAccepted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Titles[idx].State = "accepted"
-	s.Titles[idx].Destination = dest
-	for _, t := range s.Titles {
+	s.titles[idx].State = "accepted"
+	s.titles[idx].Destination = dest
+	for _, t := range s.titles {
 		if t.State != "accepted" {
 			return false
 		}
 	}
-	s.State = StateAccepted
+	s.state = StateAccepted
 	return true
 }
 
@@ -523,6 +519,6 @@ func (s *Session) TitleAccepted(idx int, dest string) (allAccepted bool) {
 func (s *Session) AdoptTitleMatch(idx int, m *naming.Result) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Titles[idx].Match = m
-	s.Match = m
+	s.titles[idx].Match = m
+	s.match = m
 }

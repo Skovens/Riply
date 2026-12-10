@@ -244,20 +244,24 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 		}
 
 		// Snapshot dirs (config accessor is itself race-safe vs a concurrent
-		// PUT) and the session fields (the record guards itself).
+		// PUT); the session fields are read through the record's interface.
 		dirs := c.dirs()
-		snap := session.Snapshot()
-		sessionMatch = snap.Match
+		sessionMatch = session.CurrentMatch()
 
 		// The Placement decision, resolved in one call and stored on the
 		// record: the naming match is authoritative over the file-size
 		// guess; an unknown guess floors to movie so the queued accept still
 		// lands (the queue never stalls). Accept re-resolves only when a
-		// request signal says otherwise.
-		d := placement.Decide(c.baseCtx, c.lib, session.DiscName,
-			placement.Guess(snap.Classification), sessionMatch,
+		// request signal says otherwise. A nil library.Store must convert to
+		// a nil Filler interface, not a typed-nil the fill would call into.
+		var lib placement.Filler
+		if c.lib != nil {
+			lib = c.lib
+		}
+		d := placement.Decide(c.baseCtx, lib, session.DiscName,
+			placement.Guess(session.Classification()), sessionMatch,
 			placement.Request{}, placement.Decision{})
-		logger.Info("Resolved media type", "guess", snap.Classification, "match_is_tv", sessionMatch != nil && sessionMatch.IsTV, "kind", string(d.Kind))
+		logger.Info("Resolved media type", "guess", session.Classification(), "match_is_tv", sessionMatch != nil && sessionMatch.IsTV, "kind", string(d.Kind))
 		if d.Kind == placement.TV {
 			logger.Info("Autofilled TV position", "disc", session.DiscName, "season", d.Season, "episode", d.Episode)
 		}

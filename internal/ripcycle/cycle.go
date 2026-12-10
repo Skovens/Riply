@@ -19,8 +19,8 @@
 // Config is never cached: every decision (dirs for a move, autorip
 // defaults, fill limits) reads Deps.Cfg at decision time, so a concurrent
 // config PUT cannot race a move. Lock order: cfg mutex → cycle mutex →
-// session AcceptMu → record lock, never reversed; rate-limited provider
-// searches always run outside the cycle lock.
+// record lock, never reversed; rate-limited provider searches always run
+// outside the cycle lock.
 package ripcycle
 
 import (
