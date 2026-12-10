@@ -53,6 +53,7 @@ func respondError(w http.ResponseWriter, err error) {
 		errors.Is(err, accept.ErrRipFailed),
 		errors.Is(err, accept.ErrNoCollision),
 		errors.Is(err, accept.ErrNoQueuedAccept),
+		errors.Is(err, accept.ErrQuestionPending),
 		errors.Is(err, move.ErrCanceled):
 		http.Error(w, err.Error(), http.StatusConflict)
 

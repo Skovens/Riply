@@ -194,7 +194,12 @@
     });
     if (!resp.ok) {
       const text = await resp.text();
-      throw new Error(`${resp.status}: ${text}`);
+      let body = null;
+      try { body = JSON.parse(text); } catch (_) { /* plain-text error */ }
+      const err = new Error(body?.message || text);
+      err.status = resp.status;
+      err.body = body;
+      throw err;
     }
     return resp.json();
   }
@@ -429,10 +434,19 @@
           const pathDisplay = t.proposed_destination ? `<div class="title-path">→ ${esc(t.proposed_destination)}</div>` : '';
           const pathAfter = t.destination ? `<div class="title-path">✓ ${esc(t.destination)}</div>` : '';
 
+          const isCollision = !!t.collision;
           let acceptBtn = '';
-          if (isPending && anyPending && !allAccepted) {
+          if (isPending && !isCollision && anyPending && !allAccepted) {
             acceptBtn = `<button class="btn btn-success btn-small" onclick="acceptTitle(${r.id}, ${ti})" ${anyAccepting ? 'disabled' : ''}>Accept</button>`;
           }
+          // A parked Collision hold renders its Override question on the
+          // colliding title's row; resolveCollision answers it for the rip.
+          const collisionHtml = isCollision ? `
+            <div class="collision-question">
+              <div class="collision-q">Already in the library — override?</div>
+              <button class="btn btn-warning btn-small" onclick="resolveCollision(${r.id}, true)">Override &amp; accept</button>
+              <button class="btn btn-small" onclick="resolveCollision(${r.id}, false)">Don't accept</button>
+            </div>` : '';
 
           return `
             <div class="title-item ${isError ? 'title-error' : ''}">
@@ -441,6 +455,7 @@
               ${pathDisplay}
               ${pathAfter}
               ${isError ? `<span class="title-error-msg">${esc(t.error)}</span>` : ''}
+              ${collisionHtml}
               ${acceptBtn}
             </div>
           `;
@@ -452,7 +467,7 @@
         // The button changes role with the phase: while a Transfer copies,
         // this same button cancels it — the row never grows extra buttons.
         actions = `<button class="btn btn-warning" onclick="cancelTransfer(${r.id})">Cancel transfer</button>`;
-      } else if (r.state === 'complete' && !hasTitles && r.collision) {
+      } else if (r.state === 'complete' && r.collision && !r.titles?.some(t => t.collision)) {
         const list = (r.collision || []).map(p => esc(p.split('/').pop() || p)).join(', ');
         actions = `
           <div class="collision-question">
@@ -599,16 +614,6 @@
     }
   };
 
-  // isCollisionErr detects a 409 whose body carries the colliding paths.
-  function isCollisionErr(err) {
-    try {
-      const body = JSON.parse(String(err.message).replace(/^\d+:\s*/, ''));
-      return Array.isArray(body.collision);
-    } catch {
-      return false;
-    }
-  }
-
   window.acceptRip = async (id) => {
     const rip = rips.find(r => r.id === id);
     if (rip && !rip.match) {
@@ -625,7 +630,7 @@
       toast('Accepted - moving to library', 'success');
       loadRips();
     } catch (err) {
-      if (isCollisionErr(err)) {
+      if (err.body && Array.isArray(err.body.collision)) {
         // Nothing moved; the rip's row now holds the Override question.
         toast('File already exists — decide on the rip below', 'info');
         loadRips();
@@ -699,7 +704,7 @@
     }
   };
 
-    window.acceptTitle = async (ripId, titleIdx, override = false) => {
+    window.acceptTitle = async (ripId, titleIdx) => {
     try {
       const rip = rips.find(r => r.id === ripId);
       const title = rip?.titles?.[titleIdx];
@@ -712,7 +717,7 @@
         is_main: title.is_main_file,
         tv_season: title.tv_season || 0,
         tv_episode: title.tv_episode || 0,
-        override,
+        override: false,
       };
       if (title.match) {
         body.match = title.match;
@@ -725,10 +730,11 @@
       toast('Title moved', 'success');
       loadRips();
     } catch (err) {
-      if (isCollisionErr(err) && !override) {
-        if (confirm('This file is already in the library. Replace it?')) {
-          await acceptTitle(ripId, titleIdx, true);
-        }
+      if (err.body && Array.isArray(err.body.collision)) {
+        // Nothing moved; the hold is parked on the session and the Override
+        // question renders on the title's row.
+        toast('File already exists — decide on the title below', 'info');
+        loadRips();
         return;
       }
       toast(`Failed: ${err.message}`, 'error');

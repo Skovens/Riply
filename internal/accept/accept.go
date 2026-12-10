@@ -8,10 +8,10 @@
 // interface; HTTP handlers are thin shells that decode a Request and map
 // outcomes to status codes.
 //
-// Locking: the coordinator serialises accepts on a session with that
-// session's AcceptMu (the same discipline the executor always enforced, so
-// two accepts cannot race over the rip directory or claim the same
-// destination folder), and mutates session state only through
+// Locking: the coordinator serialises accepts on a session through that
+// session's WithAcceptLock (the same discipline the executor always
+// enforced, so two accepts cannot race over the rip directory or claim the
+// same destination folder), and mutates session state only through
 // ripressession methods.
 package accept
 
@@ -47,7 +47,7 @@ type Coordinator struct {
 	// can cancel it (POST /cancel-transfer). An evicted runtime registry —
 	// entries are removed when the Transfer ends — with no ordering
 	// invariant. Session identity itself is not re-derived here: the
-	// accept serialisation lives on the record (Session.AcceptMu).
+	// accept serialisation lives on the record (Session.WithAcceptLock).
 	mu        sync.Mutex
 	transfers map[*ripressession.Session]*transferHandle
 }
@@ -117,10 +117,17 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 		return OutcomeQueued, nil, nil
 	}
 
-	// session state is complete — execute immediately. Clear any pending
-	// accept first: a queued request that raced the completion is
-	// superseded by this explicit accept. Execute reads everything
-	// session-derived off the record itself.
+	// session state is complete — execute immediately. One Override
+	// question per session: a parked Collision hold (a title accept or a
+	// previous whole-rip accept waiting on its Override answer) outranks a
+	// fresh accept — refusing beats silently superseding it (see
+	// GLOSSARY.md, Collision hold).
+	if snap := sess.Snapshot(); snap.Collision != nil {
+		return OutcomeExecuted, nil, ErrQuestionPending
+	}
+	// Clear any pending accept first: a queued request that raced the
+	// completion is superseded by this explicit accept. Execute reads
+	// everything session-derived off the record itself.
 	sess.DropQueuedRequest()
 
 	logger.Info("Rip accepted", "id", sess.ID, "title", match.Title, "year", match.Year)
@@ -134,20 +141,8 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 	if err != nil {
 		var ce move.CollisionError
 		if errors.As(err, &ce) {
-			// Hold: store the request and the colliding paths on the
-			// session; the rip row keeps the Override question until
-			// ResolveCollision answers it. Nothing moved, nothing recorded.
-			sess.HoldCollision(&ripressession.PendingAccept{
-				Match:   match,
-				Season:  req.TvSeason,
-				Episode: req.TvEpisode,
-			}, ce.Paths)
-			c.publish(sse.Event{
-				Type:    "accept_collision",
-				RipID:   sess.ID,
-				Drive:   sess.DrivePath,
-				Message: "Destination file(s) already exist — override?",
-			})
+			// Execute parked the hold and published the event; the rip row
+			// keeps the Override question until ResolveCollision answers it.
 			return OutcomeCollision, nil, ce
 		}
 	}
@@ -170,11 +165,15 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 // decision is stored back. A fill-limit failure or a failed move leaves
 // the session state untouched, with nothing recorded.
 func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs) (*move.MoveResult, error) {
-	// Serialise against concurrent accepts on this session; the lock is
-	// the record's own (Session.AcceptMu) and never escapes the record.
-	acceptMu := sess.AcceptMu()
-	acceptMu.Lock()
-	defer acceptMu.Unlock()
+	var result *move.MoveResult
+	var err error
+	sess.WithAcceptLock(func() {
+		result, err = c.executeLocked(sess, in, dirs)
+	})
+	return result, err
+}
+
+func (c *Coordinator) executeLocked(sess *ripressession.Session, in Signals, dirs Dirs) (*move.MoveResult, error) {
 
 	// The queued request is authoritative at execution time and every
 	// QueueAccept is accompanied by SetMatch, so the record's match is the
@@ -214,20 +213,22 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 		Canceled: canceled,
 	})
 	if err != nil {
-		if errors.Is(err, move.ErrCanceled) {
-			logger.Info("Transfer canceled", "id", sess.ID, "title", match.Title)
-			c.publish(sse.Event{
-				Type:    "transfer_canceled",
-				RipID:   sess.ID,
-				Drive:   sess.DrivePath,
-				Message: "Transfer canceled — destination files cleaned up",
-			})
+		if c.triageCanceled(sess, err) {
 			return nil, err
 		}
 		var ce move.CollisionError
 		if errors.As(err, &ce) {
 			logger.Info("Transfer blocked by existing destination", "id", sess.ID, "title", match.Title, "paths", ce.Paths)
-			return nil, err
+			// Park the hold here, under the accept lock, so the
+			// parked-check and the write are atomic against the other
+			// accept paths. The stored request is equivalent for every
+			// caller: the record's match is the match every QueueAccept
+			// adopted, and the request signals arrived as Signals.
+			pa := &ripressession.PendingAccept{Match: match, Season: in.Season, Episode: in.Episode}
+			if herr := c.holdCollision(sess, pa, ce); herr != nil {
+				return nil, herr
+			}
+			return nil, ce
 		}
 		failed := 0
 		if result != nil {
@@ -300,6 +301,15 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 //	  change; the queued request was dropped and completion proceeds as
 //	  if no accept had existed.
 func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (Outcome, *move.MoveResult, error) {
+	if snap := sess.Snapshot(); snap.Collision != nil {
+		// A parked Override question outranks auto-execution: the user owns
+		// the request slot until they answer it (PeekQueuedRequest would
+		// otherwise drop the held request as a match-less queued accept).
+		// The queue never stalls on it — the question stays on the rip row
+		// and completion proceeds.
+		logger.Info("Queued accept deferred to a parked Override question", "id", sess.ID)
+		return OutcomeNotQueued, nil, nil
+	}
 	pa, ok, dropped := sess.PeekQueuedRequest()
 	if !ok {
 		if dropped {
@@ -315,16 +325,10 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (Out
 	result, err := c.Execute(sess, Signals{Season: pa.Season, Episode: pa.Episode}, dirs)
 	var ce move.CollisionError
 	if errors.As(err, &ce) {
-		// Hold, never stall: the request stays queued with the Override
-		// question on the rip row, while the ripping queue moves on and the
-		// drive ejects (the caller's hook).
-		sess.HoldCollision(pa, ce.Paths)
-		c.publish(sse.Event{
-			Type:    "accept_collision",
-			RipID:   sess.ID,
-			Drive:   sess.DrivePath,
-			Message: "Destination file(s) already exist — override?",
-		})
+		// Hold, never stall: Execute parked the hold (the stored request is
+		// the queued one) with the Override question on the rip row, while
+		// the ripping queue moves on and the drive ejects (the caller's
+		// hook).
 		return OutcomeCollision, nil, ce
 	}
 	if err != nil {
@@ -349,14 +353,18 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (Out
 // re-picks by name/size heuristics), record it as a Ripped (title) entry,
 // and auto-eject when this was the last pending title.
 //
-// Mirroring the previous handler's contract: a fill-limit failure leaves
-// the title row marked "accepting" (the caller answers 507 and the row is
-// retried), a failed move marks the row errored, and the session is marked
+// The outcome decides (the typed outcome union, ADR-0005): OutcomeExecuted
+// on success, OutcomeCollision when the move was refused and the Collision
+// hold parked on the session — the Override question renders on the
+// title's row until ResolveCollision answers it. A fill-limit failure
+// leaves the title row marked "accepting" (the caller answers 507 and the
+// row is retried); a canceled transfer or a refused move returns the row
+// to pending; a failed move marks the row errored; the session is marked
 // accepted once every title has landed.
-func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest, dirs Dirs) (*move.MoveTitlesResult, error) {
+func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest, dirs Dirs) (Outcome, *move.MoveTitlesResult, error) {
 	idx, title, err := sess.FindPendingTitle(req.Index, req.TitleName)
 	if err != nil {
-		return nil, err
+		return OutcomeFailed, nil, err
 	}
 
 	year := req.Year
@@ -386,80 +394,94 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 	sess.BeginTitle(idx)
 	logger.Info("Accepting title", "title", req.TitleName, "rip_id", sess.ID)
 
-	// Serialise against concurrent accepts on this session (see Execute);
-	// the lock is the record's own (Session.AcceptMu).
-	acceptMu := sess.AcceptMu()
-	acceptMu.Lock()
-	defer acceptMu.Unlock()
-
-	// Move exactly the selected title's source file. The single signal here
-	// is the request's explicit season.
-	kind := placement.TitleKind(req.TvSeason)
-	destRoot := dirs.MoviesDir
-	if kind == placement.TV {
-		destRoot = dirs.TVDir
-	}
-	if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
-		return nil, FillLimitError{err}
-	}
-	// Transfer controls: same progress/cancel surface as a full accept.
-	progress, canceled := c.startTransfer(sess)
-	defer c.stopTransfer(sess)
-	result, err := move.MoveTitleFile(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, title.AcceptedName, year, title.SourceFile, title.IsMainFile, req.TvSeason, req.TvEpisode, move.Options{
-		Override: req.Override,
-		Progress: progress,
-		Canceled: canceled,
-	})
-	if err != nil {
-		if errors.Is(err, move.ErrCanceled) {
-			logger.Info("Transfer canceled", "id", sess.ID, "title", req.TitleName)
-			c.publish(sse.Event{
-				Type:    "transfer_canceled",
-				RipID:   sess.ID,
-				Drive:   sess.DrivePath,
-				Message: "Transfer canceled — destination file cleaned up",
-			})
-			// Nothing landed: the title row stays pending, retriable.
-			return nil, err
+	// Serialise against concurrent accepts on this session (see Execute).
+	var outcome Outcome
+	var result *move.MoveTitlesResult
+	var execErr error
+	sess.WithAcceptLock(func() {
+		// Move exactly the selected title's source file. The single signal
+		// here is the request's explicit season.
+		kind := placement.TitleKind(req.TvSeason)
+		destRoot := dirs.MoviesDir
+		if kind == placement.TV {
+			destRoot = dirs.TVDir
 		}
-		var ce move.CollisionError
-		if errors.As(err, &ce) {
-			// Nothing landed: the title row stays pending; the shell answers
-			// 409 and the frontend asks whether to override.
-			return nil, ce
+		if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
+			outcome, result, execErr = OutcomeFailed, nil, FillLimitError{err}
+			return
 		}
-		logger.Error("Move failed", "title", req.TitleName, "error", err)
-		sess.TitleFailed(idx, err.Error())
-		return nil, err
-	}
+		// Transfer controls: same progress/cancel surface as a full accept.
+		progress, canceled := c.startTransfer(sess)
+		defer c.stopTransfer(sess)
+		result, err = move.MoveTitleFile(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, title.AcceptedName, year, title.SourceFile, title.IsMainFile, req.TvSeason, req.TvEpisode, move.Options{
+			Override: req.Override,
+			Progress: progress,
+			Canceled: canceled,
+		})
+		if err != nil {
+			if c.triageCanceled(sess, err) {
+				// Nothing landed: the title row stays pending, retriable.
+				sess.ResetTitle(idx)
+				outcome, execErr = OutcomeFailed, err
+				return
+			}
+			var ce move.CollisionError
+			if errors.As(err, &ce) {
+				// Park the Collision hold on the session: the question
+				// renders on this title's row and survives a refresh, and
+				// ResolveCollision answers it with the title reference the
+				// hold carries. Same spine as the whole-rip paths.
+				pa := &ripressession.PendingAccept{
+					Match:      title.Match,
+					Season:     req.TvSeason,
+					Episode:    req.TvEpisode,
+					TitleIndex: idx,
+					TitleName:  title.SourceFile,
+				}
+				if herr := c.holdCollision(sess, pa, ce); herr != nil {
+					sess.ResetTitle(idx)
+					outcome, execErr = OutcomeFailed, herr
+					return
+				}
+				sess.ResetTitle(idx)
+				outcome, execErr = OutcomeCollision, ce
+				return
+			}
+			logger.Error("Move failed", "title", req.TitleName, "error", err)
+			sess.TitleFailed(idx, err.Error())
+			outcome, execErr = OutcomeFailed, err
+			return
+		}
 
-	allAccepted := sess.TitleAccepted(idx, result.Dest)
+		allAccepted := sess.TitleAccepted(idx, result.Dest)
 
-	recordTitle := title.AcceptedName
-	if recordTitle == "" {
-		recordTitle = req.TitleName
-	}
-	c.recordEntry(library.Entry{
-		OutputPath: result.Dest,
-		DiscName:   sess.DiscName,
-		DiscHash:   sess.DiscHash,
-		Title:      recordTitle,
-		Year:       year,
-		MediaType:  string(kind),
-		Season:     req.TvSeason,
-		Episode:    req.TvEpisode,
-		Provider:   entryProvider,
-		ProviderID: entryMatchID,
-		TMDBID:     entryTMDBID,
-		MovedAt:    time.Now().UTC().Format(time.RFC3339),
+		recordTitle := title.AcceptedName
+		if recordTitle == "" {
+			recordTitle = req.TitleName
+		}
+		c.recordEntry(library.Entry{
+			OutputPath: result.Dest,
+			DiscName:   sess.DiscName,
+			DiscHash:   sess.DiscHash,
+			Title:      recordTitle,
+			Year:       year,
+			MediaType:  string(kind),
+			Season:     req.TvSeason,
+			Episode:    req.TvEpisode,
+			Provider:   entryProvider,
+			ProviderID: entryMatchID,
+			TMDBID:     entryTMDBID,
+			MovedAt:    time.Now().UTC().Format(time.RFC3339),
+		})
+
+		logger.Info("Moved title to", "destination", result.Dest)
+		if allAccepted {
+			c.afterAccept(sess.DrivePath, sess.DiscName)
+		}
+
+		outcome = OutcomeExecuted
 	})
-
-	logger.Info("Moved title to", "destination", result.Dest)
-	if allAccepted {
-		c.afterAccept(sess.DrivePath, sess.DiscName)
-	}
-
-	return result, nil
+	return outcome, result, execErr
 }
 
 // UndoQueued cancels a queued accept for a rip that is still in progress.
@@ -502,6 +524,46 @@ func (c *Coordinator) publish(ev sse.Event) {
 		return
 	}
 	c.sse.Publish(ev)
+}
+
+// triageCanceled handles the canceled-transfer leg of the move-error
+// triage every accept path shares: it publishes transfer_canceled and
+// reports whether the error was a canceled transfer. The caller resets
+// whatever state the path owns (a title row, a queued request).
+func (c *Coordinator) triageCanceled(sess *ripressession.Session, err error) bool {
+	if !errors.Is(err, move.ErrCanceled) {
+		return false
+	}
+	logger.Info("Transfer canceled", "id", sess.ID)
+	c.publish(sse.Event{
+		Type:    "transfer_canceled",
+		RipID:   sess.ID,
+		Drive:   sess.DrivePath,
+		Message: "Transfer canceled — destination file(s) cleaned up",
+	})
+	return true
+}
+
+// holdCollision parks the Collision hold for a refused move and publishes
+// accept_collision. One Override question per session: when a hold is
+// already parked it refuses with ErrQuestionPending instead of silently
+// replacing the parked question. Call it with the accept lock held, so
+// the parked-check and the write are atomic against the other accept
+// paths.
+func (c *Coordinator) holdCollision(sess *ripressession.Session, pa *ripressession.PendingAccept, ce move.CollisionError) error {
+	if snap := sess.Snapshot(); snap.Collision != nil {
+		return ErrQuestionPending
+	}
+	sess.HoldCollision(pa, ce.Paths)
+	c.publish(sse.Event{
+		Type:       "accept_collision",
+		RipID:      sess.ID,
+		Drive:      sess.DrivePath,
+		TitleIndex: pa.TitleIndex,
+		TitleName:  pa.TitleName,
+		Message:    "Destination file(s) already exist — override?",
+	})
+	return nil
 }
 
 // startTransfer registers a Transfer for the session: the cancel handle
@@ -567,10 +629,47 @@ func (c *Coordinator) ResolveCollision(sess *ripressession.Session, override boo
 		return nil, ErrNoCollision
 	}
 	if !override {
+		pa := snap.PendingAccept
 		sess.DropQueuedRequest()
 		sess.ClearCollision()
+		if pa != nil && pa.TitleName != "" {
+			// A declined title hold returns its row to pending: nothing
+			// moved, the row stays retriable.
+			if idx, _, terr := sess.FindPendingTitle(&pa.TitleIndex, pa.TitleName); terr == nil {
+				sess.ResetTitle(idx)
+			}
+		}
 		logger.Info("Collision declined", "id", sess.ID, "message", "accept dropped, files untouched")
 		return nil, nil
+	}
+	// The hold's kind decides how its request is popped: a title hold
+	// carries its own (possibly unset) match, a whole-rip hold adopts the
+	// session's match at pop time.
+	if snap.PendingAccept != nil && snap.PendingAccept.TitleName != "" {
+		// The hold is a per-title accept: re-run the title verb with the
+		// stored position, replacing the colliding file.
+		pa := snap.PendingAccept
+		if _, ok := sess.TakeHeldRequest(); !ok {
+			sess.ClearCollision()
+			return nil, ErrNoCollision
+		}
+		_, result, err := c.ExecuteTitle(sess, TitleRequest{
+			Index:     new(pa.TitleIndex),
+			TitleName: pa.TitleName,
+			TvSeason:  pa.Season,
+			TvEpisode: pa.Episode,
+			Override:  true,
+		}, dirs)
+		if err != nil {
+			if errors.Is(err, move.ErrCanceled) {
+				// The held request was consumed by the canceled attempt; the
+				// question goes with it. A fresh accept re-asks cleanly.
+				sess.ClearCollision()
+			}
+			return nil, err
+		}
+		sess.ClearCollision()
+		return &move.MoveResult{Destination: result.Dest, Success: true}, nil
 	}
 	pa, ok, dropped := sess.TakeQueuedRequest()
 	if !ok {

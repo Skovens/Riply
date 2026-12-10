@@ -32,6 +32,8 @@ The answer to the collision question: a Transfer whose destination file already 
 
 The state where an Accept request is stored on the rip session together with the colliding destination paths, awaiting the Override answer, which stays on the rip's row. The ripping queue moves on; nothing moves and nothing is recorded. Answered Decline (nothing moves, the request is dropped) or Override (the held request executes with replace). Contrast **Override (a Transfer)** (the answer) and **Queued accept** (the request a hold may carry).
 
+Every accept path holds the same way — the whole-rip accept and the per-title accept alike (a per-title hold carries the title reference, and its Decline returns the title row to pending). The session advertises at most one Override question: while a hold is parked, a further colliding accept — full-rip or per-title — is refused, never silently replaced.
+
 ## Queued accept
 
 An Accept recorded while the rip is still running. It is held on the rip session and executed automatically once the rip completes, using the match and TV position recorded at queue time.
