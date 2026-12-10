@@ -210,7 +210,11 @@ func (c *Cycle) acceptRip(id int, req accept.Request) (Reply, error) {
 	}
 
 	outcome, result, err := c.accepts.Handle(session, req, c.dirs())
-	if err != nil {
+	// The outcome decides; the error only carries detail (ADR-0005). The
+	// one errors.As here extracts the held paths' payload, not the
+	// taxonomy.
+	switch outcome {
+	case accept.OutcomeCollision:
 		var ce move.CollisionError
 		if errors.As(err, &ce) {
 			// The rip row now holds the Override question; the frontend
@@ -218,13 +222,14 @@ func (c *Cycle) acceptRip(id int, req accept.Request) (Reply, error) {
 			return Collided{Paths: ce.Paths}, nil
 		}
 		return nil, err
-	}
-	switch outcome {
 	case accept.OutcomeQueued:
 		return Queued{Updated: false}, nil
 	case accept.OutcomeUpdated:
 		return Queued{Updated: true}, nil
 	default:
+		if err != nil {
+			return nil, err
+		}
 		return Moved{Result: result}, nil
 	}
 }
