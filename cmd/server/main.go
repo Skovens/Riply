@@ -47,16 +47,13 @@ func main() {
 		makemkvPath = "makemkvcon"
 	}
 	ripper = rip.NewMakeMKV(makemkvPath)
-	if setter, ok := ripper.(rip.MinLengthSetter); ok {
-		setter.SetMinTitleLength(cfg.MinTitleLength)
-	}
 
 	if !ripper.IsAvailable() {
 		// Fresh-machine offer: MakeMKV is missing, so suggest installing it.
 		// Interactive terminals get a Y/n prompt; anything else (a service
 		// launch, a piped stdin) only sees the manual steps, so an
 		// unattended server is never blocked on a TTY read.
-		ripper = maybeInstallMakeMKV(ripper, makemkvPath, cfg.MinTitleLength)
+		ripper = maybeInstallMakeMKV(ripper, makemkvPath)
 	}
 
 	if !ripper.IsAvailable() {
@@ -187,7 +184,7 @@ func main() {
 // offer, a non-interactive terminal, or a failed install it returns the
 // original ripper unchanged, so rip functionality stays disabled but the
 // server still starts.
-func maybeInstallMakeMKV(original rip.Ripper, makemkvPath string, minTitleLength int) rip.Ripper {
+func maybeInstallMakeMKV(original rip.Ripper, makemkvPath string) rip.Ripper {
 	if makemkvinstall.Prompt() {
 		if err := makemkvinstall.RunInstall(); err != nil {
 			logger.Warn("MakeMKV install failed", "error", err)
@@ -197,9 +194,6 @@ func maybeInstallMakeMKV(original rip.Ripper, makemkvPath string, minTitleLength
 		}
 		logger.Info("MakeMKV installed — re-probing")
 		var fresh rip.Ripper = rip.NewMakeMKV(makemkvPath)
-		if setter, ok := fresh.(rip.MinLengthSetter); ok {
-			setter.SetMinTitleLength(minTitleLength)
-		}
 		if fresh.IsAvailable() {
 			return fresh
 		}
