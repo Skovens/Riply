@@ -39,6 +39,21 @@ type SuggestInfo struct {
 	Episode int `json:"episode"`
 }
 
+// ActiveRip is the rip occupying a drive: ripping, queued, or
+// complete-but-unaccepted (GLOSSARY.md: Active (rip)). It carries the
+// display facts every caller wants — the match's identity and poster — so
+// the frontend renders the drive card and seeds searches without joining
+// the rip rows.
+type ActiveRip struct {
+	ID       int    `json:"id"`
+	State    string `json:"state"`
+	Title    string `json:"title,omitempty"`
+	Year     int    `json:"year,omitempty"`
+	Poster   string `json:"poster,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	ExtID    string `json:"ext_id,omitempty"`
+}
+
 // DriveRow decorates a drive with its naming match and library positions —
 // the same wire shape the /api/drives handler has always served.
 type DriveRow struct {
@@ -46,6 +61,7 @@ type DriveRow struct {
 	NextUp     *NextUpInfo  `json:"next_up,omitempty"`
 	LastRip    *LastRipInfo `json:"last_rip,omitempty"`
 	Suggest    *SuggestInfo `json:"suggest,omitempty"`
+	ActiveRip  *ActiveRip   `json:"active_rip,omitempty"` // the rip occupying this drive, if any
 	MediaType  string       `json:"media_type,omitempty"`  // "movie" or "tv" from the naming match
 	NeedsInput bool         `json:"needs_input,omitempty"` // disc present, but no match and no usable suggestion
 }
@@ -110,9 +126,33 @@ func (c *Cycle) View(ctx context.Context) View {
 		}
 	}
 
+	// Active (rip) link per drive (GLOSSARY.md): the session occupying the
+	// drive — ripping, queued, or complete-but-unaccepted — with the
+	// display facts its row wants. Accepted sessions no longer occupy a
+	// drive, so they are not active.
+	active := make(map[string]*ActiveRip, len(drives))
+	c.mu.Lock()
+	for _, s := range c.rips {
+		st := s.Status()
+		if st != ripressession.StateRipping && st != ripressession.StateQueued && st != ripressession.StateComplete {
+			continue
+		}
+		snap := s.Snapshot()
+		a := &ActiveRip{ID: snap.ID, State: string(st)}
+		if snap.Match != nil {
+			a.Title = snap.Match.Title
+			a.Year = snap.Match.Year
+			a.Poster = snap.Match.Poster
+			a.Provider = snap.Match.Provider
+			a.ExtID = snap.Match.MatchID()
+		}
+		active[s.DrivePath] = a
+	}
+	c.mu.Unlock()
+
 	out := make([]DriveRow, len(drives))
 	for i, d := range drives {
-		resp := DriveRow{Drive: d}
+		resp := DriveRow{Drive: d, ActiveRip: active[d.Path]}
 		if outMediaTypes[i] != "" {
 			resp.MediaType = outMediaTypes[i]
 		}
