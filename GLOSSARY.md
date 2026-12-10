@@ -28,6 +28,10 @@ The copy phase of an Accept: when the rip's working folder and the library live 
 
 The answer to the collision question: a Transfer whose destination file already exists never overwrites silently. A manual accept asks (Override — replace the existing file, or Don't accept — nothing moves, the question stays on the rip's row); a Queued accept holds the question there while the ripping queue moves on. Canceling a Transfer removes everything it placed in the library so a re-accept starts from zero.
 
+## Collision hold
+
+The state where an Accept request is stored on the rip session together with the colliding destination paths, awaiting the Override answer, which stays on the rip's row. The ripping queue moves on; nothing moves and nothing is recorded. Answered Decline (nothing moves, the request is dropped) or Override (the held request executes with replace). Contrast **Override (a Transfer)** (the answer) and **Queued accept** (the request a hold may carry).
+
 ## Queued accept
 
 An Accept recorded while the rip is still running. It is held on the rip session and executed automatically once the rip completes, using the match and TV position recorded at queue time.
