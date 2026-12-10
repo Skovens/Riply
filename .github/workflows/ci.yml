@@ -17,3 +17,13 @@ jobs:
       # One home for "green": scripts/check.sh owns the recipe
       # (build, vet, coverage-floor test, test -race, coverage floor).
       - run: scripts/check.sh
+
+  # Guardrail for the shell/YAML layer itself: check.sh runs the scripts,
+  # this job lints them and the workflows that wire them.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rhysd/actionlint-action@v0
+        with:
+          shellcheck: "0.10.0"   # pins the shellcheck the action installs

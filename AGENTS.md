@@ -37,6 +37,8 @@ Project adapter config lives in `.omp/dap.json`; it pins the `dlv` adapter and s
 
 When logs are still useful, use `RIPLY_DEBUG=1` for per-line DEBUG output.
 
+**Bare `[build failed]` / `FAIL ... [build failed]` with no error text:** parts of the home directory are deliberately mounted read-only (the OMP jail — this is intentional, not a bug), so the Go build cache (`~/.cache/go-build`) can be unwritable and cache-miss builds die silently. Workaround, standing as long as the jail exists: run with `GOCACHE=/tmp/gocache` (or another writable path). If a build failure shows real text, this is not the cause.
+
 Manual Delve fallback (for humans or non-DAP shells):
 - Launch: `dlv debug ./cmd/server`
 - Attach: `dlv attach <PID>`
