@@ -86,6 +86,12 @@ var (
 type Session struct {
 	mu sync.Mutex
 
+	// acceptMu serialises accepts against this session (the accept
+	// module's contract): two concurrent accepts must not race over the
+	// rip directory or claim the same destination folder. Zero value is
+	// ready to use; the record owns it so session identity has one home.
+	acceptMu sync.Mutex
+
 	ID            int                `json:"id"`
 	DrivePath     string             `json:"drive_path"`
 	DiscName      string             `json:"disc_name"`
@@ -158,6 +164,11 @@ type Snapshot struct {
 // Snapshot returns a deep copy of the record safe to read or serialise
 // outside the record's lock. The lock itself and the channel/cancel
 // plumbing are never part of a snapshot.
+// AcceptMu returns the mutex that serialises accepts against this
+// session. The accept coordinator locks it around every Accept execution
+// (queued or explicit); it never escapes the record.
+func (s *Session) AcceptMu() *sync.Mutex { return &s.acceptMu }
+
 func (s *Session) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()

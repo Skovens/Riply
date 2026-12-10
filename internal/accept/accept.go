@@ -44,16 +44,12 @@ type Coordinator struct {
 	afterAccept func(drivePath, discName string)
 
 	// transfers tracks the in-flight Transfer per session so the HTTP shell
-	// can cancel it (POST /cancel-transfer). Keyed by session pointer.
+	// can cancel it (POST /cancel-transfer). An evicted runtime registry —
+	// entries are removed when the Transfer ends — with no ordering
+	// invariant. Session identity itself is not re-derived here: the
+	// accept serialisation lives on the record (Session.AcceptMu).
 	mu        sync.Mutex
 	transfers map[*ripressession.Session]*transferHandle
-
-	// acceptLocks serialises accepts per session: two concurrent accepts
-	// (a drive-level auto-accept racing a manual one) must not pick the
-	// same destination folder or race over the rip output directory. The
-	// mutexes live here, keyed by session pointer, and never escape the
-	// coordinator.
-	acceptLocks map[*ripressession.Session]*sync.Mutex
 }
 
 // transferHandle is one in-flight Transfer's cancel handle plus the state
@@ -77,20 +73,7 @@ func NewCoordinator(ctx context.Context, lib *library.Store, sseMgr *sse.Manager
 		fillLimit:   fillLimit,
 		afterAccept: afterAccept,
 		transfers:   make(map[*ripressession.Session]*transferHandle),
-		acceptLocks: make(map[*ripressession.Session]*sync.Mutex),
 	}
-}
-
-// acceptLock returns the per-session accept mutex, creating it on demand.
-func (c *Coordinator) acceptLock(sess *ripressession.Session) *sync.Mutex {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	m, ok := c.acceptLocks[sess]
-	if !ok {
-		m = &sync.Mutex{}
-		c.acceptLocks[sess] = m
-	}
-	return m
 }
 
 // Handle processes an accept request against a session: a request naming a
@@ -187,9 +170,9 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 // decision is stored back. A fill-limit failure or a failed move leaves
 // the session state untouched, with nothing recorded.
 func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs) (*move.MoveResult, error) {
-	// Serialise against concurrent accepts on this session; the lock lives
-	// here, keyed by session, and never escapes the coordinator.
-	acceptMu := c.acceptLock(sess)
+	// Serialise against concurrent accepts on this session; the lock is
+	// the record's own (Session.AcceptMu) and never escapes the record.
+	acceptMu := sess.AcceptMu()
 	acceptMu.Lock()
 	defer acceptMu.Unlock()
 
@@ -404,8 +387,8 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 	logger.Info("Accepting title", "title", req.TitleName, "rip_id", sess.ID)
 
 	// Serialise against concurrent accepts on this session (see Execute);
-	// the lock lives on the coordinator, keyed by session.
-	acceptMu := c.acceptLock(sess)
+	// the lock is the record's own (Session.AcceptMu).
+	acceptMu := sess.AcceptMu()
 	acceptMu.Lock()
 	defer acceptMu.Unlock()
 
