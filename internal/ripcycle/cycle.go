@@ -147,23 +147,24 @@ func New(deps Deps) *Cycle {
 	return c
 }
 
-// Error sentinels with the exact messages the HTTP layer answers with.
-// Everything accept- or move-shaped passes through unwrapped
-// (accept.ErrAlreadyAccepted, ErrRipFailed, ErrNoQueuedAccept,
-// move.CollisionError, move.ErrCanceled, accept.FillLimitError) so the
-// handler status mapping is unchanged.
+// Error sentinels; everything accept- or move-shaped passes through
+// unwrapped (accept.ErrAlreadyAccepted, ErrRipFailed, ErrNoQueuedAccept,
+// move.CollisionError, move.ErrCanceled, accept.FillLimitError). The
+// sentinel → HTTP status mapping lives in one place: respond in
+// internal/api (ADR-0006) — these comments deliberately do not name a
+// status code, so the taxonomy cannot drift between here and there.
 var (
-	// ErrNoDiscReady → 409: the drive is not StateReady.
+	// ErrNoDiscReady: the drive is not StateReady.
 	ErrNoDiscReady = errors.New("no disc ready")
-	// ErrRipActive → 409: a rip is running on that drive; accept the rip row.
+	// ErrRipActive: a rip is running on that drive; accept the rip row.
 	ErrRipActive = errors.New("rip in progress, use /api/rips/{id}/accept")
-	// ErrNotFound → 404: unknown rip id.
+	// ErrNotFound: unknown rip id.
 	ErrNotFound = errors.New("rip not found")
-	// ErrRipNotActive → 409: the rip exists but is no longer running.
+	// ErrRipNotActive: the rip exists but is no longer running.
 	ErrRipNotActive = errors.New("rip is not running")
-	// ErrShuttingDown → 409: shutdown began; no new rips.
+	// ErrShuttingDown: shutdown began; no new rips.
 	ErrShuttingDown = errors.New("shutting down")
-	// ErrNoSuggestion → 400: drive accept with neither request nor stored title.
+	// ErrNoSuggestion: drive accept with neither request nor stored title.
 	ErrNoSuggestion = errors.New("no naming suggestion available")
 )
 
