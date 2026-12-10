@@ -296,3 +296,26 @@ func (c *Cycle) cancelTransfer(id int) (Reply, error) {
 	c.accepts.CancelTransfer(session)
 	return Done{}, nil
 }
+
+// toggleDrivePlan lands a toggle on the scanner's per-drive plan state —
+// the one mutation face for the drive toggles (the event loop seeds the
+// same state from a DiscPlan).
+func (c *Cycle) toggleDrivePlan(cmd ToggleDrivePlan) (Reply, error) {
+	c.scanner.SetDrivePlan(cmd.DrivePath, drive.DrivePlan{
+		AutoNaming:   cmd.AutoNaming,
+		AutoSequence: cmd.AutoSequence,
+		AutoRip:      cmd.AutoRip,
+	})
+	fields := make([]string, 0, 3)
+	if cmd.AutoNaming != nil {
+		fields = append(fields, "auto_naming")
+	}
+	if cmd.AutoSequence != nil {
+		fields = append(fields, "auto_sequence")
+	}
+	if cmd.AutoRip != nil {
+		fields = append(fields, "autorip")
+	}
+	logger.Info("Drive plan toggled", "drive", cmd.DrivePath, "fields", fields)
+	return Done{}, nil
+}

@@ -213,6 +213,15 @@ type (
 	}
 	// CancelTransfer cancels the session's in-flight Transfer.
 	CancelTransfer struct{ Rip int }
+	// ToggleDrivePlan toggles a drive's plan fields (ADR-0002: every
+	// state-touching verb is one command). A nil field leaves the drive's
+	// current value unchanged; the scanner's SetDrivePlan applies it.
+	ToggleDrivePlan struct {
+		DrivePath    string
+		AutoNaming   *bool
+		AutoSequence *bool
+		AutoRip      *bool
+	}
 )
 
 func (StartRip) isCommand()         {}
@@ -226,6 +235,7 @@ func (AcceptTitle) isCommand()      {}
 func (UndoAccept) isCommand()       {}
 func (ResolveCollision) isCommand() {}
 func (CancelTransfer) isCommand()   {}
+func (ToggleDrivePlan) isCommand()  {}
 
 // Reply is a closed union — exactly one variant per command outcome class.
 type Reply interface{ isReply() }
@@ -286,6 +296,8 @@ func (c *Cycle) Apply(ctx context.Context, cmd Command) (Reply, error) {
 		return c.resolveCollision(cmd.Rip, cmd.Override)
 	case CancelTransfer:
 		return c.cancelTransfer(cmd.Rip)
+	case ToggleDrivePlan:
+		return c.toggleDrivePlan(cmd)
 	}
 	return nil, nil
 }

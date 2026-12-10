@@ -49,7 +49,7 @@ func TestAutoEjectAfterQueuedAccept(t *testing.T) {
 func TestAutoRipDisabledSkipsEject(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
 	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "Inception")
-	tc.scanner.SetAutoRip("/dev/sr0", false)
+	tc.scanner.SetDrivePlan("/dev/sr0", drive.DrivePlan{AutoRip: new(false)})
 
 	tc.cycle.mu.Lock()
 	tc.cycle.providerMatches["/dev/sr0"] = naming.Result{Title: "Inception", Year: 2010, IsTV: false}
@@ -94,7 +94,7 @@ func TestMaybeStartAutoRip(t *testing.T) {
 func TestMaybeStartAutoRipDisabled(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
 	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
-	tc.scanner.SetAutoRip("/dev/sr0", false)
+	tc.scanner.SetDrivePlan("/dev/sr0", drive.DrivePlan{AutoRip: new(false)})
 	tc.cycle.manualRipStarted.Store(true)
 
 	tc.cycle.maybeStartAutoRip("/dev/sr0", "DISC")

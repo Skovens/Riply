@@ -262,31 +262,34 @@ func (s *Scanner) All() []Drive {
 	return result
 }
 
-// SetAutoNaming toggles auto-naming for a drive by path.
-func (s *Scanner) SetAutoNaming(path string, enabled bool) {
+// SetDrivePlan applies a per-drive plan: nil fields keep their current
+// value, non-nil fields replace it. The one mutation face for the drive
+// toggle state — the event loop seeds it from a DiscPlan, and the
+// ripcycle ToggleDrivePlan command lands here. Unknown paths are ignored.
+func (s *Scanner) SetDrivePlan(path string, p DrivePlan) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if d, ok := s.drives[path]; ok {
-		d.AutoNamingEnabled = enabled
+	d, ok := s.drives[path]
+	if !ok {
+		return
+	}
+	if p.AutoNaming != nil {
+		d.AutoNamingEnabled = *p.AutoNaming
+	}
+	if p.AutoSequence != nil {
+		d.AutoSequenceEnabled = *p.AutoSequence
+	}
+	if p.AutoRip != nil {
+		d.AutoRipEnabled = *p.AutoRip
 	}
 }
 
-// SetAutoSequence toggles Auto-Sequence for a drive by path.
-func (s *Scanner) SetAutoSequence(path string, enabled bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if d, ok := s.drives[path]; ok {
-		d.AutoSequenceEnabled = enabled
-	}
-}
-
-// SetAutoRip toggles Autorip for a drive by path.
-func (s *Scanner) SetAutoRip(path string, enabled bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if d, ok := s.drives[path]; ok {
-		d.AutoRipEnabled = enabled
-	}
+// DrivePlan is a per-drive toggle plan with leave-unchanged semantics:
+// nil keeps the current value. It is the one argument of SetDrivePlan.
+type DrivePlan struct {
+	AutoNaming   *bool
+	AutoSequence *bool
+	AutoRip      *bool
 }
 
 // driveFile represents a discovered drive device.

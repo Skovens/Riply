@@ -92,12 +92,10 @@ func (l *EventLoop) Run() {
 			switch event.EventType {
 			case DriveDiscovered:
 				plan := l.hooks.Disc(DiscNotice{Kind: NoticeDiscovered, Drive: event.Path})
-				l.scanner.SetAutoSequence(event.Path, plan.AutoSequence)
-				l.scanner.SetAutoRip(event.Path, plan.AutoRip)
+				l.scanner.SetDrivePlan(event.Path, DrivePlan{AutoSequence: &plan.AutoSequence, AutoRip: &plan.AutoRip})
 			case DiscInserted:
 				plan := l.hooks.Disc(DiscNotice{Kind: NoticeInserted, Drive: event.Path})
-				l.scanner.SetAutoSequence(event.Path, plan.AutoSequence)
-				l.scanner.SetAutoRip(event.Path, plan.AutoRip)
+				l.scanner.SetDrivePlan(event.Path, DrivePlan{AutoSequence: &plan.AutoSequence, AutoRip: &plan.AutoRip})
 				go l.resolveDiscName(event.Path)
 			case DiscEjected:
 				l.hooks.Disc(DiscNotice{Kind: NoticeGone, Drive: event.Path})
