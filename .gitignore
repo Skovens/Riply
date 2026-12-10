@@ -27,8 +27,8 @@ playwright-report/
 config.toml
 opencode.json
 
-# Go binary
-riply
+# Go binary (root-anchored: web/static/riply/ is the frontend module)
+/riply
 riply.db
 /server
 __debug_bin*

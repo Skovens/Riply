@@ -49,3 +49,11 @@ The in-memory record of one rip, from start through accept: what is ripping, its
 ## Placement decision
 
 The one answer to "is this a movie or a TV show, and at which season/episode does it land?" — movie or TV, season, episode. Resolved once per rip at rip completion and stored on the rip session record; an explicit request signal from a later accept re-resolves it through the same trust order and the stored answer is replaced. Lives in `internal/placement`. One trust order, applied everywhere: an explicit request signal wins over the naming match, the naming match is authoritative over the file-size guess, the library history fills in what is missing, and everything floors at season 1 / episode 1. A guess of "unknown" is honest (unidentifiable content) and floors to the movie layout; the accept queue never stalls on it. Contrast the raw **file-size guess** (`placement.Classify`): a single-episode disc fools it into "movie", which is why the guess is an input, never the answer.
+
+## Store (frontend)
+
+The one synchronous state machine every UI fact flows through: `web/static/riply/store.js`. The server is the state authority — the Store only ever changes through three inputs (snapshot fetches, SSE events, command replies) and one output: a `(state, effects)` notification the DOM shell renders. Snapshot reads are seq-guarded, so a fetch issued before an event can never move state backward; commands are in-flight-deduped, so a double dispatch never hits the wire twice. Contrast the old `app.js` IIFE it replaced, where the same facts lived in closure variables and were re-derived in render functions.
+
+## Display policy
+
+The table of what each SSE event does to the screen — toast level, which views to refetch, whether a progress overlay clears — as data: `web/static/riply/policy.js`, consulted by the Store (frontend). One row per event type the server publishes (`sse.AllTypes()` pins the vocabulary via the wire contract); a new event type cannot ship without a row here. Overlay events (`rip_progress`, `transfer_progress`) and the connection lifecycle are the store's own handling, not table rows. The old `EVENTS` table with per-event action closures was the same idea; the policy is now data instead of closures, and no renderer or connection closure owns a display rule.

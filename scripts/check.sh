@@ -22,6 +22,9 @@ go vet ./...
 step "coverage-floor test"
 bash scripts/coverage-floor_test.sh
 
+step "frontend tests (node)"
+node --test web/static/riply/test/*.test.mjs
+
 step "test (race)"
 go test -race -coverprofile=coverage.out ./...
 

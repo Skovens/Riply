@@ -14,8 +14,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # The frontend module's node --test suite runs inside scripts/check.sh
+      # (same recipe locally and in CI).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       # One home for "green": scripts/check.sh owns the recipe
-      # (build, vet, coverage-floor test, test -race, coverage floor).
+      # (build, vet, coverage-floor test, frontend node tests, test -race,
+      # coverage floor).
       - run: scripts/check.sh
 
   # Guardrail for the shell/YAML layer itself: check.sh runs the scripts,

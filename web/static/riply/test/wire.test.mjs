@@ -1,0 +1,59 @@
+// Go↔JS wire contract (the JS half). internal/api/wire_contract_test.go
+// renders web/static/riply/test/wire.json; this test asserts the frontend
+// Store (frontend) consumes exactly those keys — drift fails CI in either
+// language.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createStore } from '../store.js';
+import { POLICY, OVERLAYS, SYNTHETIC } from '../policy.js';
+import { renderDrives } from '../render.js';
+
+const wire = JSON.parse(await readFile(new URL('./wire.json', import.meta.url), 'utf8'));
+
+function lastFetch(effects, view) {
+  for (let i = effects.length - 1; i >= 0; i--) {
+    if (effects[i].kind === 'fetch' && effects[i].view === view) return effects[i];
+  }
+  return null;
+}
+
+test('every published event type has a frontend decision', () => {
+  const decided = new Set([...Object.keys(POLICY), ...Object.keys(OVERLAYS), ...Object.keys(SYNTHETIC), 'shutdown']);
+  for (const type of wire.event_types) {
+    assert.ok(decided.has(type), `event type '${type}' has no Display policy row (see policy.js)`);
+  }
+});
+
+test('the wire event shape feeds the store without loss', () => {
+  const store = createStore();
+  const effects = [];
+  store.subscribe((s, e) => effects.push(...e));
+  const state = () => store.state();
+
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', wire.view, f.seq);
+  assert.equal(state().drives[0].path, wire.view.drives[0].path);
+  assert.equal(state().makemkv.makemkv_available, wire.view.status.makemkv_available);
+
+  // pump the golden event; the overlay path must read the wire progress keys
+  store.event(wire.event);
+  const p = state().progress[wire.event.drive];
+  assert.ok(p, 'progress overlay recorded from the wire event');
+  assert.equal(Math.round(p.percent), Math.round(wire.event.progress.percent));
+  assert.equal(p.rip_phase, wire.event.progress.rip_phase);
+  assert.equal(p.title_total, wire.event.progress.title_total);
+});
+
+test('the wire view shape renders through the pure renderers', () => {
+  // renderers imported lazily to fail with a clear message on drift
+  const st = {
+    drives: wire.view.drives, rips: wire.view.rips,
+    progress: {}, transfers: {}, inFlight: {},
+    library: { entries: [], series: [], movies: 0, episodes: 0, scanned_at: '' },
+  };
+  // renderDrives must not throw on the golden shape
+  const html = renderDrives(st);
+  assert.ok(html.includes('data-drive="/dev/sr0"'));
+});

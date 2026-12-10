@@ -1,0 +1,104 @@
+package api
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"riply/internal/drive"
+	"riply/internal/naming"
+	"riply/internal/ripressession"
+	"riply/internal/ripcycle"
+	"riply/internal/sse"
+)
+
+// The Go↔JS wire contract: a committed golden file both sides test against.
+// A Go test renders the fixture shapes (one representative SSE event, one
+// composite view, the full event-type vocabulary) into
+// web/static/riply/test/wire.json; a Node test asserts the frontend Store
+// (frontend) parses exactly those keys. Drift fails CI in either language.
+//
+// Regenerate with: RIPLY_UPDATE_WIRE_GOLDEN=1 go test ./internal/api -run TestWireContract
+const wireGoldenPath = "../../web/static/riply/test/wire.json"
+
+func TestWireContract(t *testing.T) {
+	// One SSE event carrying every field the frontend may consume.
+	progress := sse.Progress{
+		Title:          3,
+		Percent:        42.5,
+		SpeedMBPS:      6.1,
+		TotalBytes:     1048576000,
+		EstimatedTotal: 2411724, // 0 gets omitempty'd; keep a real value
+		Phase:          "saving",
+		TitleIndex:     3,
+		TitleTotal:     12,
+		RipPhase:       "saving",
+	}
+	event := sse.Event{
+		Type:       "rip_progress",
+		Drive:      "/dev/sr0",
+		RipID:      12,
+		TitleIndex: 3,
+		TitleName:  "SHOW_t03",
+		Message:    "Saving title 3 of 12",
+		Progress:   &progress,
+	}
+
+	// One composite view response with every field the frontend renders.
+	match := naming.Result{Provider: "tmdb", ExtID: "27205", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg"}
+	active := ripcycle.ActiveRip{ID: 12, State: "ripping", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg", Provider: "tmdb", ExtID: "27205"}
+	driveRow := ripcycle.DriveRow{
+		Drive: drive.Drive{
+			Name: "BD-RE", Path: "/dev/sr0", State: "complete",
+			DiscName: "SHOW", CanonicalName: "Show", CanonicalYear: 2020,
+			CanonicalProvider: "tmdb", CanonicalExtID: "7",
+			AutoNamingEnabled: true, AutoSequenceEnabled: true, AutoRipEnabled: false,
+			HasDisc: true, AcceptedName: "Show",
+		},
+		NextUp:     &ripcycle.NextUpInfo{Series: "Show", Season: 2, Episode: 1},
+		LastRip:    &ripcycle.LastRipInfo{Title: "Show", Year: 2020, MediaType: "tv", Season: 1, Episode: 9, Provider: "tmdb", MatchID: "7"},
+		Suggest:    &ripcycle.SuggestInfo{Season: 2, Episode: 1},
+		ActiveRip:  &active,
+		MediaType:  "tv",
+		NeedsInput: true,
+	}
+	title := &ripressession.Title{
+		SourceFile: "SHOW_t03.mkv", SizeMB: 4200.5, IsMainFile: true,
+		AcceptedName: "Show", Year: 2020, Match: &match,
+		ProposedDestination: "/lib/Show (2020)/Season 2/Show S02E01.mkv",
+		TvSeason:            2, TvEpisode: 1, State: "pending",
+	}
+	view := viewResponse{
+		Drives: []ripcycle.DriveRow{driveRow},
+		Rips:   []ripcycle.RipRow{{ID: 12, DrivePath: "/dev/sr0", DiscName: "SHOW", State: "complete", MediaType: "tv", Match: &match, Titles: []*ripressession.Title{title}}},
+		Status: statusResponse{Version: "0.0.1-dev", MakemkvAvailable: true, MakemkvVersion: "17.0"},
+	}
+
+	golden := map[string]interface{}{
+		"event_types":  sse.AllTypes(),
+		"event":        event,
+		"view":         view,
+	}
+
+	b, err := json.MarshalIndent(golden, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = append(b, '\n')
+
+	if os.Getenv("RIPLY_UPDATE_WIRE_GOLDEN") == "1" {
+		if err := os.WriteFile(wireGoldenPath, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	want, err := os.ReadFile(filepath.Clean(wireGoldenPath))
+	if err != nil {
+		t.Fatalf("wire golden missing (run RIPLY_UPDATE_WIRE_GOLDEN=1 go test ./internal/api -run TestWireContract): %v", err)
+	}
+	if string(want) != string(b) {
+		t.Fatalf("wire contract drifted from web/static/riply/test/wire.json — regenerate with RIPLY_UPDATE_WIRE_GOLDEN=1 and update the frontend tests")
+	}
+}

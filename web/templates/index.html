@@ -141,8 +141,8 @@
       <h3 id="modal-title">Search metadata</h3>
       <div class="modal-body">
         <div class="search-type-toggle" role="group" aria-label="Media type">
-          <button type="button" id="search-type-movie" class="btn btn-small btn-primary" onclick="setSearchType('movie')">Movie</button>
-          <button type="button" id="search-type-tv" class="btn btn-small btn-secondary" onclick="setSearchType('tv')">TV</button>
+          <button type="button" id="search-type-movie" class="btn btn-small btn-primary">Movie</button>
+          <button type="button" id="search-type-tv" class="btn btn-small btn-secondary">TV</button>
         </div>
         <input type="text" id="search-input" placeholder="Search for a movie or TV show...">
         <div id="search-results" class="search-results"></div>
@@ -167,6 +167,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>
