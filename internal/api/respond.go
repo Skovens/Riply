@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"riply/internal/accept"
 	"riply/internal/move"
@@ -143,5 +144,20 @@ func respondReply(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Repl
 	case ripcycle.CancelTransfer:
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, map[string]string{"status": "canceling", "message": "Transfer cancel requested"})
+
+	case ripcycle.ToggleDrivePlan:
+		// Byte-compatible with the pre-command handlers: one key per
+		// toggled field, the bool as a string.
+		body := map[string]string{"status": "ok"}
+		if cmd.AutoNaming != nil {
+			body["auto_naming"] = strconv.FormatBool(*cmd.AutoNaming)
+		}
+		if cmd.AutoSequence != nil {
+			body["auto_sequence"] = strconv.FormatBool(*cmd.AutoSequence)
+		}
+		if cmd.AutoRip != nil {
+			body["autorip"] = strconv.FormatBool(*cmd.AutoRip)
+		}
+		writeJSON(w, body)
 	}
 }

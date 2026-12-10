@@ -239,10 +239,9 @@ func (s *Server) handleToggleAutoNaming(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	s.scanner.SetAutoNaming(drivePath, body.Enabled)
-	logger.Info("Auto-naming set", "enabled", body.Enabled, "drive", drivePath)
-
-	writeJSON(w, map[string]string{"status": "ok", "auto_naming": fmt.Sprintf("%v", body.Enabled)})
+	cmd := ripcycle.ToggleDrivePlan{DrivePath: drivePath, AutoNaming: &body.Enabled}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleToggleAutoSequence toggles Auto-Sequence for a drive.
@@ -259,10 +258,9 @@ func (s *Server) handleToggleAutoSequence(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.scanner.SetAutoSequence(drivePath, body.Enabled)
-	logger.Info("Auto-sequence set", "enabled", body.Enabled, "drive", drivePath)
-
-	writeJSON(w, map[string]string{"status": "ok", "auto_sequence": fmt.Sprintf("%v", body.Enabled)})
+	cmd := ripcycle.ToggleDrivePlan{DrivePath: drivePath, AutoSequence: &body.Enabled}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleToggleAutoRip toggles Autorip for a drive.
@@ -279,10 +277,9 @@ func (s *Server) handleToggleAutoRip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.scanner.SetAutoRip(drivePath, body.Enabled)
-	logger.Info("Autorip set", "enabled", body.Enabled, "drive", drivePath)
-
-	writeJSON(w, map[string]string{"status": "ok", "autorip": fmt.Sprintf("%v", body.Enabled)})
+	cmd := ripcycle.ToggleDrivePlan{DrivePath: drivePath, AutoRip: &body.Enabled}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
 }
 
 // handleSetName sets a canonical name for a drive, overwriting any auto-named match.
