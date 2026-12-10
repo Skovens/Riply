@@ -50,7 +50,7 @@ func TestMoveCancelRollsBack(t *testing.T) {
 		},
 	}
 
-	_, err := Move(ripDir, moviesDir, moviesDir, "Show", "2020", 1, 1, opt)
+	_, err := Move(ripDir, moviesDir, moviesDir, "Show", 2020, 1, 1, opt)
 	if !errors.Is(err, ErrCanceled) {
 		t.Fatalf("Move err = %v, want ErrCanceled", err)
 	}
@@ -90,7 +90,7 @@ func TestMoveTVCollisionThenOverride(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip1, "e.mkv"), []byte("first"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip1, moviesDir, moviesDir, "Show", "2020", 1, 1, Options{}); err != nil {
+	if _, err := Move(rip1, moviesDir, moviesDir, "Show", 2020, 1, 1, Options{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -101,7 +101,7 @@ func TestMoveTVCollisionThenOverride(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip2, "e.mkv"), []byte("second"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip2, moviesDir, moviesDir, "Show", "2020", 1, 1, Options{Override: true}); err != nil {
+	if _, err := Move(rip2, moviesDir, moviesDir, "Show", 2020, 1, 1, Options{Override: true}); err != nil {
 		t.Fatal(err)
 	}
 

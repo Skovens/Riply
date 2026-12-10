@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"riply/internal/accept"
@@ -267,11 +266,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 		}
 
 		// Populate per-title list
-		destRoot := dirs.MoviesDir
-		if d.Kind == placement.TV {
-			destRoot = dirs.TVDir
-		}
-		titles := populateTitles(outDir, destRoot, sessionMatch, string(d.Kind), d.Season, d.Episode)
+		titles := populateTitles(outDir, dirs.MoviesDir, dirs.TVDir, sessionMatch, string(d.Kind), d.Season, d.Episode)
 		session.SetDecision(d, titles)
 
 		// Auto-execute a queued accept if one is pending. The coordinator owns
@@ -327,7 +322,7 @@ func (c *Cycle) startRip(drivePath string) (Reply, error) {
 }
 
 // populateTitles builds the per-title list with proposed destinations.
-func populateTitles(ripDir, moviesDir string, match *naming.Result, mediaType string, season, episode int) []*ripressession.Title {
+func populateTitles(ripDir, moviesDir, tvDir string, match *naming.Result, mediaType string, season, episode int) []*ripressession.Title {
 	if match == nil {
 		// No naming match — just list files, named after the file itself.
 		return listFilesAsTitles(ripDir, mediaType, season, episode, "", 0, nil)
@@ -336,7 +331,7 @@ func populateTitles(ripDir, moviesDir string, match *naming.Result, mediaType st
 	title := match.Title
 	year := match.Year
 
-	previews, err := move.PreviewTitles(ripDir, moviesDir, title, strconv.Itoa(year), mediaType, season, episode)
+	previews, err := move.PreviewTitles(ripDir, moviesDir, tvDir, title, year, mediaType, season, episode)
 	if err != nil {
 		// Fallback: just list files, named after the naming match.
 		return listFilesAsTitles(ripDir, mediaType, season, episode, title, year, match)

@@ -14,6 +14,7 @@ import (
 func TestPopulateTitles(t *testing.T) {
 	tmpDir := t.TempDir()
 	moviesDir := filepath.Join(tmpDir, "movies")
+	tvDir := filepath.Join(tmpDir, "tv")
 	os.MkdirAll(moviesDir, 0755)
 
 	ripDir := filepath.Join(tmpDir, "rip")
@@ -24,7 +25,7 @@ func TestPopulateTitles(t *testing.T) {
 	os.WriteFile(filepath.Join(ripDir, "A1_t01.mkv"), make([]byte, 2*1024*1024), 0644)
 
 	// Test 1: No match, movie type
-	titles := populateTitles(ripDir, moviesDir, nil, "movie", 0, 0)
+	titles := populateTitles(ripDir, moviesDir, tvDir, nil, "movie", 0, 0)
 	if len(titles) != 2 {
 		t.Errorf("populateTitles(no match) count = %d, want 2", len(titles))
 	}
@@ -34,7 +35,7 @@ func TestPopulateTitles(t *testing.T) {
 
 	// Test 2: With match, movie type
 	match := &naming.Result{Title: "A", Year: 2020}
-	titles2 := populateTitles(ripDir, moviesDir, match, "movie", 0, 0)
+	titles2 := populateTitles(ripDir, moviesDir, tvDir, match, "movie", 0, 0)
 	if len(titles2) != 2 {
 		t.Errorf("populateTitles(match) count = %d, want 2", len(titles2))
 	}

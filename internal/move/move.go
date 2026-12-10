@@ -35,8 +35,8 @@ type MoveResult struct {
 // Move moves a ripped folder to the library with Jellyfin-compliant naming.
 // season > 0 selects the TV layout (see moveTV), rooted at tvDir; season == 0
 // is the movie layout rooted at moviesDir: {Title} ({Year})/{Title} ({Year}).mkv
-// with remaining MKVs under Extras/.
-func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int, opt Options) (*MoveResult, error) {
+// with remaining MKVs under Extras/. year 0 means unknown.
+func Move(ripDir, moviesDir, tvDir, title string, year, season, episode int, opt Options) (*MoveResult, error) {
 	title = SanitizeName(title)
 	if season > 0 {
 		return moveTV(ripDir, tvDir, title, year, season, episode, opt)
@@ -48,8 +48,8 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int, opt
 	// Destination layout: {Title} ({Year})/ with extras in Extras/. The
 	// folder merges with an existing one; per-file collisions are staged
 	// below and abort the move untouched (the caller asks or holds).
-	destDir := filepath.Join(moviesDir, folderName(title, year))
-	extrasDir := filepath.Join(destDir, "Extras")
+	destDir := titleDir(moviesDir, title, year)
+	extrasPath := extrasDir(moviesDir, title, year)
 
 	files, err := FindMKVs(ripDir)
 	if err != nil {
@@ -66,7 +66,7 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int, opt
 	// Stage every planned file pair: main file {Title} ({Year}).mkv, extras
 	// under Extras/. An existing destination without Override aborts here,
 	// before anything moves, with every colliding path listed.
-	mainDest := filepath.Join(destDir, fmt.Sprintf("%s.mkv", folderName(title, year)))
+	mainDest := movieFile(moviesDir, title, year)
 	var collision []string
 	if col, err := t.stageOne(biggest, mainDest); err != nil {
 		return nil, err
@@ -79,7 +79,7 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int, opt
 		if f == biggest {
 			continue
 		}
-		col, err := t.stageOne(f, filepath.Join(extrasDir, filepath.Base(f)))
+		col, err := t.stageOne(f, extraFile(moviesDir, title, year, filepath.Base(f)))
 		if err != nil {
 			// An unstaging extra counts as failed, like a failed move.
 			logger.Warn("Could not stage extra", "file", f, "error", err)
@@ -87,7 +87,7 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int, opt
 			continue
 		}
 		if col {
-			collision = append(collision, filepath.Join(extrasDir, filepath.Base(f)))
+			collision = append(collision, extraFile(moviesDir, title, year, filepath.Base(f)))
 			continue
 		}
 		staged[f] = true
@@ -100,7 +100,7 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int, opt
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return nil, fmt.Errorf("mkdir %s: %w", destDir, err)
 	}
-	if err := os.MkdirAll(extrasDir, 0755); err != nil {
+	if err := os.MkdirAll(extrasPath, 0755); err != nil {
 		return nil, fmt.Errorf("create extras dir: %w", err)
 	}
 
@@ -118,7 +118,7 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int, opt
 		if f == biggest || !staged[f] {
 			continue
 		}
-		dest := filepath.Join(extrasDir, filepath.Base(f))
+		dest := extraFile(moviesDir, title, year, filepath.Base(f))
 		if err := t.moveOne(f, dest); err != nil {
 			if errors.Is(err, ErrCanceled) {
 				t.rollback()
@@ -159,7 +159,7 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int, opt
 
 // moveTV lands every ripped MKV as a numbered episode in the TV layout:
 //
-//	{Series} ({Year})/Season {N}/{Series} - S{NN}E{NN} - {Title}.mkv
+//	{Series} ({Year})/Season {N}/{Series} - S{NN}E{NN} - {base}.mkv
 //
 // Files are ordered largest-first (mirrors the movie main-file rule) so the
 // biggest file becomes the first episode. The show folder merges with an
@@ -168,15 +168,14 @@ func Move(ripDir, moviesDir, tvDir, title, year string, season, episode int, opt
 // uniqueDest. Episode numbers count up from `episode` (<=0 → 1).
 // An episode that fails to move keeps the rip dir and reports partial
 // failure through the result, mirroring the movie extras contract.
-func moveTV(ripDir, moviesDir, title, year string, season, episode int, opt Options) (*MoveResult, error) {
+func moveTV(ripDir, moviesDir, title string, year, season, episode int, opt Options) (*MoveResult, error) {
 	logger.Info("Moving to library as TV", "title", title, "year", year, "season", season, "episode", episode, "rip_dir", ripDir)
 
 	if episode <= 0 {
 		episode = 1
 	}
 
-	showDir := filepath.Join(moviesDir, folderName(title, year))
-	seasonDir := filepath.Join(showDir, fmt.Sprintf("Season %d", season))
+	seasonDir := filepath.Join(titleDir(moviesDir, title, year), fmt.Sprintf("Season %d", season))
 
 	files, err := FindMKVs(ripDir)
 	if err != nil {
@@ -207,8 +206,7 @@ func moveTV(ripDir, moviesDir, title, year string, season, episode int, opt Opti
 	var collision []string
 	for i, f := range ordered {
 		epNum := episode + i
-		dest := filepath.Join(seasonDir,
-			fmt.Sprintf("%s - S%02dE%02d - %s.mkv", title, season, epNum, strings.TrimSuffix(filepath.Base(f), ".mkv")))
+		dest := episodeFile(moviesDir, title, year, season, epNum, strings.TrimSuffix(filepath.Base(f), ".mkv"))
 		col, err := t.stageOne(f, dest)
 		if err != nil {
 			return nil, err
@@ -229,8 +227,7 @@ func moveTV(ripDir, moviesDir, title, year string, season, episode int, opt Opti
 	var failed []string
 	for i, f := range ordered {
 		epNum := episode + i
-		dest := filepath.Join(seasonDir,
-			fmt.Sprintf("%s - S%02dE%02d - %s.mkv", title, season, epNum, strings.TrimSuffix(filepath.Base(f), ".mkv")))
+		dest := episodeFile(moviesDir, title, year, season, epNum, strings.TrimSuffix(filepath.Base(f), ".mkv"))
 		if err := t.safeMove(f, dest); err != nil {
 			if errors.Is(err, ErrCanceled) {
 				t.rollback()
@@ -295,10 +292,6 @@ type MoveTitlesResult struct {
 // shared base names or sizes.
 func MoveTitleFile(ripDir, moviesDir, tvDir, title string, year int, sourceBase string, isMainFile bool, season, episode int, opt Options) (*MoveTitlesResult, error) {
 	title = SanitizeName(title)
-	yearStr := ""
-	if year > 0 {
-		yearStr = fmt.Sprintf("%d", year)
-	}
 	logger.Info("Moving title to library", "source", sourceBase, "title", title)
 
 	src := filepath.Join(ripDir, sourceBase)
@@ -309,12 +302,11 @@ func MoveTitleFile(ripDir, moviesDir, tvDir, title string, year int, sourceBase 
 	base := sourceBase
 	var dest string
 	if season > 0 {
-		dest = filepath.Join(tvDir, folderName(title, yearStr), fmt.Sprintf("Season %d", season),
-			fmt.Sprintf("%s - S%02dE%02d - %s.mkv", title, season, episode, base))
+		dest = episodeFile(tvDir, title, year, season, episode, base)
 	} else if isMainFile {
-		dest = filepath.Join(moviesDir, folderName(title, yearStr), fmt.Sprintf("%s.mkv", folderName(title, yearStr)))
+		dest = movieFile(moviesDir, title, year)
 	} else {
-		dest = filepath.Join(moviesDir, folderName(title, yearStr), "Extras", base)
+		dest = extraFile(moviesDir, title, year, base)
 	}
 
 	// H3: an occupied destination is a collision, never a silent replace —
@@ -361,9 +353,11 @@ type PreviewTitlesResult struct {
 }
 
 // PreviewTitles computes proposed Jellyfin-compliant paths without moving files.
-// For TV, episodes are numbered sequentially from episode (the first title on
-// the disc gets episode, the next episode+1, and so on).
-func PreviewTitles(ripDir, moviesDir, title, year string, mediaType string, season, episode int) ([]PreviewTitlesResult, error) {
+// The layout and root selection go through the same planner as the moving
+// verbs (season > 0 → TV rooted at tvDir). For TV, episodes are numbered
+// sequentially from episode (the first title on the disc gets episode, the
+// next episode+1, and so on).
+func PreviewTitles(ripDir, moviesDir, tvDir, title string, year int, mediaType string, season, episode int) ([]PreviewTitlesResult, error) {
 	title = SanitizeName(title)
 	files, err := FindMKVs(ripDir)
 	if err != nil {
@@ -374,6 +368,7 @@ func PreviewTitles(ripDir, moviesDir, title, year string, mediaType string, seas
 		return nil, fmt.Errorf("no MKV files found in %s", ripDir)
 	}
 
+	root := destRoot(moviesDir, tvDir, season)
 	var biggest string
 	if mediaType == "movie" {
 		biggest, _ = BiggestFile(files)
@@ -396,15 +391,11 @@ func PreviewTitles(ripDir, moviesDir, title, year string, mediaType string, seas
 
 		var dest string
 		if season > 0 {
-			// TV: {Series}/Season {N}/{Series} - S{N}E{E} - {Episode}.mkv
-			dest = filepath.Join(moviesDir, folderName(title, year), fmt.Sprintf("Season %d", season),
-				fmt.Sprintf("%s - S%02dE%02d - %s.mkv", title, season, ep, base))
+			dest = episodeFile(root, title, year, season, ep, base)
 		} else if isMain {
-			// Movie main: {Title} ({Year})/{Title} ({Year}).mkv
-			dest = filepath.Join(moviesDir, folderName(title, year), fmt.Sprintf("%s.mkv", folderName(title, year)))
+			dest = movieFile(root, title, year)
 		} else {
-			// Movie extra: {Title} ({Year})/Extras/{base}.mkv
-			dest = filepath.Join(moviesDir, folderName(title, year), "Extras", base)
+			dest = extraFile(root, title, year, base)
 		}
 
 		results = append(results, PreviewTitlesResult{

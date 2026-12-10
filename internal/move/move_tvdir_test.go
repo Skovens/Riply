@@ -26,7 +26,7 @@ func TestMoveTVUsesSeparateTVDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Move(ripTV, moviesDir, tvDir, "KLOVN", "2010", 1, 1, Options{})
+	res, err := Move(ripTV, moviesDir, tvDir, "KLOVN", 2010, 1, 1, Options{})
 	if err != nil {
 		t.Fatalf("Move TV = %v", err)
 	}
@@ -41,7 +41,7 @@ func TestMoveTVUsesSeparateTVDir(t *testing.T) {
 		t.Errorf("TV show leaked into moviesDir: %v", err)
 	}
 
-	res, err = Move(ripMovie, moviesDir, tvDir, "The Mask", "1994", 0, 0, Options{})
+	res, err = Move(ripMovie, moviesDir, tvDir, "The Mask", 1994, 0, 0, Options{})
 	if err != nil {
 		t.Fatalf("Move movie = %v", err)
 	}
