@@ -119,7 +119,7 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 		// A second accept while the rip is still running must update the
 		// queued request, not move files out from under the ripper.
 		if req.Title != "" {
-			sess.UpdateQueuedAccept(&ripressession.PendingAccept{
+			sess.QueueAccept(&ripressession.PendingAccept{
 				Match:   sess.CurrentMatch(),
 				Season:  req.TvSeason,
 				Episode: req.TvEpisode,
@@ -139,7 +139,7 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 	// accept first: a queued request that raced the completion is
 	// superseded by this explicit accept. Execute reads everything
 	// session-derived off the record itself.
-	sess.ClearPendingAccept()
+	sess.DropQueuedRequest()
 
 	logger.Info("Rip accepted", "id", sess.ID, "title", match.Title, "year", match.Year)
 
@@ -155,12 +155,11 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 			// Hold: store the request and the colliding paths on the
 			// session; the rip row keeps the Override question until
 			// ResolveCollision answers it. Nothing moved, nothing recorded.
-			sess.SetPending(&ripressession.PendingAccept{
+			sess.HoldCollision(&ripressession.PendingAccept{
 				Match:   match,
 				Season:  req.TvSeason,
 				Episode: req.TvEpisode,
-			})
-			sess.SetCollision(ce.Paths)
+			}, ce.Paths)
 			c.publish(sse.Event{
 				Type:    "accept_collision",
 				RipID:   sess.ID,
@@ -312,8 +311,11 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 // untouched and the caller proceeds exactly as if no queued accept had
 // existed. Returns nil,nil when nothing was queued.
 func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*move.MoveResult, error) {
-	pa, ok := sess.PeekPendingAccept()
+	pa, ok, dropped := sess.PeekQueuedRequest()
 	if !ok {
+		if dropped {
+			logger.Warn("Dropped queued accept with no stored match", "id", sess.ID)
+		}
 		return nil, nil
 	}
 	logger.Info("Auto-executing queued accept", "id", sess.ID, "title", pa.Match.Title, "year", pa.Match.Year)
@@ -327,7 +329,7 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*mo
 		// Hold, never stall: the request stays queued with the Override
 		// question on the rip row, while the ripping queue moves on and the
 		// drive ejects (the caller's hook).
-		sess.SetCollision(ce.Paths)
+		sess.HoldCollision(pa, ce.Paths)
 		c.publish(sse.Event{
 			Type:    "accept_collision",
 			RipID:   sess.ID,
@@ -347,14 +349,12 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*mo
 		}
 		// A failed move drops the queued request, exactly as the pre-hold
 		// executor did.
-		sess.ClearPendingAccept()
+		sess.DropQueuedRequest()
 		return result, err
 	}
-	// Success: pop the request now that it ran (the queued request was
+	// Success: commit the request now that it ran (the queued request was
 	// authoritative at execution time, so the session's match adopts it).
-	sess.SetMatch(pa.Match)
-	sess.ClearPendingAccept()
-	sess.ClearCollision()
+	sess.CommitQueued(pa)
 	return result, nil
 }
 
@@ -479,7 +479,7 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 // UndoQueued cancels a queued accept for a rip that is still in progress.
 // ErrNoQueuedAccept (409 in the shell) when there is nothing to undo.
 func (c *Coordinator) UndoQueued(sess *ripressession.Session) error {
-	if !sess.UndoQueuedAccept() {
+	if !sess.CancelQueued() {
 		return ErrNoQueuedAccept
 	}
 	logger.Info("Undo accept", "id", sess.ID, "message", "queued accept cancelled")
@@ -580,14 +580,17 @@ func (c *Coordinator) ResolveCollision(sess *ripressession.Session, override boo
 		return nil, ErrNoCollision
 	}
 	if !override {
-		sess.ClearPendingAccept()
+		sess.DropQueuedRequest()
 		sess.ClearCollision()
 		logger.Info("Collision declined", "id", sess.ID, "message", "accept dropped, files untouched")
 		return nil, nil
 	}
-	pa, ok := sess.TakeQueuedAccept()
+	pa, ok, dropped := sess.TakeQueuedRequest()
 	if !ok {
 		sess.ClearCollision()
+		if dropped {
+			logger.Warn("Dropped queued accept with no stored match", "id", sess.ID)
+		}
 		return nil, ErrNoQueuedAccept
 	}
 	result, err := c.Execute(sess, Signals{Season: pa.Season, Episode: pa.Episode, Override: true}, dirs)

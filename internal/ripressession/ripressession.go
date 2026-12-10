@@ -317,9 +317,12 @@ func (s *Session) AdoptMatchIfUnnamed(m naming.Result) bool {
 	return true
 }
 
-// QueueAccept records a queued accept and marks the session Queued. Used
-// when an accept arrives while the rip is still running (and when a rip
-// starts with a drive-level pre-accept already recorded).
+// QueueAccept records a queued accept and marks the session Queued; when
+// the session is already Queued it replaces the request (a second accept
+// while the rip is queued updates the request, it does not move files out
+// from under the ripper). Used when an accept arrives while the rip is
+// still running, and when a rip starts with a drive-level pre-accept
+// already recorded.
 func (s *Session) QueueAccept(pa *PendingAccept) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -327,69 +330,54 @@ func (s *Session) QueueAccept(pa *PendingAccept) {
 	s.state = StateQueued
 }
 
-// UpdateQueuedAccept replaces the queued accept request without touching
-// the state: a second accept while the rip is queued updates the request,
-// it does not move files out from under the ripper.
-func (s *Session) UpdateQueuedAccept(pa *PendingAccept) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pendingAccept = pa
-}
-
-// TakeQueuedAccept pops the queued accept for auto-execution. It reports
-// false when nothing is queued, or when the stored match is missing (the
-// queued accept could not run; it is dropped so the session does not
-// advertise a queued accept it will never execute). When a request is
-// returned the session's match is set from it, as the queued request is
-// authoritative at execution time.
-func (s *Session) TakeQueuedAccept() (*PendingAccept, bool) {
+// TakeQueuedRequest pops the queued accept for execution. It reports ok
+// with the request when one is queued, and its match is adopted by the
+// session, as the queued request is authoritative at execution time. When
+// nothing is queued ok is false with dropped false; when the stored match
+// is missing the request is dropped — the session must not advertise a
+// queued accept it will never execute — and dropped reports it explicitly.
+func (s *Session) TakeQueuedRequest() (pa *PendingAccept, ok bool, dropped bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pendingAccept == nil {
-		return nil, false
+		return nil, false, false
 	}
-	pa := s.pendingAccept
+	pa = s.pendingAccept
 	s.pendingAccept = nil
 	if s.match == nil {
-		return nil, false
+		return nil, false, true
 	}
 	s.match = pa.Match
-	return pa, true
+	return pa, true, false
 }
 
-// PeekPendingAccept returns the queued accept without popping it, so a
-// blocked Transfer can keep the request held on the session. Reports false
-// when nothing is queued, or when the stored match is missing — that
-// request is dropped, exactly as TakeQueuedAccept would.
-func (s *Session) PeekPendingAccept() (*PendingAccept, bool) {
+// PeekQueuedRequest returns the queued accept without popping it, so a
+// blocked Transfer can keep the request held on the session. Same contract
+// as TakeQueuedRequest for the ok and dropped reports.
+func (s *Session) PeekQueuedRequest() (pa *PendingAccept, ok bool, dropped bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pendingAccept == nil {
-		return nil, false
+		return nil, false, false
 	}
-	pa := s.pendingAccept
+	pa = s.pendingAccept
 	if s.match == nil {
 		s.pendingAccept = nil
-		return nil, false
+		return nil, false, true
 	}
-	return pa, true
+	return pa, true, false
 }
 
-// SetPending records a pending accept without touching state: a collision
-// holds the request on a complete session until the Override question is
-// resolved. (QueueAccept additionally flips the state to Queued for rips
-// still running.)
-func (s *Session) SetPending(pa *PendingAccept) {
+// HoldCollision records the Collision hold: the request stays stored on
+// the session together with the destination paths the Transfer refused to
+// overwrite, and the Override question shows on the rip row until
+// resolved. Nothing moved, nothing recorded. Used by both the explicit
+// accept on a complete session (fresh request) and the queued
+// auto-execute (the already-stored request).
+func (s *Session) HoldCollision(pa *PendingAccept, paths []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pendingAccept = pa
-}
-
-// SetCollision records the destination files a Transfer refused to
-// overwrite; the rip row shows the Override question until resolved.
-func (s *Session) SetCollision(paths []string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.collision = paths
 }
 
@@ -401,18 +389,30 @@ func (s *Session) ClearCollision() {
 	s.collision = nil
 }
 
-// ClearPendingAccept drops any queued accept without touching the state;
-// used when an explicit accept supersedes the queued request.
-func (s *Session) ClearPendingAccept() {
+// DropQueuedRequest drops the queued accept without touching the state:
+// an explicit accept supersedes it, a failed move discards it, or the user
+// declined the Override question on a Collision hold.
+func (s *Session) DropQueuedRequest() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pendingAccept = nil
 }
 
-// UndoQueuedAccept reverts a queued accept on a session that is still
-// queued: the pending request is dropped and the session returns to
-// Ripping. Reports whether anything was undone.
-func (s *Session) UndoQueuedAccept() bool {
+// CommitQueued settles a queued accept that has just executed: the queued
+// request was authoritative at execution time, so the session's match
+// adopts it, and the request and any Collision hold are cleared.
+func (s *Session) CommitQueued(pa *PendingAccept) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.match = pa.Match
+	s.pendingAccept = nil
+	s.collision = nil
+}
+
+// CancelQueued reverts a queued accept on a session that is still queued:
+// the pending request is dropped and the session returns to Ripping.
+// Reports whether anything was cancelled.
+func (s *Session) CancelQueued() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state != StateQueued || s.pendingAccept == nil {

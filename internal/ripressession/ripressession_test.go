@@ -6,10 +6,11 @@ import (
 	"riply/internal/naming"
 )
 
-// TestTakeQueuedAccept covers the queued auto-execute contract: the pop only
-// returns a request when the stored match exists, and it always clears the
-// pending request (a queued accept that cannot run must not be advertised).
-func TestTakeQueuedAccept(t *testing.T) {
+// TestTakeQueuedRequest covers the queued auto-execute contract: the pop
+// only returns a request when the stored match exists, and it always clears
+// the pending request (a queued accept that cannot run must not be
+// advertised, and the drop is reported explicitly).
+func TestTakeQueuedRequest(t *testing.T) {
 	t.Run("pops and adopts match", func(t *testing.T) {
 		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
 		m := &naming.Result{Title: "Inception", Year: 2010}
@@ -17,9 +18,9 @@ func TestTakeQueuedAccept(t *testing.T) {
 		// The queued request is authoritative at execution time.
 		s.SetMatch(&naming.Result{Title: "stale"})
 
-		pa, ok := s.TakeQueuedAccept()
-		if !ok || pa == nil || pa.Match != m {
-			t.Fatalf("TakeQueuedAccept = (%v, %v), want the queued request", pa, ok)
+		pa, ok, dropped := s.TakeQueuedRequest()
+		if !ok || dropped || pa == nil || pa.Match != m {
+			t.Fatalf("TakeQueuedRequest = (%v, %v, %v), want the queued request", pa, ok, dropped)
 		}
 		if s.Snapshot().State != StateQueued {
 			t.Errorf("state = %q, want still queued (caller decides)", s.Snapshot().State)
@@ -31,9 +32,9 @@ func TestTakeQueuedAccept(t *testing.T) {
 		s.QueueAccept(&PendingAccept{Match: &naming.Result{Title: "Inception"}})
 		s.SetMatch(nil)
 
-		pa, ok := s.TakeQueuedAccept()
-		if ok || pa != nil {
-			t.Errorf("TakeQueuedAccept = (%v, %v), want nothing queued", pa, ok)
+		pa, ok, dropped := s.TakeQueuedRequest()
+		if ok || !dropped || pa != nil {
+			t.Errorf("TakeQueuedRequest = (%v, %v, %v), want a dropped report", pa, ok, dropped)
 		}
 		if snap := s.Snapshot(); snap.PendingAccept != nil {
 			t.Errorf("pending accept left behind: %+v", snap.PendingAccept)
@@ -42,8 +43,8 @@ func TestTakeQueuedAccept(t *testing.T) {
 
 	t.Run("nothing pending", func(t *testing.T) {
 		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
-		if _, ok := s.TakeQueuedAccept(); ok {
-			t.Error("TakeQueuedAccept with nothing pending, want false")
+		if _, ok, dropped := s.TakeQueuedRequest(); ok || dropped {
+			t.Error("TakeQueuedRequest with nothing pending, want nothing at all")
 		}
 	})
 }
@@ -102,14 +103,14 @@ func TestMarkErrorCancelledGuard(t *testing.T) {
 	}
 }
 
-// TestUndoQueuedAccept pins the undo guard: only a queued session with a
+// TestCancelQueued pins the cancel guard: only a queued session with a
 // pending request reverts to ripping.
-func TestUndoQueuedAccept(t *testing.T) {
+func TestCancelQueued(t *testing.T) {
 	t.Run("queued reverts", func(t *testing.T) {
 		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
 		s.QueueAccept(&PendingAccept{Match: &naming.Result{Title: "Inception"}})
-		if !s.UndoQueuedAccept() {
-			t.Fatal("UndoQueuedAccept = false, want true")
+		if !s.CancelQueued() {
+			t.Fatal("CancelQueued = false, want true")
 		}
 		snap := s.Snapshot()
 		if snap.State != StateRipping || snap.PendingAccept != nil {
@@ -120,8 +121,8 @@ func TestUndoQueuedAccept(t *testing.T) {
 	t.Run("complete refuses", func(t *testing.T) {
 		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
 		s.MarkComplete()
-		if s.UndoQueuedAccept() {
-			t.Error("UndoQueuedAccept on completed session, want false")
+		if s.CancelQueued() {
+			t.Error("CancelQueued on completed session, want false")
 		}
 	})
 }
