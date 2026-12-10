@@ -142,6 +142,17 @@ const (
 	// the request is held on the session with the colliding paths until
 	// ResolveCollision answers the Override question (409 in the shell).
 	OutcomeCollision
+	// OutcomeNotQueued: nothing was queued on the session (ExecuteQueued
+	// only) — completion bookkeeping proceeds as if no accept was asked.
+	OutcomeNotQueued
+	// OutcomeBlocked: the fill-limit check refused the move and the
+	// session errored inside ExecuteQueued (the queue never stalls on it);
+	// the caller skips its completion bookkeeping.
+	OutcomeBlocked
+	// OutcomeFailed: the move failed for another reason (canceled transfer,
+	// move error) with no state change; the queued request was dropped and
+	// completion bookkeeping proceeds as if no accept had existed.
+	OutcomeFailed
 )
 
 // Error sentinels with the exact messages the HTTP layer answers with.

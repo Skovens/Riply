@@ -304,18 +304,25 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 }
 
 // ExecuteQueued auto-executes a queued accept from the rip-completion
-// goroutine. The fill-limit surface here is the session itself (no HTTP
-// caller to answer): a blocked move marks the session errored and the
-// caller skips its completion bookkeeping. A failed move leaves the state
-// untouched and the caller proceeds exactly as if no queued accept had
-// existed. Returns nil,nil when nothing was queued.
-func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*move.MoveResult, error) {
+// goroutine. The outcome carries the decision — the caller switches on it
+// once and never re-derives the error taxonomy (ADR-0005):
+//
+//	OutcomeNotQueued — nothing was queued; nil, nil, nil.
+//	OutcomeExecuted — the accept ran; result carries the move result.
+//	OutcomeCollision — held Transfer; the request stays queued with the
+//	  Override question on the rip row (err is the move.CollisionError).
+//	OutcomeBlocked — the fill-limit check refused and the session errored
+//	  inside ExecuteQueued; the caller skips its completion bookkeeping.
+//	OutcomeFailed — canceled transfer or a failed move with no state
+//	  change; the queued request was dropped and completion proceeds as
+//	  if no accept had existed.
+func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (Outcome, *move.MoveResult, error) {
 	pa, ok, dropped := sess.PeekQueuedRequest()
 	if !ok {
 		if dropped {
 			logger.Warn("Dropped queued accept with no stored match", "id", sess.ID)
 		}
-		return nil, nil
+		return OutcomeNotQueued, nil, nil
 	}
 	logger.Info("Auto-executing queued accept", "id", sess.ID, "title", pa.Match.Title, "year", pa.Match.Year)
 
@@ -335,26 +342,23 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (*mo
 			Drive:   sess.DrivePath,
 			Message: "Destination file(s) already exist — override?",
 		})
-		return nil, ce
+		return OutcomeCollision, nil, ce
 	}
 	if err != nil {
 		var fle FillLimitError
 		if errors.As(err, &fle) {
 			sess.Fail(fle.Error())
-			return result, err
-		}
-		if errors.Is(err, move.ErrCanceled) {
-			return nil, err
+			return OutcomeBlocked, result, err
 		}
 		// A failed move drops the queued request, exactly as the pre-hold
 		// executor did.
 		sess.DropQueuedRequest()
-		return result, err
+		return OutcomeFailed, result, err
 	}
 	// Success: commit the request now that it ran (the queued request was
 	// authoritative at execution time, so the session's match adopts it).
 	sess.CommitQueued(pa)
-	return result, nil
+	return OutcomeExecuted, result, nil
 }
 
 // ExecuteTitle accepts a single title from a multi-title rip: fill limit,

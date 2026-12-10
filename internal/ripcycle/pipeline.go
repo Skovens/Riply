@@ -2,7 +2,6 @@ package ripcycle
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -271,28 +270,23 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 
 		// Auto-execute a queued accept if one is pending. The coordinator owns
 		// the move, the Ripped-entry recording and the rip_accepted event; the
-		// fill-limit surface here is the session itself (no HTTP caller to
-		// answer), so a blocked move marks the session errored (inside
-		// ExecuteQueued) and skips the completion bookkeeping below.
-		if !failed && !cancelled {
-			if _, err := c.accepts.ExecuteQueued(session, dirs); err != nil {
-				var fle accept.FillLimitError
-				if errors.As(err, &fle) {
-					return
-				}
-				var ce move.CollisionError
-				if errors.As(err, &ce) {
-					// A held Transfer keeps the Override question on the rip
-					// row; the ripping queue moves on and the drive still
-					// frees up (eject now, not on accept success — the rip
-					// itself is complete and its files are safely on disk).
-					c.maybeAutoEject(drivePath, discName)
-					// Fall through: the completion bookkeeping below
-					// proceeds exactly as before the hold existed.
-				}
-				// Move failure: no state change; the completion bookkeeping
-				// below proceeds exactly as before the coordinator existed.
-			}
+		// typed outcome carries the decision (ADR-0005) and the pipeline
+		// switches on it once:
+		//   NotQueued / Executed — completion bookkeeping proceeds.
+		//   Collision — a held Transfer keeps the Override question on the rip
+		//     row; the drive still frees up (eject now, not on accept success
+		//     — the rip itself is complete and its files are safely on disk).
+		//   Blocked — the session errored inside ExecuteQueued; skip the
+		//     completion bookkeeping below.
+		//   Failed — no state change; completion bookkeeping proceeds.
+		outcome, _, qerr := c.accepts.ExecuteQueued(session, dirs)
+		switch outcome {
+		case accept.OutcomeBlocked:
+			return
+		case accept.OutcomeCollision:
+			c.maybeAutoEject(drivePath, discName)
+		case accept.OutcomeFailed:
+			logger.Warn("Queued accept failed; keeping completion bookkeeping", "id", session.ID, "error", qerr)
 		}
 
 		// Update drive state
