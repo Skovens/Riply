@@ -1,0 +1,137 @@
+{
+  "event": {
+    "type": "rip_progress",
+    "drive": "/dev/sr0",
+    "rip_id": 12,
+    "title_index": 3,
+    "title_name": "SHOW_t03",
+    "message": "Saving title 3 of 12",
+    "progress": {
+      "title": 3,
+      "percent": 42.5,
+      "speed_mbps": 6.1,
+      "total_bytes": 1048576000,
+      "estimated_total": 2411724,
+      "phase": "saving",
+      "title_index": 3,
+      "title_total": 12,
+      "rip_phase": "saving"
+    }
+  },
+  "event_types": [
+    "drive_loading",
+    "drive_ready",
+    "drive_ejected",
+    "rip_progress",
+    "rip_complete",
+    "rip_failed",
+    "rip_cancelled",
+    "rip_accepted",
+    "rip_duplicate",
+    "naming_started",
+    "naming_match",
+    "naming_failed",
+    "drive_accepted",
+    "library_scanned",
+    "library_scan_failed",
+    "library_reset",
+    "shutdown",
+    "transfer_progress",
+    "transfer_canceled",
+    "accept_collision"
+  ],
+  "view": {
+    "drives": [
+      {
+        "name": "BD-RE",
+        "path": "/dev/sr0",
+        "state": "complete",
+        "disc_name": "SHOW",
+        "canonical_name": "Show",
+        "canonical_year": 2020,
+        "canonical_provider": "tmdb",
+        "canonical_ext_id": "7",
+        "auto_naming_enabled": true,
+        "auto_sequence_enabled": true,
+        "autorip_enabled": false,
+        "has_disc": true,
+        "accepted_name": "Show",
+        "next_up": {
+          "series": "Show",
+          "season": 2,
+          "episode": 1
+        },
+        "last_rip": {
+          "title": "Show",
+          "year": 2020,
+          "media_type": "tv",
+          "season": 1,
+          "episode": 9,
+          "provider": "tmdb",
+          "match_id": "7"
+        },
+        "suggest": {
+          "season": 2,
+          "episode": 1
+        },
+        "active_rip": {
+          "id": 12,
+          "state": "ripping",
+          "title": "Inception",
+          "year": 2010,
+          "poster": "http://p/1.jpg",
+          "provider": "tmdb",
+          "ext_id": "27205"
+        },
+        "media_type": "tv",
+        "needs_input": true
+      }
+    ],
+    "rips": [
+      {
+        "id": 12,
+        "drive_path": "/dev/sr0",
+        "disc_name": "SHOW",
+        "state": "complete",
+        "match": {
+          "id": 0,
+          "ext_id": "27205",
+          "provider": "tmdb",
+          "title": "Inception",
+          "year": 2010,
+          "poster": "http://p/1.jpg",
+          "overview": ""
+        },
+        "media_type": "tv",
+        "completed_at": "0001-01-01T00:00:00Z",
+        "titles": [
+          {
+            "source_file": "SHOW_t03.mkv",
+            "size_mb": 4200.5,
+            "is_main_file": true,
+            "accepted_name": "Show",
+            "year": 2020,
+            "match": {
+              "id": 0,
+              "ext_id": "27205",
+              "provider": "tmdb",
+              "title": "Inception",
+              "year": 2010,
+              "poster": "http://p/1.jpg",
+              "overview": ""
+            },
+            "proposed_destination": "/lib/Show (2020)/Season 2/Show S02E01.mkv",
+            "tv_season": 2,
+            "tv_episode": 1,
+            "state": "pending"
+          }
+        ]
+      }
+    ],
+    "status": {
+      "version": "0.0.1-dev",
+      "makemkv_available": true,
+      "makemkv_version": "17.0"
+    }
+  }
+}
