@@ -64,6 +64,7 @@ type Server struct {
 	metrics *metrics.Metrics
 	lib     *library.Store
 	cycle   *ripcycle.Cycle
+	live    *liveSettings
 
 	// scanMu serialises library scans; reset refuses to overlap a running scan.
 	scanMu sync.Mutex
@@ -90,6 +91,10 @@ func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.
 		scanCtx:    scanCtx,
 		cancelScan: cancelScan,
 	}
+	// The live-settings registry seeds the current values onto the push-style
+	// consumers (namer, ripper) once — construction-time seeding lives here,
+	// not in main (ADR-0004: config reports, consumers apply).
+	s.live = newLiveSettings(s.store.Config, namer, func() rip.Ripper { return s.ripper })
 	s.cycle = ripcycle.New(ripcycle.Deps{
 		Cfg:     s.ripSnapshot,
 		Scanner: scanner,
@@ -595,25 +600,9 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Propagate what Apply changed to the live consumers so Settings takes
-	// effect without a restart (ADR-0004: config reports, consumers apply).
-	if s.namer != nil {
-		if len(props.ProviderKeysChanged) > 0 {
-			c := s.store.Config()
-			for _, name := range props.ProviderKeysChanged {
-				s.namer.SetAPIKey(name, c.ProviderKey(name))
-			}
-		}
-		if props.OrdersChanged {
-			m := s.store.Config().Metadata
-			s.namer.SetOrders(m.Movies, m.TV)
-			logger.Info("Metadata provider orders updated")
-		}
-	}
-	if props.MinTitleLengthChanged {
-		if setter, ok := s.ripper.(rip.MinLengthSetter); ok {
-			setter.SetMinTitleLength(s.store.Config().MinTitleLength)
-		}
-	}
+	// effect without a restart (ADR-0004: config reports, consumers apply;
+	// the registry owns the how).
+	s.live.Changed(props)
 
 	// Persist to disk (the store's atomic save, outside any critical path)
 	if s.store.Path() != "" {
