@@ -223,16 +223,27 @@ func TestDrivesLastRipPayload(t *testing.T) {
 		t.Errorf("suggest = %v, want S1E2", d["suggest"])
 	}
 
-	// Global off: last_rip absent.
-	s.mu.Lock()
-	s.cfg.AutoSequence = false
-	s.mu.Unlock()
+	// Global off: last_rip absent. Toggled through the settings interface
+	// (ADR-0004: no reaching under the config store).
+	toggleSeq := func(t *testing.T, on bool) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux := http.NewServeMux()
+		s.RegisterRoutes(mux)
+		body := `{"auto_sequence":false}`
+		if on {
+			body = `{"auto_sequence":true}`
+		}
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT auto_sequence = %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	toggleSeq(t, false)
 	if _, ok := get()["last_rip"]; ok {
 		t.Fatal("last_rip present with AutoSequence disabled")
 	}
-	s.mu.Lock()
-	s.cfg.AutoSequence = true
-	s.mu.Unlock()
+	toggleSeq(t, true)
 
 	// Per-drive off: last_rip absent for that drive.
 	mux := http.NewServeMux()
@@ -281,7 +292,7 @@ func TestConfigAutoSequenceRoundTrip(t *testing.T) {
 	}
 
 	// Persisted to the config file on disk.
-	b, err := os.ReadFile(s.cfgPath)
+	b, err := os.ReadFile(s.store.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +325,7 @@ func TestConfigMinTitleLengthRoundTrip(t *testing.T) {
 	if fake.gotMinLen() != 120 {
 		t.Errorf("live ripper min length = %d, want 120", fake.gotMinLen())
 	}
-	b, err := os.ReadFile(s.cfgPath)
+	b, err := os.ReadFile(s.store.Path())
 	if err != nil {
 		t.Fatal(err)
 	}

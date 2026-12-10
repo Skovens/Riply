@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"riply/internal/config"
 	"riply/internal/drive"
 )
 
@@ -147,9 +146,13 @@ func TestInvalidRipIDRequests(t *testing.T) {
 
 func TestHandleGetConfigRedactsAPIKey(t *testing.T) {
 	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-	s.mu.Lock()
-	s.cfg.Providers["tmdb"] = config.ProviderConfig{APIKey: "secret-key"}
-	s.mu.Unlock()
+	// Seed the key through the settings seam (ADR-0004: handlers/tests never
+	// touch the live config directly).
+	if rec := doJSON(t, s, http.MethodPut, "/api/config", map[string]any{
+		"providers": map[string]any{"tmdb": map[string]any{"api_key": "secret-key"}},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT provider key = %d %s", rec.Code, rec.Body.String())
+	}
 
 	rec := doJSON(t, s, http.MethodGet, "/api/config", nil)
 	if rec.Code != http.StatusOK {
@@ -182,13 +185,12 @@ func TestPutConfigProvidersValidationAllOrNothing(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("malformed providers = %d %s, want 400", rec.Code, rec.Body.String())
 	}
-	s.mu.Lock()
-	movies := s.cfg.MoviesDir
+	c := s.cfg()
+	movies := c.MoviesDir
 	providerKeys := map[string]string{}
-	for name, pc := range s.cfg.Providers {
+	for name, pc := range c.Providers {
 		providerKeys[name] = pc.APIKey
 	}
-	s.mu.Unlock()
 	if movies == "/tmp/riply-mutated-test" {
 		t.Error("movies_dir mutated despite the 400")
 	}
@@ -209,9 +211,7 @@ func TestPutConfigProvidersValidationAllOrNothing(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("valid metadata rejected: %d %s", rec.Code, rec.Body.String())
 	}
-	s.mu.Lock()
-	tv := append([]string(nil), s.cfg.Metadata.TV...)
-	s.mu.Unlock()
+	tv := append([]string(nil), s.cfg().Metadata.TV...)
 	if strings.Join(tv, ",") != "omdb,tmdb" {
 		t.Errorf("tv order = %v, want omdb,tmdb", tv)
 	}

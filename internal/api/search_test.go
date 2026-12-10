@@ -13,9 +13,7 @@ import (
 // "search failed" body; the detail only goes to the server log.
 func TestHandleSearchGenericErrorBody(t *testing.T) {
 	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-	s.mu.Lock()
 	s.namer = naming.New(nil, nil, nil) // non-nil so the 503 guard passes; no providers → SearchAuto always errors
-	s.mu.Unlock()
 
 	rec := doJSON(t, s, http.MethodGet, "/api/search?q=Inception", nil)
 	if rec.Code != http.StatusInternalServerError {
@@ -34,9 +32,7 @@ func TestHandleSearchGenericErrorBody(t *testing.T) {
 // order, anything else runs the auto path.
 func TestHandleSearchTypeRouting(t *testing.T) {
 	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-	s.mu.Lock()
 	s.namer = naming.New(nil, nil, nil) // no providers → every route errors the same way
-	s.mu.Unlock()
 
 	for _, tt := range []struct {
 		typ  string
