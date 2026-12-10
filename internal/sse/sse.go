@@ -9,11 +9,13 @@ import (
 
 // Event represents an SSE message.
 type Event struct {
-	Type     string    `json:"type"`
-	Drive    string    `json:"drive,omitempty"`
-	RipID    int       `json:"rip_id,omitempty"` // for transfer events, which key on a rip's row
-	Message  string    `json:"message,omitempty"`
-	Progress *Progress `json:"progress,omitempty"` // for rip/transfer progress events
+	Type       string    `json:"type"`
+	Drive      string    `json:"drive,omitempty"`
+	RipID      int       `json:"rip_id,omitempty"` // for transfer events, which key on a rip's row
+	TitleIndex int       `json:"title_index,omitempty"`
+	TitleName  string    `json:"title_name,omitempty"` // non-empty: a per-title Collision hold parked
+	Message    string    `json:"message,omitempty"`
+	Progress   *Progress `json:"progress,omitempty"` // for rip/transfer progress events
 }
 
 // Progress represents rip progress information.

@@ -247,11 +247,20 @@ func (c *Cycle) acceptTitle(id int, req accept.TitleRequest) (Reply, error) {
 		return nil, ErrNotFound
 	}
 
-	result, err := c.accepts.ExecuteTitle(session, req, c.dirs())
-	if err != nil {
+	outcome, result, err := c.accepts.ExecuteTitle(session, req, c.dirs())
+	// The outcome decides; the error only carries detail (ADR-0005). A held
+	// title collision arrives as OutcomeCollision with the CollisionError
+	// as detail: the shell answers 409 + collision body and the question
+	// renders on the title's row (the hold is parked on the session).
+	switch outcome {
+	case accept.OutcomeCollision:
 		return nil, err
+	default:
+		if err != nil {
+			return nil, err
+		}
+		return Moved{Dest: result.Dest}, nil
 	}
-	return Moved{Dest: result.Dest}, nil
 }
 
 // undoAccept cancels a queued accept for a rip that is still in progress.

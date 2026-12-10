@@ -48,6 +48,12 @@ type PendingAccept struct {
 	// 0 means "not specified" — the value from autofillTV is used.
 	Season  int `json:"season,omitempty"`
 	Episode int `json:"episode,omitempty"`
+	// TitleName marks a per-title Collision hold: a non-empty name means
+	// the hold parks a single title's accept (TitleIndex locates the row),
+	// and ResolveCollision re-runs the title verb with it. Empty means a
+	// whole-rip request. Only HoldCollision writes these.
+	TitleName  string `json:"title_name,omitempty"`
+	TitleIndex int    `json:"-"`
 }
 
 // Title represents a single title from a rip.
@@ -64,6 +70,7 @@ type Title struct {
 	TvEpisode           int            `json:"tv_episode,omitempty"`
 	State               string         `json:"state"`
 	Error               string         `json:"error,omitempty"`
+	Collision           bool           `json:"collision,omitempty"` // this title's row holds the Override question
 }
 
 // Title lookup errors. The HTTP layer maps both to 404 with the error
@@ -164,10 +171,21 @@ type Snapshot struct {
 // Snapshot returns a deep copy of the record safe to read or serialise
 // outside the record's lock. The lock itself and the channel/cancel
 // plumbing are never part of a snapshot.
-// AcceptMu returns the mutex that serialises accepts against this
-// session. The accept coordinator locks it around every Accept execution
-// (queued or explicit); it never escapes the record.
-func (s *Session) AcceptMu() *sync.Mutex { return &s.acceptMu }
+// WithAcceptLock runs fn while holding the mutex that serialises accepts
+// against this session, so two accepts cannot race over the rip directory
+// or the destination folder (queued or explicit). The lock spans the whole
+// move, so it cannot be a per-method lock — but it never leaves the
+// record: callers pass a callback, they never hold the mutex itself.
+func (s *Session) WithAcceptLock(fn func()) {
+	s.acceptMu.Lock()
+	defer s.acceptMu.Unlock()
+	fn()
+}
+
+// Snapshot returns a deep copy of the record safe to read or serialise
+// outside the record's lock. A parked Collision hold's title reference
+// marks the held title's row, so a snapshot already carries which title
+// owns the Override question.
 
 func (s *Session) Snapshot() Snapshot {
 	s.mu.Lock()
@@ -205,6 +223,12 @@ func (s *Session) Snapshot() Snapshot {
 		titles := make([]*Title, len(s.titles))
 		for i, t := range s.titles {
 			tc := *t
+			if s.collision != nil && s.pendingAccept != nil && s.pendingAccept.TitleName == t.SourceFile {
+				// The parked hold's request carries this title: the row
+				// holds the Override question until ResolveCollision
+				// answers it.
+				tc.Collision = true
+			}
 			titles[i] = &tc
 		}
 		snap.Titles = titles
@@ -382,9 +406,9 @@ func (s *Session) PeekQueuedRequest() (pa *PendingAccept, ok bool, dropped bool)
 // HoldCollision records the Collision hold: the request stays stored on
 // the session together with the destination paths the Transfer refused to
 // overwrite, and the Override question shows on the rip row until
-// resolved. Nothing moved, nothing recorded. Used by both the explicit
-// accept on a complete session (fresh request) and the queued
-// auto-execute (the already-stored request).
+// resolved. Nothing moved, nothing recorded. Used by every accept path —
+// the whole-rip accept (explicit or queued auto-execute) and the
+// per-title accept, whose request carries the title reference.
 func (s *Session) HoldCollision(pa *PendingAccept, paths []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -407,6 +431,22 @@ func (s *Session) DropQueuedRequest() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pendingAccept = nil
+}
+
+// TakeHeldRequest pops the request a parked Collision hold carries, for
+// execution with replace. Unlike TakeQueuedRequest it does not require the
+// session match: a title hold moves with the title's own match (which may
+// be unset), not the session's. The hold's request was coherent when it
+// parked, so no re-validation here.
+func (s *Session) TakeHeldRequest() (pa *PendingAccept, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.collision == nil || s.pendingAccept == nil {
+		return nil, false
+	}
+	pa = s.pendingAccept
+	s.pendingAccept = nil
+	return pa, true
 }
 
 // CommitQueued settles a queued accept that has just executed: the queued
@@ -506,6 +546,16 @@ func (s *Session) TitleFailed(idx int, errMsg string) {
 	defer s.mu.Unlock()
 	s.titles[idx].State = "error"
 	s.titles[idx].Error = errMsg
+}
+
+// ResetTitle returns a title row to pending: the move refused (a Collision
+// hold parked or a Transfer canceled) and nothing landed — the row stays
+// retriable.
+func (s *Session) ResetTitle(idx int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.titles[idx].State = "pending"
+	s.titles[idx].Error = ""
 }
 
 // TitleAccepted records a moved title and reports whether every title on
