@@ -58,8 +58,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any, required bool) bo
 // shutdown) lives behind cycle — handlers only decode, Apply and map
 // outcomes.
 type Server struct {
-	cfg     *config.Config
-	cfgPath string // path to config file for persistence
+	store   *config.Store // owns the settings spec (ADR-0004)
 	scanner *drive.Scanner
 	ripper  rip.Ripper
 	namer   *naming.Chain
@@ -75,20 +74,15 @@ type Server struct {
 	// graceful shutdown so a running scan cannot outlive the server.
 	scanCtx    context.Context
 	cancelScan context.CancelFunc
-
-	// mu guards cfg reads and writes (config PUT vs ripcycle's snapshot
-	// accessor, drive-card reads, and the handlers below).
-	mu sync.Mutex
 }
 
 // New creates a new Server and the ripcycle module behind it. The Cycle is
-// constructed here because its config accessor reads cfg under this
-// server's mutex — ripcycle never caches config.
+// constructed here because its config accessor reads the store's snapshot
+// at decision time — ripcycle never caches config.
 func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.Ripper, namer *naming.Chain, sseMgr *sse.Manager, m *metrics.Metrics, lib *library.Store) *Server {
 	scanCtx, cancelScan := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:        cfg,
-		cfgPath:    cfgPath,
+		store:      config.NewStore(cfg, cfgPath, realCheckDirWritable),
 		scanner:    scanner,
 		ripper:     ripper,
 		namer:      namer,
@@ -110,23 +104,25 @@ func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.
 	return s
 }
 
+// cfg returns the store's current config for simple reads and tests.
+func (s *Server) cfg() config.Config { return s.store.Config() }
+
 // Cycle exposes the rip lifecycle module, for wiring the drive event loop.
 func (s *Server) Cycle() *ripcycle.Cycle { return s.cycle }
 
-// ripSnapshot is ripcycle's config accessor: a coherent snapshot read under
-// the server mutex so a concurrent config PUT cannot race a rip decision.
+// ripSnapshot is ripcycle's config accessor: a coherent snapshot read from
+// the store so a concurrent config PUT cannot race a rip decision.
 func (s *Server) ripSnapshot() ripcycle.Snapshot {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	c := s.store.Config()
 	return ripcycle.Snapshot{
-		TempDir:        s.cfg.TempDir,
-		MoviesDir:      s.cfg.MoviesDir,
-		TVDir:          s.cfg.TVDir(),
-		AutoSequence:   s.cfg.AutoSequence,
-		AutoRip:        s.cfg.AutoRip,
-		TempFillLimit:  s.cfg.TempFillLimitPercent,
-		MoveFillLimit:  s.cfg.MoveFillLimitPercent,
-		MinTitleLength: s.cfg.MinTitleLength,
+		TempDir:        c.TempDir,
+		MoviesDir:      c.MoviesDir,
+		TVDir:          c.TVDir(),
+		AutoSequence:   c.AutoSequence,
+		AutoRip:        c.AutoRip,
+		TempFillLimit:  c.TempFillLimitPercent,
+		MoveFillLimit:  c.MoveFillLimitPercent,
+		MinTitleLength: c.MinTitleLength,
 	}
 }
 
@@ -711,30 +707,17 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, results)
 }
 
-// handleGetConfig returns the current config.
+// handleGetConfig returns the current config, provider API keys scrubbed.
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	// Don't expose the provider API keys
-	cfg := *s.cfg
-	if cfg.Providers != nil {
-		providers := make(map[string]config.ProviderConfig, len(cfg.Providers))
-		for name := range cfg.Providers {
-			providers[name] = config.ProviderConfig{}
-		}
-		cfg.Providers = providers
-	}
-	s.mu.Unlock()
-	writeJSON(w, cfg)
+	writeJSON(w, s.store.Scrubbed())
 }
-
-// checkDirWritable probes a candidate directory's writability; seam for
-// tests (handlePutConfig, L13).
-var checkDirWritable = realCheckDirWritable
 
 // realCheckDirWritable creates dir when absent and verifies the server
 // process can write a probe file into it. Lazy creation matches the rip
 // start path (temp dirs are made on demand), so "absent but creatable" is
 // accepted and only a real permission/existence failure is rejected.
+// Injected into the config store as its DirProbe — the settings rule
+// ("dirs must be usable") lives in config; the mechanism lives here.
 func realCheckDirWritable(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -749,233 +732,54 @@ func realCheckDirWritable(dir string) error {
 	return nil
 }
 
-// handlePutConfig updates config values and persists to disk. Invalid
-// values are rejected with 400 before anything changes (L13). ripcycle
-// reads the live config through its snapshot accessor, so no rip-lifecycle
-// propagation happens here; provider keys/orders and the ripper's
-// min-title-length stay handler business.
+// handlePutConfig updates config values and persists to disk. It holds no
+// settings spec: decode → store.Apply (validate + mutate, ADR-0004) →
+// propagate what changed to the live naming chain and ripper → store.Save
+// → respond. ripcycle reads the live config through its snapshot accessor,
+// so no rip-lifecycle propagation happens here.
 func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	var updates map[string]interface{}
 	if !decodeJSON(w, r, &updates, true) {
 		return
 	}
 
-	// L13: reject invalid values before touching the live config — all or
-	// nothing. http_port out of range previously persisted and only failed
-	// at the next restart's bind; unwritable dirs previously surfaced much
-	// later as mid-rip write errors.
-	if raw, ok := updates["http_port"]; ok {
-		n, isNum := raw.(float64)
-		if !isNum || n < 1 || n > 65535 {
-			http.Error(w, fmt.Sprintf("http_port must be an integer between 1 and 65535, got %v", raw), http.StatusBadRequest)
-			return
-		}
+	props, err := s.store.Apply(updates)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
-	for _, key := range []string{"movies_dir", "temp_dir"} {
-		raw, ok := updates[key]
-		if !ok {
-			continue
-		}
-		v, isStr := raw.(string)
-		if !isStr || v == "" {
-			http.Error(w, fmt.Sprintf("%s must be a non-empty string", key), http.StatusBadRequest)
-			return
-		}
-		// Expand "~" to the home directory before the writability check so
-		// both the check and the assignment below act on the real path —
-		// a raw "~/Movies" would otherwise create a literal "~" dir.
-		v = config.ExpandHome(v)
-		updates[key] = v
-		if err := checkDirWritable(v); err != nil {
-			http.Error(w, fmt.Sprintf("%s %q is not usable: %v", key, v, err), http.StatusBadRequest)
-			return
-		}
-	}
-	// tv_shows_dir may be empty (falls back to movies_dir), but a non-empty
-	// value must survive the same writability probe as movies_dir/temp_dir.
-	if raw, ok := updates["tv_shows_dir"]; ok {
-		v, isStr := raw.(string)
-		if !isStr {
-			http.Error(w, fmt.Sprintf("tv_shows_dir must be a string, got %v", raw), http.StatusBadRequest)
-			return
-		}
-		if v != "" {
-			v = config.ExpandHome(v)
-			if err := checkDirWritable(v); err != nil {
-				http.Error(w, fmt.Sprintf("tv_shows_dir %q is not usable: %v", v, err), http.StatusBadRequest)
-				return
-			}
-			updates["tv_shows_dir"] = v
-		}
-	}
-	// L13: the provider keys and metadata orders are validated up front too
-	// (all or nothing) — a malformed providers.X or metadata entry must 400
-	// without partially mutating the live config.
-	if rawProviders, ok := updates["providers"].(map[string]interface{}); ok {
-		for name, raw := range rawProviders {
-			if _, ok := raw.(map[string]interface{}); !ok {
-				http.Error(w, fmt.Sprintf("providers.%s must be an object", name), http.StatusBadRequest)
-				return
-			}
-		}
-	}
-	if rawMeta, ok := updates["metadata"].(map[string]interface{}); ok {
-		for _, key := range []string{"movies", "tv"} {
-			rawList, ok := rawMeta[key].([]interface{})
-			if !ok {
-				continue
-			}
-			for _, raw := range rawList {
-				name, isStr := raw.(string)
-				if !isStr || name == "" {
-					http.Error(w, fmt.Sprintf("metadata.%s entries must be non-empty provider names", key), http.StatusBadRequest)
-					return
-				}
-			}
-		}
-	}
-	s.mu.Lock()
-	if v, ok := updates["movies_dir"].(string); ok && v != "" {
-		s.cfg.MoviesDir = v
-	}
-	if v, ok := updates["tv_shows_dir"].(string); ok {
-		s.cfg.TVShowsDir = v
-	}
-	if v, ok := updates["temp_dir"].(string); ok && v != "" {
-		s.cfg.TempDir = v
-	}
-	newKey, keyPresent := updates["tmdb_api_key"].(string)
-	if keyPresent {
-		// Legacy flat key: map onto the TMDb provider so old clients keep
-		// working until they adopt the nested form.
-		if s.cfg.Providers == nil {
-			s.cfg.Providers = map[string]config.ProviderConfig{"tmdb": {}, "omdb": {}}
-		}
-		pc := s.cfg.Providers["tmdb"]
-		pc.APIKey = newKey
-		s.cfg.Providers["tmdb"] = pc
-	}
-	// Nested provider keys: {"providers": {"tmdb": {"api_key": "..."},
-	// "omdb": {"api_key": "..."}}} — empty string disables a provider.
-	// Shape was validated before the lock (L13); apply without early returns.
-	if rawProviders, ok := updates["providers"].(map[string]interface{}); ok {
-		if s.cfg.Providers == nil {
-			s.cfg.Providers = map[string]config.ProviderConfig{"tmdb": {}, "omdb": {}}
-		}
-		for name, raw := range rawProviders {
-			pcMap, _ := raw.(map[string]interface{})
-			newProviderKey, _ := pcMap["api_key"].(string)
-			pc := s.cfg.Providers[name]
-			pc.APIKey = newProviderKey
-			s.cfg.Providers[name] = pc
-		}
-	}
-	// Per-media-type provider try-orders: {"metadata": {"movies": [...],
-	// "tv": [...]}} — first entry is the primary provider. Entries were
-	// validated before the lock (L13); apply without early returns.
-	if rawMeta, ok := updates["metadata"].(map[string]interface{}); ok {
-		for key, target := range map[string]*[]string{"movies": &s.cfg.Metadata.Movies, "tv": &s.cfg.Metadata.TV} {
-			rawList, ok := rawMeta[key].([]interface{})
-			if !ok {
-				continue
-			}
-			order := toStringList(rawList)
-			if len(order) > 0 {
-				*target = order
-			}
-		}
-	}
-	if v, ok := updates["http_port"].(float64); ok && v > 0 {
-		s.cfg.HTTPPort = int(v)
-	}
-	if v, ok := updates["http_host"].(string); ok && v != "" {
-		s.cfg.HTTPHost = v
-	}
-	if v, ok := updates["auto_sequence"].(bool); ok {
-		s.cfg.AutoSequence = v
-	}
-	if v, ok := updates["autorip"].(bool); ok {
-		s.cfg.AutoRip = v
-	}
-	if v, ok := updates["min_title_length"].(float64); ok {
-		n := int(v)
-		if n < 0 {
-			n = 0
-		}
-		s.cfg.MinTitleLength = n
-	}
-	if v, ok := updates["temp_fill_limit_percent"].(float64); ok {
-		n := int(v)
-		if n < 0 {
-			n = 0
-		}
-		if n > 100 {
-			n = 100
-		}
-		s.cfg.TempFillLimitPercent = n
-	}
-	if v, ok := updates["move_fill_limit_percent"].(float64); ok {
-		n := int(v)
-		if n < 0 {
-			n = 0
-		}
-		if n > 100 {
-			n = 100
-		}
-		s.cfg.MoveFillLimitPercent = n
-	}
-	// Snapshot the config for saving and response, release lock before I/O
-	cfgCopy := *s.cfg
 
-	s.mu.Unlock()
-
-	// Propagate provider keys and orders to the live chain so Settings takes
-	// effect without a restart.
+	// Propagate what Apply changed to the live consumers so Settings takes
+	// effect without a restart (ADR-0004: config reports, consumers apply).
 	if s.namer != nil {
-		if keyPresent {
-			s.namer.SetAPIKey("tmdb", newKey)
-			logger.Info("TMDb API key updated", "enabled", newKey != "")
-		}
-		if rawProviders, ok := updates["providers"].(map[string]interface{}); ok {
-			for name, raw := range rawProviders {
-				if pcMap, ok := raw.(map[string]interface{}); ok {
-					key, _ := pcMap["api_key"].(string)
-					// Chain.SetAPIKey logs the change; no duplicate line here.
-					s.namer.SetAPIKey(name, key)
-				}
+		if len(props.ProviderKeysChanged) > 0 {
+			c := s.store.Config()
+			for _, name := range props.ProviderKeysChanged {
+				s.namer.SetAPIKey(name, c.ProviderKey(name))
 			}
 		}
-		if rawMeta, ok := updates["metadata"].(map[string]interface{}); ok {
-			movies, _ := rawMeta["movies"].([]interface{})
-			tv, _ := rawMeta["tv"].([]interface{})
-			if len(movies) > 0 || len(tv) > 0 {
-				s.namer.SetOrders(toStringList(movies), toStringList(tv))
-				logger.Info("Metadata provider orders updated")
-			}
+		if props.OrdersChanged {
+			m := s.store.Config().Metadata
+			s.namer.SetOrders(m.Movies, m.TV)
+			logger.Info("Metadata provider orders updated")
+		}
+	}
+	if props.MinTitleLengthChanged {
+		if setter, ok := s.ripper.(rip.MinLengthSetter); ok {
+			setter.SetMinTitleLength(s.store.Config().MinTitleLength)
 		}
 	}
 
-	// Propagate the min-title-length change to the live ripper so Settings
-	// takes effect for the next rip without a restart (N2).
-	if setter, ok := s.ripper.(rip.MinLengthSetter); ok {
-		setter.SetMinTitleLength(cfgCopy.MinTitleLength)
-	}
-
-	// Persist to disk (outside mutex to avoid blocking other handlers)
-	if s.cfgPath != "" {
-		if err := cfgCopy.Save(s.cfgPath); err != nil {
+	// Persist to disk (the store's atomic save, outside any critical path)
+	if s.store.Path() != "" {
+		if err := s.store.Save(); err != nil {
 			logger.Error("Failed to save config", "error", err)
 			http.Error(w, "config saved in memory but not to disk", http.StatusInternalServerError)
 			return
 		}
 	}
 
-	// Never echo the provider API keys back.
-	cfgCopy.Providers = make(map[string]config.ProviderConfig, len(cfgCopy.Providers))
-	for name := range cfgCopy.Providers {
-		cfgCopy.Providers[name] = config.ProviderConfig{}
-	}
-	writeJSON(w, cfgCopy)
+	writeJSON(w, s.store.Scrubbed())
 }
 
 // statusResponse is the GET /api/status body: whether MakeMKV is usable.
@@ -1068,16 +872,4 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		logger.Error("Failed to encode JSON response", "error", err)
 	}
-}
-
-// toStringList converts an interface{} list to a string list.
-func toStringList(raw []interface{}) []string {
-	out := make([]string, 0, len(raw))
-	for _, v := range raw {
-		s, ok := v.(string)
-		if ok && s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
 }

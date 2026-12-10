@@ -31,10 +31,9 @@ func (s *Server) handleScanLibrary(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "library database unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	s.mu.Lock()
-	moviesDir := s.cfg.MoviesDir
-	tvDir := s.cfg.TVDir()
-	s.mu.Unlock()
+	c := s.cfg()
+	moviesDir := c.MoviesDir
+	tvDir := c.TVDir()
 	if strings.TrimSpace(moviesDir) == "" {
 		http.Error(w, "movies_dir is not configured", http.StatusBadRequest)
 		return
@@ -88,7 +87,7 @@ func (s *Server) handleResetLibrary(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "library reset failed", http.StatusInternalServerError)
 		return
 	}
-	logger.Info("Library database reset", "path", s.cfgPath)
+	logger.Info("Library database reset")
 	s.sseMgr.Publish(sse.Event{Type: "library_reset", Message: "Library database reset"})
 	writeJSON(w, map[string]string{"status": "reset"})
 }

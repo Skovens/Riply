@@ -17,7 +17,7 @@ func TestPutConfigRejectsBadValues(t *testing.T) {
 	s, _, _, _ := newSeqServer(t)
 	mux := http.NewServeMux()
 	s.RegisterRoutes(mux)
-	origPort := s.cfg.HTTPPort
+	origPort := s.cfg().HTTPPort
 
 	cases := []struct {
 		name string
@@ -37,8 +37,8 @@ func TestPutConfigRejectsBadValues(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("%s: PUT = %d, want 400 (body: %s)", c.name, rec.Code, rec.Body.String())
 			}
-			if s.cfg.HTTPPort != origPort {
-				t.Errorf("%s: http_port mutated to %d, want %d", c.name, s.cfg.HTTPPort, origPort)
+			if s.cfg().HTTPPort != origPort {
+				t.Errorf("%s: http_port mutated to %d, want %d", c.name, s.cfg().HTTPPort, origPort)
 			}
 		})
 	}
@@ -53,7 +53,7 @@ func TestPutConfigRejectsUnwritableDirs(t *testing.T) {
 	s, _, _, _ := newSeqServer(t)
 	mux := http.NewServeMux()
 	s.RegisterRoutes(mux)
-	origMovies, origTemp := s.cfg.MoviesDir, s.cfg.TempDir
+	origMovies, origTemp := s.cfg().MoviesDir, s.cfg().TempDir
 
 	// A read-only directory (non-root tests honor the mode).
 	ro := filepath.Join(t.TempDir(), "readonly")
@@ -70,8 +70,8 @@ func TestPutConfigRejectsUnwritableDirs(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "temp_dir") {
 		t.Errorf("400 body should name the offending key, got %q", rec.Body.String())
 	}
-	if s.cfg.TempDir != origTemp {
-		t.Errorf("temp_dir mutated to %q despite rejection", s.cfg.TempDir)
+	if s.cfg().TempDir != origTemp {
+		t.Errorf("temp_dir mutated to %q despite rejection", s.cfg().TempDir)
 	}
 
 	// All-or-nothing: valid movies_dir + invalid temp_dir rejects BOTH.
@@ -81,7 +81,7 @@ func TestPutConfigRejectsUnwritableDirs(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("mixed PUT = %d, want 400", rec.Code)
 	}
-	if s.cfg.MoviesDir != origMovies {
+	if s.cfg().MoviesDir != origMovies {
 		t.Errorf("movies_dir mutated despite invalid temp_dir in same request")
 	}
 }
@@ -131,8 +131,8 @@ func TestPutConfigExpandsTildeDirs(t *testing.T) {
 		t.Fatalf("PUT ~/Movies = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
 	want := filepath.Join(home, "Movies")
-	if s.cfg.MoviesDir != want {
-		t.Errorf("MoviesDir = %q, want %q", s.cfg.MoviesDir, want)
+	if s.cfg().MoviesDir != want {
+		t.Errorf("MoviesDir = %q, want %q", s.cfg().MoviesDir, want)
 	}
 	if _, err := os.Stat(filepath.Join(home, "Movies")); err != nil {
 		t.Errorf("expanded directory not created: %v", err)
@@ -156,8 +156,8 @@ func TestPutConfigTVShowsDir(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT empty tv_shows_dir = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
-	if s.cfg.TVShowsDir != "" {
-		t.Errorf("TVShowsDir = %q, want empty", s.cfg.TVShowsDir)
+	if s.cfg().TVShowsDir != "" {
+		t.Errorf("TVShowsDir = %q, want empty", s.cfg().TVShowsDir)
 	}
 
 	// Valid value (lazy-created like movies_dir) is assigned.
@@ -167,8 +167,8 @@ func TestPutConfigTVShowsDir(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT valid tv_shows_dir = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
-	if s.cfg.TVShowsDir != tvDir {
-		t.Errorf("TVShowsDir = %q, want %q", s.cfg.TVShowsDir, tvDir)
+	if s.cfg().TVShowsDir != tvDir {
+		t.Errorf("TVShowsDir = %q, want %q", s.cfg().TVShowsDir, tvDir)
 	}
 
 	// Non-string is rejected.
@@ -177,8 +177,8 @@ func TestPutConfigTVShowsDir(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("PUT numeric tv_shows_dir = %d, want 400", rec.Code)
 	}
-	if s.cfg.TVShowsDir != tvDir {
-		t.Errorf("TVShowsDir mutated to %q on rejected PUT", s.cfg.TVShowsDir)
+	if s.cfg().TVShowsDir != tvDir {
+		t.Errorf("TVShowsDir mutated to %q on rejected PUT", s.cfg().TVShowsDir)
 	}
 
 	// Unwritable directory is rejected without mutation.
@@ -195,7 +195,7 @@ func TestPutConfigTVShowsDir(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "tv_shows_dir") {
 		t.Errorf("400 body should name the offending key, got %q", rec.Body.String())
 	}
-	if s.cfg.TVShowsDir != tvDir {
-		t.Errorf("TVShowsDir mutated to %q despite rejection", s.cfg.TVShowsDir)
+	if s.cfg().TVShowsDir != tvDir {
+		t.Errorf("TVShowsDir mutated to %q despite rejection", s.cfg().TVShowsDir)
 	}
 }
