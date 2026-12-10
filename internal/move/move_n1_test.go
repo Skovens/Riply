@@ -26,7 +26,7 @@ func TestMoveTVSeasonLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := Move(ripDir, moviesDir, moviesDir, "The Test", "2015", 2, 3, Options{})
+	result, err := Move(ripDir, moviesDir, moviesDir, "The Test", 2015, 2, 3, Options{})
 	if err != nil {
 		t.Fatalf("Move TV = %v", err)
 	}
@@ -72,7 +72,7 @@ func TestMoveTVCollisionHolds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip1, "title_t00.mkv"), []byte("first"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip1, moviesDir, moviesDir, "Show", "2020", 1, 1, Options{}); err != nil {
+	if _, err := Move(rip1, moviesDir, moviesDir, "Show", 2020, 1, 1, Options{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -83,7 +83,7 @@ func TestMoveTVCollisionHolds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip2, "title_t00.mkv"), []byte("second"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Move(rip2, moviesDir, moviesDir, "Show", "2020", 1, 1, Options{})
+	_, err := Move(rip2, moviesDir, moviesDir, "Show", 2020, 1, 1, Options{})
 	var ce CollisionError
 	if !errors.As(err, &ce) {
 		t.Fatalf("overlapping re-accept err = %v, want CollisionError", err)
@@ -141,7 +141,7 @@ func TestMoveTVPartialFailureKeepsRipDir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(ripDir, "bad.mkv"), 0o644) })
 
-	result, err := Move(ripDir, moviesDir, moviesDir, "Show", "2020", 1, 1, Options{})
+	result, err := Move(ripDir, moviesDir, moviesDir, "Show", 2020, 1, 1, Options{})
 	if err == nil {
 		t.Fatal("expected error for failed episode move")
 	}
@@ -174,7 +174,7 @@ func TestMoveTVMergesIntoExistingShowFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip1, "a.mkv"), []byte("a"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip1, moviesDir, moviesDir, "Show", "2020", 1, 1, Options{}); err != nil {
+	if _, err := Move(rip1, moviesDir, moviesDir, "Show", 2020, 1, 1, Options{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -185,7 +185,7 @@ func TestMoveTVMergesIntoExistingShowFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip2, "b.mkv"), []byte("b"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip2, moviesDir, moviesDir, "Show", "2020", 2, 1, Options{}); err != nil {
+	if _, err := Move(rip2, moviesDir, moviesDir, "Show", 2020, 2, 1, Options{}); err != nil {
 		t.Fatal(err)
 	}
 

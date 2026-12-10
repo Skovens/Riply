@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"time"
 
@@ -226,7 +225,7 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 	// POST /cancel-transfer with full rollback in the mover.
 	progress, canceled := c.startTransfer(sess)
 	defer c.stopTransfer(sess)
-	result, err := move.Move(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, match.Title, strconv.Itoa(match.Year), tvSeason, tvEpisode, move.Options{
+	result, err := move.Move(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode, move.Options{
 		Override: in.Override,
 		Progress: progress,
 		Canceled: canceled,
