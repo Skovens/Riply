@@ -18,8 +18,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Run tests before release
-        run: go test -race ./...
+      # Same green-check recipe as CI — one home, no weaker copy.
+      - name: Run the green checks
+        run: scripts/check.sh
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:
