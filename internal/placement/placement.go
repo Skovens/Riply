@@ -129,6 +129,16 @@ func TitleKind(season int) Kind {
 	return resolve(GuessUnknown, nil, false, season)
 }
 
+// KindFor answers the drive card's media-type preview: what kind does this
+// naming match imply? It is the one-question seam for callers that hold a
+// match and need only the kind — the rest of the trust order (request
+// signal, library history, floors) is irrelevant there, so the full Decide
+// is not invoked for a preview. A nil match floors to Movie, like every
+// unidentifiable answer.
+func KindFor(match *naming.Result) Kind {
+	return resolve(GuessUnknown, match, false, 0)
+}
+
 // Request is the explicit signal an accept carries: what the user (or a
 // queued request) asked for, before any authority ranking. Zero values mean
 // "not specified".

@@ -255,6 +255,23 @@ func TestSeriesName(t *testing.T) {
 	}
 }
 
+// TestKindFor pins the media-type preview seam (GLOSSARY.md): the kind a
+// naming match implies, asked directly — no trust order, no library, no
+// request signal — with a nil match flooring to Movie.
+func TestKindFor(t *testing.T) {
+	tv := naming.Result{Title: "KLOVN", IsTV: true}
+	if got := KindFor(&tv); got != TV {
+		t.Errorf("KindFor(tv match) = %q, want %q", got, TV)
+	}
+	movie := naming.Result{Title: "Inception"}
+	if got := KindFor(&movie); got != Movie {
+		t.Errorf("KindFor(movie match) = %q, want %q", got, Movie)
+	}
+	if got := KindFor(nil); got != Movie {
+		t.Errorf("KindFor(nil) = %q, want the Movie floor", got)
+	}
+}
+
 func TestGuessMediaType(t *testing.T) {
 	if mt, ok := (GuessTV).MediaType(); !ok || mt != naming.TV {
 		t.Errorf("GuessTV.MediaType() = %q, %v", mt, ok)
