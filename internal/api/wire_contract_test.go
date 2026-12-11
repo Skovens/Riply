@@ -8,8 +8,8 @@ import (
 
 	"riply/internal/drive"
 	"riply/internal/naming"
-	"riply/internal/ripressession"
 	"riply/internal/ripcycle"
+	"riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
@@ -51,19 +51,19 @@ func TestWireContract(t *testing.T) {
 	driveRow := ripcycle.DriveRow{
 		Drive: drive.Drive{
 			Name: "BD-RE", Path: "/dev/sr0", State: "complete",
-			DiscName: "SHOW",
+			DiscName:          "SHOW",
 			AutoNamingEnabled: true, AutoSequenceEnabled: true, AutoRipEnabled: false,
 			HasDisc: true,
 		},
 		CanonicalName: "Show", CanonicalYear: 2020,
 		CanonicalProvider: "tmdb", CanonicalExtID: "7",
 		AcceptedName: "Show",
-		NextUp:     &ripcycle.NextUpInfo{Series: "Show", Season: 2, Episode: 1},
-		LastRip:    &ripcycle.LastRipInfo{Title: "Show", Year: 2020, MediaType: "tv", Season: 1, Episode: 9, Provider: "tmdb", MatchID: "7"},
-		Suggest:    &ripcycle.SuggestInfo{Season: 2, Episode: 1},
-		ActiveRip:  &active,
-		MediaType:  "tv",
-		NeedsInput: true,
+		NextUp:       &ripcycle.NextUpInfo{Series: "Show", Season: 2, Episode: 1},
+		LastRip:      &ripcycle.LastRipInfo{Title: "Show", Year: 2020, MediaType: "tv", Season: 1, Episode: 9, Provider: "tmdb", MatchID: "7"},
+		Suggest:      &ripcycle.SuggestInfo{Season: 2, Episode: 1},
+		ActiveRip:    &active,
+		MediaType:    "tv",
+		NeedsInput:   true,
 	}
 	title := &ripressession.Title{
 		SourceFile: "SHOW_t03.mkv", SizeMB: 4200.5, IsMainFile: true,
@@ -78,9 +78,9 @@ func TestWireContract(t *testing.T) {
 	}
 
 	golden := map[string]interface{}{
-		"event_types":  sse.AllTypes(),
-		"event":        event,
-		"view":         view,
+		"event_types": sse.AllTypes(),
+		"event":       event,
+		"view":        view,
 	}
 
 	b, err := json.MarshalIndent(golden, "", "  ")

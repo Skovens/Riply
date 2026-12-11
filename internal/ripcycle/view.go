@@ -68,8 +68,8 @@ type DriveRow struct {
 	NextUp            *NextUpInfo  `json:"next_up,omitempty"`
 	LastRip           *LastRipInfo `json:"last_rip,omitempty"`
 	Suggest           *SuggestInfo `json:"suggest,omitempty"`
-	ActiveRip         *ActiveRip   `json:"active_rip,omitempty"` // the rip occupying this drive, if any
-	MediaType         string       `json:"media_type,omitempty"` // "movie" or "tv" from the naming match
+	ActiveRip         *ActiveRip   `json:"active_rip,omitempty"`  // the rip occupying this drive, if any
+	MediaType         string       `json:"media_type,omitempty"`  // "movie" or "tv" from the naming match
 	NeedsInput        bool         `json:"needs_input,omitempty"` // disc present, but no match and no usable suggestion
 }
 
