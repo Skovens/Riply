@@ -251,6 +251,43 @@ func TestReset(t *testing.T) {
 	}
 }
 
+// TestSeriesNext pins the one "what comes next" derivation both the
+// /api/library series rows and the NextUp autofill path call: highest
+// season, one past its highest episode; a hint narrows to that season and
+// floors at (hint, 1) when it has no rows; no season > 0 and no hint is
+// honestly unknown.
+func TestSeriesNext(t *testing.T) {
+	rows := []Entry{
+		{Title: "KLOVN", Season: 1, Episode: 4},
+		{Title: "KLOVN", Season: 2, Episode: 1},
+		{Title: "KLOVN", Season: 2, Episode: 7},
+		{Title: "KLOVN", Season: 0, Episode: 0}, // movies-style row never wins
+	}
+	cases := []struct {
+		name            string
+		rows            []Entry
+		hint            int
+		season, episode int
+		ok              bool
+	}{
+		{"highest season one past", rows, 0, 2, 8, true},
+		{"hint narrows to its season", rows, 1, 1, 5, true},
+		{"hint season has episodes", rows, 2, 2, 8, true},
+		{"hint season absent floors at 1", rows, 3, 3, 1, true},
+		{"no season and no hint is unknown", []Entry{{Title: "KLOVN", Season: 0}}, 0, 0, 0, false},
+		{"no rows is unknown", nil, 0, 0, 0, false},
+		{"hint alone always lands", nil, 4, 4, 1, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			season, episode, ok := seriesNext(tc.rows, tc.hint)
+			if season != tc.season || episode != tc.episode || ok != tc.ok {
+				t.Errorf("seriesNext = (%d,%d,%v), want (%d,%d,%v)", season, episode, ok, tc.season, tc.episode, tc.ok)
+			}
+		})
+	}
+}
+
 func TestLastRip(t *testing.T) {
 	dir := t.TempDir()
 	st := openStore(t, filepath.Join(dir, "library.db"))

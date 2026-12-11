@@ -267,35 +267,63 @@ func (s *Store) Add(ctx context.Context, e Entry) error {
 	return nil
 }
 
-// Snapshot returns every entry plus aggregated series and counters.
-func (s *Store) Snapshot(ctx context.Context) (Snapshot, error) {
-	snap := Snapshot{Entries: make([]Entry, 0)}
+// entryColumns is the one column list every full-entry query selects; a new
+// column means one edit here — migration v3 already paid the multi-copy
+// cost once (backfilling legacy columns across every query).
+const entryColumns = `id, disc_name, disc_hash, title, year, media_type, season, episode, tmdb_id, provider, provider_id, output_path, source, missing, moved_at, created_at`
 
-	rows, err := s.db.QueryContext(ctx, `SELECT id, disc_name, disc_hash, title, year, media_type, season, episode, tmdb_id, provider, provider_id, output_path, source, missing, moved_at, created_at FROM library ORDER BY title COLLATE NOCASE, season, episode`)
+// scanEntry scans one library row (entryColumns order) into an Entry.
+func scanEntry(scan func(dest ...any) error) (Entry, error) {
+	var (
+		e       Entry
+		missing int
+	)
+	if err := scan(&e.ID, &e.DiscName, &e.DiscHash, &e.Title, &e.Year, &e.MediaType,
+		&e.Season, &e.Episode, &e.TMDBID, &e.Provider, &e.ProviderID, &e.OutputPath, &e.Source,
+		&missing, &e.MovedAt, &e.CreatedAt); err != nil {
+		return Entry{}, err
+	}
+	e.Missing = missing != 0
+	return e, nil
+}
+
+// queryEntries runs the store's one full-entry SELECT: SELECT
+// <entryColumns> FROM library <tail> — the tail carries WHERE/ORDER BY and
+// any args. Ordering (Snapshot) and dedup (RipMatches/HashMatches) stay
+// per-caller.
+func (s *Store) queryEntries(ctx context.Context, tail string, args ...any) ([]Entry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+entryColumns+` FROM library `+tail, args...)
 	if err != nil {
-		return snap, fmt.Errorf("library: query entries: %w", err)
+		return nil, fmt.Errorf("library: query entries: %w", err)
 	}
 	defer rows.Close()
+	out := make([]Entry, 0)
+	for rows.Next() {
+		e, err := scanEntry(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("library: scan entry: %w", err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("library: read entries: %w", err)
+	}
+	return out, nil
+}
+
+// Snapshot returns every entry plus aggregated series and counters.
+func (s *Store) Snapshot(ctx context.Context) (Snapshot, error) {
+	entries, err := s.queryEntries(ctx, `ORDER BY title COLLATE NOCASE, season, episode`)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	snap := Snapshot{Entries: entries}
 
 	var tv []Entry
-	for rows.Next() {
-		var (
-			e       Entry
-			missing int
-		)
-		if err := rows.Scan(&e.ID, &e.DiscName, &e.DiscHash, &e.Title, &e.Year, &e.MediaType,
-			&e.Season, &e.Episode, &e.TMDBID, &e.Provider, &e.ProviderID, &e.OutputPath, &e.Source,
-			&missing, &e.MovedAt, &e.CreatedAt); err != nil {
-			return snap, fmt.Errorf("library: scan entry: %w", err)
-		}
-		e.Missing = missing != 0
-		snap.Entries = append(snap.Entries, e)
+	for _, e := range snap.Entries {
 		if !e.Missing && e.MediaType == "tv" {
 			tv = append(tv, e)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return snap, fmt.Errorf("library: read entries: %w", err)
 	}
 
 	var scannedAt sql.NullString
@@ -322,6 +350,46 @@ func (s *Store) Snapshot(ctx context.Context) (Snapshot, error) {
 	return snap, nil
 }
 
+// seriesNext is the one "what comes next for this series" derivation
+// (GLOSSARY.md's next-up): the highest season carrying rows, one past its
+// highest episode; with a seasonHint > 0, one past the highest episode in
+// that season, or (hint, 1) when that season has no rows yet. ok is false
+// when no row carries a season > 0 and no hint was given — an unknown
+// position is honest, not invented. buildSeries' series rows and NextUp's
+// autofill/suggest path both call it, so the two answers cannot drift.
+func seriesNext(rows []Entry, seasonHint int) (season, episode int, ok bool) {
+	if seasonHint > 0 {
+		highest := 0
+		found := false
+		for _, r := range rows {
+			if r.Season == seasonHint && r.Episode > highest {
+				highest = r.Episode
+				found = true
+			}
+		}
+		if !found {
+			return seasonHint, 1, true
+		}
+		return seasonHint, highest + 1, true
+	}
+	highestSeason := 0
+	for _, r := range rows {
+		if r.Season > highestSeason {
+			highestSeason = r.Season
+		}
+	}
+	if highestSeason == 0 {
+		return 0, 0, false
+	}
+	highestEp := 0
+	for _, r := range rows {
+		if r.Season == highestSeason && r.Episode > highestEp {
+			highestEp = r.Episode
+		}
+	}
+	return highestSeason, highestEp + 1, true
+}
+
 // buildSeries groups non-missing TV entries by lowercased title.
 func buildSeries(entries []Entry) []Series {
 	type agg struct {
@@ -329,6 +397,7 @@ func buildSeries(entries []Entry) []Series {
 		year    int
 		tmdbID  int
 		present map[int]map[int]bool
+		rows    []Entry // the group's rows, for seriesNext
 		count   int
 	}
 	var order []string
@@ -355,6 +424,7 @@ func buildSeries(entries []Entry) []Series {
 			g.present[e.Season] = make(map[int]bool)
 		}
 		g.present[e.Season][e.Episode] = true
+		g.rows = append(g.rows, e)
 	}
 
 	series := make([]Series, 0, len(groups))
@@ -384,22 +454,8 @@ func buildSeries(entries []Entry) []Series {
 			Episodes: g.count,
 			Seasons:  seasonsOut,
 		}
-		// Next up: highest season > 0 and one past its highest episode.
-		for i := len(seasonsOut) - 1; i >= 0; i-- {
-			ss := seasonsOut[i]
-			if ss.Season <= 0 {
-				continue
-			}
-			out.NextSeason = ss.Season
-			highest := 0
-			for _, ep := range ss.Episodes {
-				if ep > highest {
-					highest = ep
-				}
-			}
-			out.NextEpisode = highest + 1
-			break
-		}
+		// Next up: the one derivation, hint 0 (series rows carry no request).
+		out.NextSeason, out.NextEpisode, _ = seriesNext(g.rows, 0)
 		series = append(series, out)
 	}
 	sort.SliceStable(series, func(i, j int) bool {
@@ -409,80 +465,31 @@ func buildSeries(entries []Entry) []Series {
 }
 
 // NextUp returns the next season/episode to rip for a title. ok is false when
-// no stored episode carries a season number > 0 for that title. providerID
-// (with its provider) is the provider-neutral match id; rows match on
-// provider+provider_id when both sides know one, else by title.
+// no stored episode carries a season number > 0 for that title and no hint
+// narrows it. providerID (with its provider) is the provider-neutral match
+// id; rows match on provider+provider_id when both sides know one, else by
+// title. The position itself comes from seriesNext — the same derivation
+// the /api/library series rows use.
 func (s *Store) NextUp(ctx context.Context, title, provider, providerID string, seasonHint int) (season, episode int, ok bool) {
-	rows, err := s.db.QueryContext(ctx, `SELECT title, provider, provider_id, season, episode FROM library WHERE media_type='tv' AND missing=0`)
+	rows, err := s.queryEntries(ctx, `WHERE media_type = 'tv' AND missing = 0`)
 	if err != nil {
-		return 0, 0, false
-	}
-	defer rows.Close()
-
-	type row struct {
-		title      string
-		provider   string
-		providerID string
-		season     int
-		episode    int
-	}
-	var matched []row
-	for rows.Next() {
-		var r row
-		if err := rows.Scan(&r.title, &r.provider, &r.providerID, &r.season, &r.episode); err != nil {
-			return 0, 0, false
-		}
-		matched = append(matched, r)
-	}
-	if err := rows.Err(); err != nil {
 		return 0, 0, false
 	}
 
 	want := strings.TrimSpace(title)
-	var filtered []row
-	for _, r := range matched {
-		if providerID != "" && r.providerID != "" {
-			if r.providerID == providerID && (provider == "" || r.provider == "" || r.provider == provider) {
+	var filtered []Entry
+	for _, r := range rows {
+		if providerID != "" && r.ProviderID != "" {
+			if r.ProviderID == providerID && (provider == "" || r.Provider == "" || r.Provider == provider) {
 				filtered = append(filtered, r)
 			}
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(r.title), want) && want != "" {
+		if strings.EqualFold(strings.TrimSpace(r.Title), want) && want != "" {
 			filtered = append(filtered, r)
 		}
 	}
-
-	if seasonHint > 0 {
-		highest := 0
-		found := false
-		for _, r := range filtered {
-			if r.season == seasonHint && r.episode > highest {
-				highest = r.episode
-				found = true
-			}
-		}
-		if !found {
-			return seasonHint, 1, true
-		}
-		return seasonHint, highest + 1, true
-	}
-
-	highestSeason := 0
-	for _, r := range filtered {
-		if r.season > highestSeason {
-			highestSeason = r.season
-		}
-	}
-	if highestSeason == 0 {
-		return 0, 0, false
-	}
-	highestEp := 0
-	for _, r := range filtered {
-		if r.season == highestSeason && r.episode > highestEp {
-			highestEp = r.episode
-		}
-	}
-	return highestSeason, highestEp + 1, true
+	return seriesNext(filtered, seasonHint)
 }
 
 // LastRip is the most recently moved/recorded library entry.
@@ -516,30 +523,18 @@ func (s *Store) RipMatches(ctx context.Context, name string) ([]Entry, error) {
 	if name == "" {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, disc_name, disc_hash, title, year, media_type, season, episode, tmdb_id, provider, provider_id, output_path, source, missing, moved_at, created_at FROM library WHERE disc_name LIKE ? ESCAPE '\' AND missing = 0 ORDER BY moved_at DESC, created_at DESC`, escapeLike(name))
+	entries, err := s.queryEntries(ctx, `WHERE disc_name LIKE ? ESCAPE '\' AND missing = 0 ORDER BY moved_at DESC, created_at DESC`, escapeLike(name))
 	if err != nil {
 		return nil, fmt.Errorf("library: rip matches: %w", err)
 	}
-	defer rows.Close()
 	out := make([]Entry, 0)
 	seen := make(map[string]bool)
-	for rows.Next() {
-		var (
-			e       Entry
-			missing int
-		)
-		if err := rows.Scan(&e.ID, &e.DiscName, &e.DiscHash, &e.Title, &e.Year, &e.MediaType, &e.Season, &e.Episode, &e.TMDBID, &e.Provider, &e.ProviderID, &e.OutputPath, &e.Source, &missing, &e.MovedAt, &e.CreatedAt); err != nil {
-			return nil, fmt.Errorf("library: scan rip matches: %w", err)
-		}
-		e.Missing = missing != 0
+	for _, e := range entries {
 		if seen[e.OutputPath] {
 			continue
 		}
 		seen[e.OutputPath] = true
 		out = append(out, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("library: read rip matches: %w", err)
 	}
 	return out, nil
 }
@@ -552,29 +547,20 @@ func (s *Store) HashMatches(ctx context.Context, hash string) ([]Entry, error) {
 	if hash == "" {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, disc_name, disc_hash, title, year, media_type, season, episode, tmdb_id, provider, provider_id, output_path, source, missing, moved_at, created_at FROM library WHERE disc_hash = ? AND missing = 0 ORDER BY moved_at DESC, created_at DESC`, hash)
+	entries, err := s.queryEntries(ctx, `WHERE disc_hash = ? AND missing = 0 ORDER BY moved_at DESC, created_at DESC`, hash)
 	if err != nil {
 		return nil, fmt.Errorf("library: hash matches: %w", err)
 	}
-	defer rows.Close()
 	out := make([]Entry, 0)
 	seen := make(map[string]bool)
-	for rows.Next() {
-		var (
-			e       Entry
-			missing int
-		)
-		if err := rows.Scan(&e.ID, &e.DiscName, &e.DiscHash, &e.Title, &e.Year, &e.MediaType, &e.Season, &e.Episode, &e.TMDBID, &e.Provider, &e.ProviderID, &e.OutputPath, &e.Source, &missing, &e.MovedAt, &e.CreatedAt); err != nil {
-			return nil, fmt.Errorf("library: scan hash matches: %w", err)
-		}
-		e.Missing = missing != 0
+	for _, e := range entries {
 		if seen[e.OutputPath] {
 			continue
 		}
 		seen[e.OutputPath] = true
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // escapeLike escapes LIKE metacharacters so a disc name matches literally.
