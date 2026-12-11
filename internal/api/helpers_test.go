@@ -18,6 +18,7 @@ import (
 	"riply/internal/drive"
 	"riply/internal/metrics"
 	"riply/internal/rip"
+	"riply/internal/scan"
 	"riply/internal/sse"
 )
 
@@ -65,7 +66,7 @@ func newRipServer(t *testing.T, ripper rip.Ripper) (*Server, *drive.Scanner) {
 	cfg := config.Default()
 	cfg.TempDir = t.TempDir()
 	cfg.MoviesDir = t.TempDir()
-	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), scanner, ripper, nil, sse.New(), &metrics.Metrics{}, nil)
+	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), scanner, ripper, nil, sse.New(), &metrics.Metrics{}, nil, scan.New(context.Background(), nil, sse.New(), nil))
 	return s, scanner
 }
 

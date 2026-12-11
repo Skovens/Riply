@@ -120,13 +120,17 @@ func ParsePath(rel string) (Entry, bool) {
 	}, true
 }
 
-// Scan walks each root (movies_dir, tv_shows_dir) and upserts every parseable
-// media file into the index. Files that previously existed but are gone now
-// are flagged missing; entries outside the scanned roots are left untouched.
-// The scan never deletes files.
-func (s *Store) Scan(ctx context.Context, roots ...string) (ScanResult, error) {
+// Collect walks each root (movies_dir, tv_shows_dir) and parses every
+// parseable media file into an entry keyed by absolute path. No database
+// access and no store lock: the walk — the slow part of a scan — runs
+// outside the lock, so readers are delayed only by the apply transaction.
+// Files that previously existed but are gone now are flagged missing by
+// ApplyScan; entries outside the scanned roots are left untouched; the
+// scan never deletes files. Returns the absolute roots actually scanned
+// (optional roots skipped) so ApplyScan can scope the missing-flag check.
+func (s *Store) Collect(ctx context.Context, roots ...string) (map[string]Entry, []string, error) {
 	if len(roots) == 0 {
-		return ScanResult{}, fmt.Errorf("library: no scan roots given")
+		return nil, nil, fmt.Errorf("library: no scan roots given")
 	}
 	absRoots := make([]string, 0, len(roots))
 	seen := map[string]bool{}
@@ -136,7 +140,7 @@ func (s *Store) Scan(ctx context.Context, roots ...string) (ScanResult, error) {
 		}
 		root, err := filepath.Abs(r)
 		if err != nil {
-			return ScanResult{}, fmt.Errorf("library: resolve %s: %w", r, err)
+			return nil, nil, fmt.Errorf("library: resolve %s: %w", r, err)
 		}
 		info, err := os.Stat(root)
 		if err != nil || !info.IsDir() {
@@ -151,11 +155,8 @@ func (s *Store) Scan(ctx context.Context, roots ...string) (ScanResult, error) {
 		}
 	}
 	if len(absRoots) == 0 {
-		return ScanResult{}, fmt.Errorf("library: no scan roots given")
+		return nil, nil, fmt.Errorf("library: no scan roots given")
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	found := make(map[string]Entry)
 	for _, root := range absRoots {
@@ -196,9 +197,18 @@ func (s *Store) Scan(ctx context.Context, roots ...string) (ScanResult, error) {
 			return nil
 		})
 		if err != nil {
-			return ScanResult{}, fmt.Errorf("library: scan %s: %w", root, err)
+			return nil, nil, fmt.Errorf("library: scan %s: %w", root, err)
 		}
 	}
+	return found, absRoots, nil
+}
+
+// ApplyScan applies a found-files diff in one transaction: upserts every
+// entry, flags previously-known in-root paths that were not found missing,
+// and records scanned_at. The store lock is held for the transaction.
+func (s *Store) ApplyScan(ctx context.Context, found map[string]Entry, absRoots []string) (ScanResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -304,4 +314,16 @@ func (s *Store) Scan(ctx context.Context, roots ...string) (ScanResult, error) {
 	logger.Info("Library scanned", "dirs", absRoots, "found", len(found),
 		"added", res.Added, "updated", res.Updated, "missing", res.Missing)
 	return res, nil
+}
+
+// Scan walks then applies — the whole scan in one call. The scan engine
+// (internal/scan) splits the two so the walk runs outside the store lock;
+// this convenience keeps the previous all-in-one contract for direct
+// callers.
+func (s *Store) Scan(ctx context.Context, roots ...string) (ScanResult, error) {
+	found, absRoots, err := s.Collect(ctx, roots...)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	return s.ApplyScan(ctx, found, absRoots)
 }

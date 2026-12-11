@@ -23,6 +23,7 @@ import (
 	"riply/internal/metrics"
 	"riply/internal/naming"
 	"riply/internal/rip"
+	"riply/internal/scan"
 	"riply/internal/sse"
 )
 
@@ -92,7 +93,16 @@ func main() {
 			_ = lib.Close()
 		}
 	}()
-	server := api.New(cfg, cfgPath, scanner, ripper, namer, sseMgr, m, lib)
+
+	// Library scan lifecycle — one engine owns scan/reset serialisation,
+	// shutdown cancellation and the events (ADR-0011). Its context is
+	// cancelled with the graceful shutdown so a running scan cannot outlive
+	// the server.
+	scanCtx, cancelScan := context.WithCancel(context.Background())
+	defer cancelScan()
+	scanEngine := scan.New(scanCtx, lib, sseMgr, nil)
+
+	server := api.New(cfg, cfgPath, scanner, ripper, namer, sseMgr, m, lib, scanEngine)
 
 	// Setup routes
 	mux := http.NewServeMux()
@@ -163,6 +173,10 @@ func main() {
 		logger.Error("shutdown timed out", "error", err)
 		os.Exit(1)
 	}
+
+	// Kill any in-flight library scan (ADR-0011): the engine's context is
+	// cancelled once the rip lifecycle has wound down.
+	cancelScan()
 
 	// Shutdown HTTP server.
 	if err := srv.Shutdown(shutdownCtx); err != nil {

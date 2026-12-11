@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"time"
 
 	"riply/internal/accept"
@@ -23,6 +22,7 @@ import (
 	"riply/internal/naming"
 	"riply/internal/rip"
 	"riply/internal/ripcycle"
+	"riply/internal/scan"
 	"riply/internal/sse"
 	"riply/internal/version"
 	"riply/web"
@@ -67,30 +67,24 @@ type Server struct {
 	cycle   *ripcycle.Cycle
 	live    *liveSettings
 
-	// scanMu serialises library scans; reset refuses to overlap a running scan.
-	scanMu sync.Mutex
-
-	// scanCtx is the library scans' context, cancelled with the rest of the
-	// graceful shutdown so a running scan cannot outlive the server.
-	scanCtx    context.Context
-	cancelScan context.CancelFunc
+	// scan owns the Library scan lifecycle (ADR-0011): validation,
+	// scan/reset serialisation, shutdown cancellation and the events.
+	scan *scan.Engine
 }
 
 // New creates a new Server and the ripcycle module behind it. The Cycle is
 // constructed here because its config accessor reads the store's snapshot
 // at decision time — ripcycle never caches config.
-func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.Ripper, namer *naming.Chain, sseMgr *sse.Manager, m *metrics.Metrics, lib *library.Store) *Server {
-	scanCtx, cancelScan := context.WithCancel(context.Background())
+func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.Ripper, namer *naming.Chain, sseMgr *sse.Manager, m *metrics.Metrics, lib *library.Store, scanEng *scan.Engine) *Server {
 	s := &Server{
-		store:      config.NewStore(cfg, cfgPath, realCheckDirWritable),
-		scanner:    scanner,
-		ripper:     ripper,
-		namer:      namer,
-		sseMgr:     sseMgr,
-		metrics:    m,
-		lib:        lib,
-		scanCtx:    scanCtx,
-		cancelScan: cancelScan,
+		store:   config.NewStore(cfg, cfgPath, realCheckDirWritable),
+		scanner: scanner,
+		ripper:  ripper,
+		namer:   namer,
+		sseMgr:  sseMgr,
+		metrics: m,
+		lib:     lib,
+		scan:    scanEng,
 	}
 	// The live-settings registry seeds the current values onto the push-style
 	// consumers (namer, ripper) once — construction-time seeding lives here,
@@ -393,11 +387,10 @@ func (s *Server) handleListRips(w http.ResponseWriter, r *http.Request) {
 }
 
 // Shutdown gracefully shuts down the server: stops accepting new rips,
-// cancels the contexts (killing in-flight makemkvcon and library scans),
-// publishes an SSE shutdown event, closes all SSE connections, and waits for
-// active rips to finish. The rip lifecycle half lives in ripcycle.
+// publishes an SSE shutdown event, closes all SSE connections, and waits
+// for active rips to finish. The rip lifecycle half lives in ripcycle;
+// the scan engine's context is cancelled by main alongside this.
 func (s *Server) Shutdown(shutdownCtx context.Context) error {
-	s.cancelScan()
 	return s.cycle.Shutdown(shutdownCtx)
 }
 
