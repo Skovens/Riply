@@ -146,12 +146,11 @@ func New(deps Deps) *Cycle {
 	return c
 }
 
-// Error sentinels; everything accept- or move-shaped passes through
-// unwrapped (accept.ErrAlreadyAccepted, ErrRipFailed, ErrNoQueuedAccept,
-// move.CollisionError, move.ErrCanceled, accept.FillLimitError). The
-// sentinel → HTTP status mapping lives in one place: respond in
-// internal/api (ADR-0006) — these comments deliberately do not name a
-// status code, so the taxonomy cannot drift between here and there.
+// Error sentinels. classify (taxonomy.go) folds these and the accept/move/
+// rippressession sentinels into the closed Error taxonomy every Apply
+// error crosses (ADR-0007); the Kind → HTTP status mapping lives in
+// respond (internal/api, ADR-0006) — neither side names a status here, so
+// the taxonomy cannot drift between the two homes.
 var (
 	// ErrNoDiscReady: the drive is not StateReady.
 	ErrNoDiscReady = errors.New("no disc ready")
@@ -268,10 +267,18 @@ func (Collided) isReply() {}
 func (Accepted) isReply() {}
 func (Done) isReply()     {}
 
-// Apply executes one user command to completion. ctx bounds only this call
-// (Eject waits ≤15s for the rip goroutine). Long pipelines run under
-// ripcycle's own bookkeeping, never the caller's.
+// Apply is the command seam: the sealed set of rip-touching user actions
+// (ADR-0002). Every error crosses it through classify — the closed
+// taxonomy is part of the seam's interface (ADR-0007). ctx bounds only
+// this call (Eject waits ≤15s for the rip goroutine); long pipelines run
+// under ripcycle's own bookkeeping, never the caller's.
 func (c *Cycle) Apply(ctx context.Context, cmd Command) (Reply, error) {
+	rep, err := c.apply(ctx, cmd)
+	return rep, classify(err)
+}
+
+// apply dispatches one command to its verb; the unclassified face.
+func (c *Cycle) apply(ctx context.Context, cmd Command) (Reply, error) {
 	switch cmd := cmd.(type) {
 	case StartRip:
 		return c.startRip(cmd.DrivePath)
