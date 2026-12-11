@@ -34,8 +34,9 @@ const maxRequestBody = 2 << 20 // 2 MiB
 
 // decodeJSON decodes the request body into v under maxRequestBody.
 // Empty body (io.EOF): required bodies get 400; optional ones (the two Accept
-// endpoints — the frontend POSTs them with no body, see app.js acceptRip/
-// acceptName) keep zero values and succeed. Malformed or oversized JSON
+// endpoints — the frontend POSTs them with no body, see commands.js
+// rip.accept / drive.accept in web/static/riply) keep zero values and
+// succeed. Malformed or oversized JSON
 // answers 400 and returns false. 400 is the documented response to an
 // oversized body: MaxBytesReader surfaces the failure mid-decode and these
 // handlers treat any undecodable body the same way.
