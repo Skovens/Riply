@@ -8,6 +8,12 @@
 // interface; HTTP handlers are thin shells that decode a Request and map
 // outcomes to status codes.
 //
+// Both execution verbs delegate the shared Transfer choreography (fill
+// limit, transfer controls, canceled triage, Collision hold parking) to
+// one internal spine (runTransfer); each verb owns its success side
+// (Placement resolution, entry recording, state commit) and its on-failure
+// state reset.
+//
 // Locking: the coordinator serialises accepts on a session through that
 // session's WithAcceptLock (the same discipline the executor always
 // enforced, so two accepts cannot race over the rip directory or claim the
@@ -27,7 +33,10 @@ import (
 	"riply/internal/logger"
 	"riply/internal/move"
 	"riply/internal/placement"
-	"riply/internal/ripressession"
+	// rs aliases riply/internal/ripressession deliberately: under the local
+	// dev jail the bare package name fails to bind in freshly edited files
+	// (see the note in internal/ripcycle/taxonomy.go, PR #151).
+	rs "riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
@@ -49,7 +58,7 @@ type Coordinator struct {
 	// invariant. Session identity itself is not re-derived here: the
 	// accept serialisation lives on the record (Session.WithAcceptLock).
 	mu        sync.Mutex
-	transfers map[*ripressession.Session]*transferHandle
+	transfers map[*rs.Session]*transferHandle
 }
 
 // transferHandle is one in-flight Transfer's cancel handle plus the state
@@ -72,7 +81,7 @@ func NewCoordinator(ctx context.Context, lib *library.Store, sseMgr *sse.Manager
 		sse:         sseMgr,
 		fillLimit:   fillLimit,
 		afterAccept: afterAccept,
-		transfers:   make(map[*ripressession.Session]*transferHandle),
+		transfers:   make(map[*rs.Session]*transferHandle),
 	}
 }
 
@@ -83,7 +92,7 @@ func NewCoordinator(ctx context.Context, lib *library.Store, sseMgr *sse.Manager
 // error is the answer and the outcome is ignored; with err == nil the
 // outcome (Queued/Updated/Executed) and the result are the whole answer,
 // mapped to a Reply in one place (ripcycle's acceptOutcome, ADR-0009).
-func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs) (Outcome, *move.MoveResult, error) {
+func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) (Outcome, *move.MoveResult, error) {
 	if req.Title != "" {
 		m := req.Result()
 		sess.SetMatch(&m)
@@ -95,23 +104,23 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 	}
 
 	switch sess.Status() {
-	case ripressession.StateAccepted:
+	case rs.StateAccepted:
 		return OutcomeExecuted, nil, ErrAlreadyAccepted
-	case ripressession.StateError:
+	case rs.StateError:
 		return OutcomeExecuted, nil, ErrRipFailed
-	case ripressession.StateQueued:
+	case rs.StateQueued:
 		// A second accept while the rip is still running must update the
 		// queued request, not move files out from under the ripper.
 		if req.Title != "" {
-			sess.QueueRequest(&ripressession.QueuedRequest{
+			sess.QueueRequest(&rs.QueuedRequest{
 				Match:   sess.CurrentMatch(),
 				Season:  req.TvSeason,
 				Episode: req.TvEpisode,
 			})
 		}
 		return OutcomeUpdated, nil, nil
-	case ripressession.StateRipping:
-		sess.QueueRequest(&ripressession.QueuedRequest{
+	case rs.StateRipping:
+		sess.QueueRequest(&rs.QueuedRequest{
 			Match:   sess.CurrentMatch(),
 			Season:  req.TvSeason,
 			Episode: req.TvEpisode,
@@ -125,7 +134,7 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 	// on its Override answer) outranks a fresh accept — refusing beats
 	// silently superseding it (see GLOSSARY.md, Collision hold).
 	if snap := sess.Snapshot(); snap.Collision != nil {
-		return OutcomeExecuted, nil, ripressession.ErrQuestionPending
+		return OutcomeExecuted, nil, rs.ErrQuestionPending
 	}
 	// Clear any pending accept first: a queued request that raced the
 	// completion is superseded by this explicit accept. Execute reads
@@ -151,6 +160,59 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 	return OutcomeExecuted, result, err
 }
 
+// transferFailureKind classifies a failed Transfer for the verb that owns
+// the state around it.
+type transferFailureKind int
+
+const (
+	fillLimited       transferFailureKind = iota // fill-limit check refused; err is the FillLimitError
+	transferCanceled                             // canceled Transfer, published; the verb resets its own state
+	transferCollision                            // refused move — the Collision hold parked (err is the move.CollisionError) or the park was refused (err is the record's ErrQuestionPending); the verb's reaction is the same either way
+	moveFailed                                   // any other move failure; nothing was recorded
+)
+
+// transferFailure carries the classified failure; err is what the verb
+// returns upstream.
+type transferFailure struct {
+	kind transferFailureKind
+	err  error
+}
+
+// runTransfer is the one Transfer spine both accept verbs delegate to —
+// the choreography that must not drift between them (the #98 class of bug
+// hid in exactly this copy): the fill-limit check, the transfer controls
+// (progress + cancel registration, unregistered as soon as the move
+// returns), the verb's move call, and the failure triage — the
+// canceled-transfer publication and the Collision hold park + question
+// publication, with the hold built by the verb's holdFor. It returns nil
+// on success — the move call's result belongs to the verb's closure — and
+// a *transferFailure otherwise; the verb decides what its own state does
+// with each kind (a whole-rip accept resets nothing, a title accept
+// returns its row to pending).
+func (c *Coordinator) runTransfer(sess *rs.Session, destRoot string,
+	moveCall func(progress func(done, total int64), canceled <-chan struct{}) error,
+	holdFor func(ce move.CollisionError) rs.Hold) *transferFailure {
+	if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
+		return &transferFailure{kind: fillLimited, err: FillLimitError{err}}
+	}
+	progress, canceled := c.startTransfer(sess)
+	defer c.stopTransfer(sess)
+	if err := moveCall(progress, canceled); err != nil {
+		if c.triageCanceled(sess, err) {
+			return &transferFailure{kind: transferCanceled, err: err}
+		}
+		var ce move.CollisionError
+		if errors.As(err, &ce) {
+			if herr := c.holdCollision(sess, holdFor(ce)); herr != nil {
+				return &transferFailure{kind: transferCollision, err: herr}
+			}
+			return &transferFailure{kind: transferCollision, err: ce}
+		}
+		return &transferFailure{kind: moveFailed, err: err}
+	}
+	return nil
+}
+
 // Execute performs one full-rip Accept (a rip): resolves the Placement
 // decision (placement.Decide — the stored decision backs what the request
 // leaves unspecified), checks the destination fill limit, moves the rip
@@ -166,7 +228,7 @@ func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs
 // session is left Accepted with OutputPath and CompletedAt set, and a TV
 // decision is stored back. A fill-limit failure or a failed move leaves
 // the session state untouched, with nothing recorded.
-func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs) (*move.MoveResult, error) {
+func (c *Coordinator) Execute(sess *rs.Session, in Signals, dirs Dirs) (*move.MoveResult, error) {
 	var result *move.MoveResult
 	var err error
 	sess.WithAcceptLock(func() {
@@ -175,7 +237,7 @@ func (c *Coordinator) Execute(sess *ripressession.Session, in Signals, dirs Dirs
 	return result, err
 }
 
-func (c *Coordinator) executeLocked(sess *ripressession.Session, in Signals, dirs Dirs) (*move.MoveResult, error) {
+func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*move.MoveResult, error) {
 
 	// The queued request is authoritative at execution time and every
 	// QueueAccept is accompanied by SetMatch, so the record's match is the
@@ -201,44 +263,37 @@ func (c *Coordinator) executeLocked(sess *ripressession.Session, in Signals, dir
 	if d.Kind == placement.TV {
 		destRoot = dirs.TVDir
 	}
-	if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
-		return nil, FillLimitError{err}
-	}
-
-	// Transfer controls: live progress on the rip's row, cancellation via
-	// POST /cancel-transfer with full rollback in the mover.
-	progress, canceled := c.startTransfer(sess)
-	defer c.stopTransfer(sess)
-	result, err := move.Move(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode, move.Options{
-		Override: in.Override,
-		Progress: progress,
-		Canceled: canceled,
-	})
-	if err != nil {
-		if c.triageCanceled(sess, err) {
-			return nil, err
+	// The Transfer spine owns the shared choreography (fill limit,
+	// controls, triage, hold parking); this verb supplies its move call
+	// and the hold's request shape. On failure the verb owns the logging
+	// and its state — a failed whole-rip accept leaves the session
+	// untouched.
+	var result *move.MoveResult
+	if fail := c.runTransfer(sess, destRoot, func(progress func(done, total int64), canceled <-chan struct{}) error {
+		var err error
+		result, err = move.Move(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode, move.Options{
+			Override: in.Override,
+			Progress: progress,
+			Canceled: canceled,
+		})
+		return err
+	}, func(ce move.CollisionError) rs.Hold {
+		logger.Info("Transfer blocked by existing destination", "id", sess.ID, "title", match.Title, "paths", ce.Paths)
+		// The record's match is the match every queued request adopted,
+		// and the request signals arrived as Signals.
+		return rs.Hold{
+			Request: rs.QueuedRequest{Match: match, Season: in.Season, Episode: in.Episode},
+			Paths:   ce.Paths,
 		}
-		var ce move.CollisionError
-		if errors.As(err, &ce) {
-			logger.Info("Transfer blocked by existing destination", "id", sess.ID, "title", match.Title, "paths", ce.Paths)
-			// Park the hold under the accept lock. The record's match is
-			// the match every queued request adopted, and the request
-			// signals arrived as Signals.
-			h := ripressession.Hold{
-				Request: ripressession.QueuedRequest{Match: match, Season: in.Season, Episode: in.Episode},
-				Paths:   ce.Paths,
+	}); fail != nil {
+		if fail.kind == moveFailed {
+			failedExtras := 0
+			if result != nil {
+				failedExtras = result.FailedExtras
 			}
-			if herr := c.holdCollision(sess, h); herr != nil {
-				return nil, herr
-			}
-			return nil, ce
+			logger.Error("Move failed", "title", match.Title, "failed_extras", failedExtras, "error", fail.err)
 		}
-		failed := 0
-		if result != nil {
-			failed = result.FailedExtras
-		}
-		logger.Error("Move failed", "title", match.Title, "failed_extras", failed, "error", err)
-		return nil, err
+		return nil, fail.err
 	}
 
 	sess.MarkAccepted(result.Destination)
@@ -303,7 +358,7 @@ func (c *Coordinator) executeLocked(sess *ripressession.Session, in Signals, dir
 //	OutcomeFailed — canceled transfer or a failed move with no state
 //	  change; the queued request was dropped and completion proceeds as
 //	  if no accept had existed.
-func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (Outcome, *move.MoveResult, error) {
+func (c *Coordinator) ExecuteQueued(sess *rs.Session, dirs Dirs) (Outcome, *move.MoveResult, error) {
 	if snap := sess.Snapshot(); snap.Collision != nil {
 		// A parked Override question outranks auto-execution: the user owns
 		// the hold until they answer it. The queue never stalls on it — the
@@ -361,7 +416,7 @@ func (c *Coordinator) ExecuteQueued(sess *ripressession.Session, dirs Dirs) (Out
 // row is retried); a canceled transfer or a refused move returns the row
 // to pending; a failed move marks the row errored; the session is marked
 // accepted once every title has landed.
-func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest, dirs Dirs) (Outcome, *move.MoveTitlesResult, error) {
+func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs) (Outcome, *move.MoveTitlesResult, error) {
 	idx, title, err := sess.FindPendingTitle(req.Index, req.TitleName)
 	if err != nil {
 		return OutcomeFailed, nil, err
@@ -406,53 +461,48 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 		if kind == placement.TV {
 			destRoot = dirs.TVDir
 		}
-		if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
-			outcome, result, execErr = OutcomeFailed, nil, FillLimitError{err}
-			return
-		}
-		// Transfer controls: same progress/cancel surface as a full accept.
-		progress, canceled := c.startTransfer(sess)
-		defer c.stopTransfer(sess)
-		result, err = move.MoveTitleFile(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, title.AcceptedName, year, title.SourceFile, title.IsMainFile, req.TvSeason, req.TvEpisode, move.Options{
-			Override: req.Override,
-			Progress: progress,
-			Canceled: canceled,
-		})
-		if err != nil {
-			if c.triageCanceled(sess, err) {
+		// The Transfer spine owns the shared choreography; this verb
+		// supplies its move call and the hold's title reference. On failure
+		// the verb owns the logging and resets its title row.
+		if fail := c.runTransfer(sess, destRoot, func(progress func(done, total int64), canceled <-chan struct{}) error {
+			var err error
+			result, err = move.MoveTitleFile(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, title.AcceptedName, year, title.SourceFile, title.IsMainFile, req.TvSeason, req.TvEpisode, move.Options{
+				Override: req.Override,
+				Progress: progress,
+				Canceled: canceled,
+			})
+			return err
+		}, func(ce move.CollisionError) rs.Hold {
+			// The question renders on this title's row and survives a
+			// refresh; ResolveCollision answers it with the title reference
+			// the hold carries. The title's own match may be unset — the
+			// hold moves with whatever the title has.
+			return rs.Hold{
+				Request: rs.QueuedRequest{
+					Match:   title.Match,
+					Season:  req.TvSeason,
+					Episode: req.TvEpisode,
+				},
+				TitleIndex: idx,
+				TitleName:  title.SourceFile,
+				Paths:      ce.Paths,
+			}
+		}); fail != nil {
+			switch fail.kind {
+			case fillLimited:
+				outcome, execErr = OutcomeFailed, fail.err
+			case transferCanceled:
 				// Nothing landed: the title row stays pending, retriable.
 				sess.ResetTitle(idx)
-				outcome, execErr = OutcomeFailed, err
-				return
-			}
-			var ce move.CollisionError
-			if errors.As(err, &ce) {
-				// Park the Collision hold on the session: the question
-				// renders on this title's row and survives a refresh, and
-				// ResolveCollision answers it with the title reference the
-				// hold carries. Same spine as the whole-rip paths.
-				h := ripressession.Hold{
-					Request: ripressession.QueuedRequest{
-						Match:   title.Match,
-						Season:  req.TvSeason,
-						Episode: req.TvEpisode,
-					},
-					TitleIndex: idx,
-					TitleName:  title.SourceFile,
-					Paths:      ce.Paths,
-				}
-				if herr := c.holdCollision(sess, h); herr != nil {
-					sess.ResetTitle(idx)
-					outcome, execErr = OutcomeFailed, herr
-					return
-				}
+				outcome, execErr = OutcomeFailed, fail.err
+			case transferCollision:
 				sess.ResetTitle(idx)
-				outcome, execErr = OutcomeCollision, ce
-				return
+				outcome, execErr = OutcomeCollision, fail.err
+			default: // moveFailed
+				logger.Error("Move failed", "title", req.TitleName, "error", fail.err)
+				sess.TitleFailed(idx, fail.err.Error())
+				outcome, execErr = OutcomeFailed, fail.err
 			}
-			logger.Error("Move failed", "title", req.TitleName, "error", err)
-			sess.TitleFailed(idx, err.Error())
-			outcome, execErr = OutcomeFailed, err
 			return
 		}
 
@@ -490,7 +540,7 @@ func (c *Coordinator) ExecuteTitle(sess *ripressession.Session, req TitleRequest
 // UndoQueued cancels a queued accept for a rip that is still in progress.
 // ErrNoQueuedAccept when there is nothing to undo (409 at the respond
 // mapper, internal/api).
-func (c *Coordinator) UndoQueued(sess *ripressession.Session) error {
+func (c *Coordinator) UndoQueued(sess *rs.Session) error {
 	if !sess.CancelQueued() {
 		return ErrNoQueuedAccept
 	}
@@ -533,7 +583,7 @@ func (c *Coordinator) publish(ev sse.Event) {
 // triage every accept path shares: it publishes transfer_canceled and
 // reports whether the error was a canceled transfer. The caller resets
 // whatever state the path owns (a title row, a queued request).
-func (c *Coordinator) triageCanceled(sess *ripressession.Session, err error) bool {
+func (c *Coordinator) triageCanceled(sess *rs.Session, err error) bool {
 	if !errors.Is(err, move.ErrCanceled) {
 		return false
 	}
@@ -552,7 +602,7 @@ func (c *Coordinator) triageCanceled(sess *ripressession.Session, err error) boo
 // a second hold while one is parked is refused with ErrQuestionPending, the
 // check and the write atomic under the record's own lock — no accept-lock
 // discipline is needed for it.
-func (c *Coordinator) holdCollision(sess *ripressession.Session, h ripressession.Hold) error {
+func (c *Coordinator) holdCollision(sess *rs.Session, h rs.Hold) error {
 	if err := sess.Hold(h); err != nil {
 		return err
 	}
@@ -570,7 +620,7 @@ func (c *Coordinator) holdCollision(sess *ripressession.Session, h ripressession
 // startTransfer registers a Transfer for the session: the cancel handle
 // backs POST /cancel-transfer, and the progress callback publishes
 // transfer_progress events with the speed computed between reports.
-func (c *Coordinator) startTransfer(sess *ripressession.Session) (progress func(done, total int64), canceled <-chan struct{}) {
+func (c *Coordinator) startTransfer(sess *rs.Session) (progress func(done, total int64), canceled <-chan struct{}) {
 	ctx, cancel := context.WithCancel(c.ctx)
 	h := &transferHandle{cancel: cancel, lastSent: time.Now()}
 	c.mu.Lock()
@@ -600,7 +650,7 @@ func (c *Coordinator) startTransfer(sess *ripressession.Session) (progress func(
 }
 
 // stopTransfer unregisters the session's Transfer, whatever the outcome.
-func (c *Coordinator) stopTransfer(sess *ripressession.Session) {
+func (c *Coordinator) stopTransfer(sess *rs.Session) {
 	c.mu.Lock()
 	if h := c.transfers[sess]; h != nil {
 		h.cancel()
@@ -611,7 +661,7 @@ func (c *Coordinator) stopTransfer(sess *ripressession.Session) {
 
 // CancelTransfer cancels the session's in-flight Transfer: the mover
 // removes what it created and returns ErrCanceled.
-func (c *Coordinator) CancelTransfer(sess *ripressession.Session) {
+func (c *Coordinator) CancelTransfer(sess *rs.Session) {
 	c.mu.Lock()
 	h := c.transfers[sess]
 	c.mu.Unlock()
@@ -627,7 +677,7 @@ func (c *Coordinator) CancelTransfer(sess *ripressession.Session) {
 // atomically (TakeHold/DeclineHold, ADR-0010): the question never outlives
 // its request, so a failed re-run leaves no question behind — a fresh
 // accept re-asks cleanly.
-func (c *Coordinator) ResolveCollision(sess *ripressession.Session, override bool, dirs Dirs) (*move.MoveResult, error) {
+func (c *Coordinator) ResolveCollision(sess *rs.Session, override bool, dirs Dirs) (*move.MoveResult, error) {
 	if snap := sess.Snapshot(); snap.Collision == nil {
 		return nil, ErrNoCollision
 	}
