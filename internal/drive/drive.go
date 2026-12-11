@@ -27,20 +27,13 @@ type Drive struct {
 	Name                string `json:"name"`
 	Path                string `json:"path"`
 	State               State  `json:"state"`
-	DiscName            string `json:"disc_name,omitempty"`          // Raw MakeMKV disc title
-	CanonicalName       string `json:"canonical_name,omitempty"`     // provider/manual canonical name
-	CanonicalYear       int    `json:"canonical_year,omitempty"`     // canonical-match year
-	CanonicalProvider   string `json:"canonical_provider,omitempty"` // provider of the canonical match ("tmdb", "omdb", …)
-	CanonicalExtID      string `json:"canonical_ext_id,omitempty"`   // provider-native id of the canonical match
-	AutoNamingEnabled   bool   `json:"auto_naming_enabled"`          // toggle for auto-naming on disc insert
-	AutoSequenceEnabled bool   `json:"auto_sequence_enabled"`        // global default true; per-drive override
-	AutoRipEnabled      bool   `json:"autorip_enabled"`              // global default true; per-drive override
-	HasDisc             bool   `json:"has_disc"`                     // whether a disc is currently present
-	AcceptedName        string `json:"accepted_name,omitempty"`      // name accepted before rip
-	AcceptedYear        int    `json:"accepted_year,omitempty"`      // year of accepted year
-	Poster              string `json:"poster,omitempty"`             // TMDb poster URL from the naming match
-	MediaSize           int64  `json:"media_size,omitempty"`         // disc capacity in bytes; 0 when unknown
-	DiscHash            string `json:"disc_hash,omitempty"`          // title-metadata fingerprint; empty when unknown
+	DiscName            string `json:"disc_name,omitempty"`   // Raw MakeMKV disc title
+	AutoNamingEnabled   bool   `json:"auto_naming_enabled"`   // toggle for auto-naming on disc insert
+	AutoSequenceEnabled bool   `json:"auto_sequence_enabled"` // global default true; per-drive override
+	AutoRipEnabled      bool   `json:"autorip_enabled"`       // global default true; per-drive override
+	HasDisc             bool   `json:"has_disc"`              // whether a disc is currently present
+	MediaSize           int64  `json:"media_size,omitempty"`  // disc capacity in bytes; 0 when unknown
+	DiscHash            string `json:"disc_hash,omitempty"`   // title-metadata fingerprint; empty when unknown
 }
 
 // Scanner handles drive discovery and state management.
@@ -107,11 +100,6 @@ func (s *Scanner) handleEvent(event DiscEvent) {
 					"path", event.Path, "previous_state", d.State, "previous_disc_name", d.DiscName)
 				d.DiscName = ""
 				d.DiscHash = ""
-				d.CanonicalName = ""
-				d.CanonicalYear = 0
-				d.CanonicalProvider = ""
-				d.CanonicalExtID = ""
-				d.Poster = ""
 				d.HasDisc = true
 				d.State = StateReady
 			}
@@ -122,8 +110,6 @@ func (s *Scanner) handleEvent(event DiscEvent) {
 			d.State = StateNoDisc
 			d.DiscName = ""
 			d.DiscHash = ""
-			d.CanonicalName = ""
-			d.CanonicalYear = 0
 			d.HasDisc = false
 			d.MediaSize = 0
 			logger.Info("Disc ejected", "path", event.Path)
@@ -214,8 +200,6 @@ func (s *Scanner) UpdateState(path string, state State, discName string) {
 		d.State = state
 		d.HasDisc = false
 		d.DiscName = ""
-		d.CanonicalName = ""
-		d.CanonicalYear = 0
 		d.MediaSize = 0
 		return
 	}
