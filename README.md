@@ -150,7 +150,7 @@ api_key = ""
 - **Real-time progress** — SSE-powered live updates in the browser
 - **Jellyfin-compliant output** — `{Title} ({Year})/` folder structure with extras; TV shows get `Season N/` subfolders
 - **Single binary** — assets embedded and library history stored in a local SQLite file; no Docker
-- **Dark theme UI** — vanilla HTML/CSS/JS, no framework
+- **Dark theme UI** — vanilla HTML/CSS/JS, no framework; a deep frontend module (`web/static/riply/`) where the server is the state authority and the UI is a projection
 
 ## Architecture
 
@@ -168,7 +168,10 @@ internal/sse/      — Server-Sent Events broadcast manager
 internal/metrics/  — Atomic counters (total/active/failed rips)
 internal/logger/   — slog-based INFO/DEBUG logging
 internal/library/  — SQLite library history, library scan, TV next-up
+internal/ripcycle/ — The deep Rip cycle module: disc-ready → name → rip → place → accept (ADR-0002)
+internal/api/      — HTTP handlers: decode → Apply → respond; GET /api/view is the composite read
 web/               — HTML template + static assets, embedded into the binary
+web/static/riply/  — The frontend module: Store (frontend) + Display policy + command catalog + pure renderers + transport adapters (server-rendered state, no framework, no build step)
 ```
 
 ## API Endpoints
@@ -196,6 +199,7 @@ web/               — HTML template + static assets, embedded into the binary
 | POST | `/api/library/reset` | Clear the library index; media files are untouched |
 | GET | `/api/config` | Get current config (API key never returned) |
 | PUT | `/api/config` | Update config |
+| GET | `/api/view` | Composite read projection: drives + rips + status in one atomic response (the frontend's snapshot) |
 | GET | `/api/status` | Backend status — Riply version + MakeMKV availability + version |
 | GET | `/api/metrics` | JSON metrics |
 | GET | `/events` | SSE event stream (see below) |

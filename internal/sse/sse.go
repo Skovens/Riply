@@ -18,6 +18,21 @@ type Event struct {
 	Progress   *Progress `json:"progress,omitempty"` // for rip/transfer progress events
 }
 
+// AllTypes returns every event type Riply publishes. The frontend wire
+// contract pins this list: a new event type cannot ship without a frontend
+// Display policy decision (see web/static/riply/policy.js). Update this list
+// when adding an event type.
+func AllTypes() []string {
+	return []string{
+		"drive_loading", "drive_ready", "drive_ejected", "rip_progress",
+		"rip_complete", "rip_failed", "rip_cancelled", "rip_accepted",
+		"rip_duplicate", "naming_started", "naming_match", "naming_failed",
+		"drive_accepted", "library_scanned", "library_scan_failed",
+		"library_reset", "shutdown", "transfer_progress", "transfer_canceled",
+		"accept_collision",
+	}
+}
+
 // Progress represents rip progress information.
 type Progress struct {
 	Title          int     `json:"title"`

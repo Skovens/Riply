@@ -1,0 +1,210 @@
+// Store tests — the deep module's interface is the test surface.
+// Every test drives the store synchronously (no DOM, no timers, no browser):
+// inputs are event()/status()/view()/dispatch()/commandResult(), outputs are
+// (state, effects) observed through subscribe().
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createStore } from '../store.js';
+import { POLICY, REFRESH_ON_OPEN } from '../policy.js';
+import { renderDrives } from '../render.js';
+
+// helpers -------------------------------------------------------------------
+
+// setup builds a store and records every (state, effects) notification.
+function setup() {
+  const store = createStore();
+  const effects = [];
+  store.subscribe((state, effs) => effects.push(...effs));
+  return { store, effects, state: () => store.state() };
+}
+
+const driveRipping = {
+  path: '/dev/sr0', name: 'BD-RE', state: 'ripping', has_disc: true,
+  disc_name: 'MOVIE', auto_naming_enabled: true, auto_sequence_enabled: true,
+  autorip_enabled: false,
+};
+const driveComplete = {
+  path: '/dev/sr0', name: 'BD-RE', state: 'complete', has_disc: true,
+  disc_name: 'MOVIE', auto_naming_enabled: true, auto_sequence_enabled: true,
+  autorip_enabled: false,
+};
+
+function mainView(drives, rips = []) {
+  return { drives, rips, status: { makemkv_available: true, version: '0.0.1-dev' } };
+}
+
+// last fetch effect of the given view, if any
+function lastFetch(effects, view) {
+  for (let i = effects.length - 1; i >= 0; i--) {
+    const e = effects[i];
+    if (e.kind === 'fetch' && e.view === view) return e;
+  }
+  return null;
+}
+
+// same, restricted to effects emitted after the given baseline index —
+// used when asserting "no NEW fetch in this window" (start() fetched earlier)
+function lastFetchSince(effects, view, since) {
+  return lastFetch(effects.slice(since), view);
+}
+
+// bug 1: a snapshot fetch issued before rip_complete but resolving after it
+// must never move state backward, and the completed rip's progress bar stays
+// cleared.
+test('stale main fetch is dropped after rip_complete (state never moves backward)', () => {
+  const { store, effects, state } = setup();
+  store.start();
+
+  // initial load
+  let fetch = lastFetch(effects, 'main');
+  store.view('main', mainView([driveRipping]), fetch.seq);
+
+  // a main refetch is issued (naming match), still in flight
+  store.event({ type: 'naming_match', drive: '/dev/sr0', message: 'Matched: Movie (2019)' });
+  const stale = lastFetch(effects, 'main');
+
+  // live progress, then the rip completes while the refetch is in flight
+  store.event({ type: 'rip_progress', drive: '/dev/sr0',
+    progress: { percent: 50, speed_mbps: 6, title_index: 3, title_total: 12 } });
+  store.event({ type: 'rip_complete', drive: '/dev/sr0', message: 'Rip complete' });
+
+  // the rip_complete refresh resolves with post-completion truth
+  const fresh = lastFetch(effects, 'main');
+  assert.notEqual(fresh.seq, stale.seq, 'rip_complete issues its own refresh');
+  store.view('main', mainView([driveComplete], [{ id: 12, state: 'complete', disc_name: 'MOVIE' }]), fresh.seq);
+  assert.equal(state().drives[0].state, 'complete');
+
+  // NOW the stale pre-completion snapshot resolves — it must be a no-op
+  store.view('main', mainView([driveRipping], []), stale.seq);
+  assert.equal(state().drives[0].state, 'complete', 'stale fetch did not overwrite');
+
+  // and the progress bar stays cleared
+  assert.equal(state().progress['/dev/sr0'], undefined, 'rip_complete cleared progress');
+});
+
+// bug 2: a second accept while the first is in flight must not hit the wire —
+// the store swallows it (this was the duplicate-accept-on-reconnect bug).
+test('duplicate accept while in flight produces no second send', async () => {
+  const { store, effects, state } = setup();
+  store.start();
+  const fetch = lastFetch(effects, 'main');
+  store.view('main', mainView([{ ...driveComplete, active_rip: { id: 12, state: 'complete' } }]), fetch.seq);
+
+  const before = effects.length;
+  const first = store.dispatch('rip.accept', { id: 12 });
+  const sendEffect = effects[effects.length - 1];
+  assert.ok(effects.length > before, 'dispatch emitted effects');
+  assert.equal(sendEffect.kind, 'send');
+  assert.equal(sendEffect.name, 'rip.accept');
+  assert.ok(state().inFlight[sendEffect.key], 'in-flight entry recorded');
+
+  const mid = effects.length;
+  const second = store.dispatch('rip.accept', { id: 12 });
+  assert.equal(effects.length, mid, 'duplicate dispatch emits nothing');
+
+  store.commandResult(sendEffect.key, true, { status: 'moved' });
+  assert.ok(!state().inFlight[sendEffect.key], 'in-flight cleared on result');
+  // both dispatches observe the same single command
+  assert.deepEqual(await first, { status: 'moved' });
+  assert.deepEqual(await second, { status: 'moved' });
+});
+
+// bug 3: the needs-input cue is hidden mid-rip (one rule, one home: the renderer)
+test('needs-input cue absent from a ripping drive card', () => {
+  const html = renderDrives({
+    drives: [{ ...driveRipping, needs_input: true }],
+    progress: {}, transfers: {}, inFlight: {},
+  });
+  assert.ok(!html.includes('needs-input'), 'cue must not render while ripping');
+  assert.ok(html.includes('data-drive="/dev/sr0"'));
+});
+
+// --- core display policy (as data) -------------------------------------------
+
+test('rip_complete policy: toast + main refresh + progress clear', () => {
+  const { store, effects, state } = setup();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', mainView([driveRipping]), f.seq);
+  store.event({ type: 'rip_progress', drive: '/dev/sr0', progress: { percent: 10 } });
+  store.event({ type: 'rip_complete', drive: '/dev/sr0', message: 'Rip complete' });
+
+  const toasts = effects.filter(e => e.kind === 'toast');
+  assert.ok(toasts.some(e => e.message === 'Rip complete' && e.level === 'success'));
+  assert.ok(lastFetch(effects, 'main'), 'main refetched');
+  assert.equal(state().progress['/dev/sr0'], undefined);
+});
+
+test('transfer overlay: progress writes the slot, accepted/canceled delete it', () => {
+  const { store, effects, state } = setup();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', mainView([driveRipping]), f.seq);
+
+  const base = effects.length;
+  store.event({ type: 'transfer_progress', rip_id: 12, progress: { percent: 40, speed_mbps: 11 } });
+  assert.deepEqual(state().transfers[12], { pct: 40, speed: 11 });
+  assert.ok(!effects.slice(base).some(e => e.kind === 'toast'), 'no toast for progress');
+  assert.ok(!lastFetchSince(effects, 'main', base), 'no refetch for overlay');
+
+  store.event({ type: 'rip_accepted', rip_id: 12, message: 'ok' });
+  assert.equal(state().transfers[12], undefined, 'rip_accepted removes the transfer');
+});
+
+test('shutdown stops the connection; recovery to open resyncs everything', () => {
+  const { store, effects, state } = setup();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', mainView([driveRipping]), f.seq);
+
+  const down = effects.length;
+  store.status({ phase: 'stopped', message: 'Server stopped' });
+  assert.equal(state().connection, 'stopped');
+  assert.deepEqual(state().banner, { message: 'Server stopped' });
+  assert.ok(!lastFetchSince(effects, 'main', down), 'no fetch while down');
+
+  store.status({ phase: 'open' });
+  for (const v of REFRESH_ON_OPEN) {
+    assert.ok(lastFetchSince(effects, v, down), `${v} refetched on open`);
+  }
+  assert.equal(state().connection, 'open');
+  assert.equal(state().banner, null);
+  assert.ok(effects.some(e => e.kind === 'toast' && e.message === 'Server back online'));
+});
+
+test('command failure with a collision body toasts info and refetches main', () => {
+  const { store, effects } = setup();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', mainView([driveComplete]), f.seq);
+
+  store.dispatch('rip.accept', { id: 12 }).catch(() => {}); // rejection is the failure path
+  const send = effects[effects.length - 1];
+  const base = effects.length;
+  store.commandResult(send.key, false, { status: 409, body: { collision: ['/lib/a.mkv'] } });
+  const toasts = effects.slice(base).filter(e => e.kind === 'toast');
+  assert.ok(toasts.some(e => e.level === 'info' && /already exists/.test(e.message)));
+  assert.ok(lastFetch(effects, 'main'), 'collision refetches main');
+});
+
+test('heartbeat refreshes the status view; makemkv flip toasts once', () => {
+  const { store, effects, state } = setup();
+  store.start();
+  store.event({ type: 'heartbeat' });
+  const s = lastFetch(effects, 'status');
+  assert.ok(s, 'heartbeat fetches status');
+  store.view('status', { makemkv_available: false, version: 'v' }, s.seq);
+  assert.equal(state().makemkv.makemkv_available, false);
+
+  store.event({ type: 'heartbeat' });
+  const s2 = lastFetch(effects, 'status');
+  store.view('status', { makemkv_available: true, version: 'v', makemkv_version: '17' }, s2.seq);
+  assert.ok(effects.some(e => e.kind === 'toast' && /MakeMKV detected/.test(e.message)));
+});
+
+test('policy table rows are non-empty decisions', () => {
+  for (const [type, spec] of Object.entries(POLICY)) {
+    assert.ok(spec.toast !== undefined || spec.refresh !== undefined || spec.clearProgress || spec.transferDelete || spec.librarySettle,
+      `${type} has a non-empty policy row`);
+  }
+});

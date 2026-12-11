@@ -159,6 +159,7 @@ func (s *Server) resolveDrive(w http.ResponseWriter, r *http.Request) (string, b
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	// API routes
 	mux.HandleFunc("GET /api/status", s.handleStatus)
+	mux.HandleFunc("GET /api/view", s.handleView)
 	mux.HandleFunc("GET /api/drives", s.handleDrives)
 	mux.HandleFunc("POST /api/drives/{index}/start", s.handleStartRip)
 	mux.HandleFunc("POST /api/drives/{index}/eject", s.handleEject)
@@ -628,13 +629,35 @@ type statusResponse struct {
 // machine that installs MakeMKV without restarting the server is reflected
 // on the next poll.
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.statusBody())
+}
+
+// statusBody builds the status payload; shared by handleStatus and the
+// composite /api/view response.
+func (s *Server) statusBody() statusResponse {
 	avail := s.ripper != nil && s.ripper.IsAvailable()
 	resp := statusResponse{MakemkvAvailable: avail}
 	resp.Version = version.Version
 	if avail {
 		resp.MakemkvVersion = s.ripper.Version()
 	}
-	writeJSON(w, resp)
+	return resp
+}
+
+// viewResponse is GET /api/view: the atomic composite read the frontend Store
+// (frontend) consumes — drives + rips + status in one response, so a snapshot
+// apply is one fetch instead of two racing ones.
+type viewResponse struct {
+	Drives []ripcycle.DriveRow `json:"drives"`
+	Rips   []ripcycle.RipRow   `json:"rips"`
+	Status statusResponse      `json:"status"`
+}
+
+// handleView serves the composite read projection. Both enrichment policies
+// live in ripcycle's View; this shell only adds the status payload.
+func (s *Server) handleView(w http.ResponseWriter, r *http.Request) {
+	v := s.cycle.View(r.Context())
+	writeJSON(w, viewResponse{Drives: v.Drives, Rips: v.Rips, Status: s.statusBody()})
 }
 
 // handleMetrics returns JSON metrics.

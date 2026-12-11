@@ -6,7 +6,7 @@
 
 - **Go 1.26+** with `net/http` standard library only
 - `github.com/BurntSushi/toml` v1.6.0 — TOML config
-- Vanilla HTML + CSS + JS — no frontend framework, embedded into the binary with `embed`
+- Vanilla HTML + CSS + JS — no frontend framework, no build step; native ES modules embedded into the binary with `embed`
 - MakeMKV external binary (`makemkvcon`) via `os/exec`
 - Drive state is in-memory; completed rips (disc name, TMDb match, season/episode) persist alongside scanned files in the SQLite library index (`modernc.org/sqlite`, pure Go) at `$XDG_CONFIG_HOME/riply/library.db` and drive Auto-Sequence across restarts
 
@@ -60,6 +60,7 @@ See `README.md` for the full architecture diagram. Key modules:
 | `internal/sse` | Event broadcast |
 | `internal/metrics` | Atomic counters |
 | `internal/library` | SQLite library history, scan, next-up |
+| `web/static/riply` | The frontend module: Store (frontend), Display policy, command catalog, pure renderers, transport adapters — see the Frontend section |
 
 ## Coding Conventions
 
@@ -103,10 +104,13 @@ See `README.md` for the full architecture diagram. Key modules:
 - `tmdb_api_key` is optional — auto-naming is disabled if empty
 
 ### Frontend (`web/`)
-- Vanilla HTML + CSS + JS only — no framework additions
-- Dark theme using CSS custom properties
-- SSE connection via `EventSource` to `/events`
-- Auto-reconnect on connection loss
+- Vanilla HTML + CSS + JS only — no framework, no runtime dependency, no build step; native ES modules are the module system (`web/static/package.json` sets `type: module` so `node --test` runs the suite untranspiled)
+- The module is deep on purpose: `store.js` (the Store (frontend) — the one synchronous state machine; state changes only via snapshot fetches, SSE events, command replies), `policy.js` (the Display policy table — one row per SSE event type; `sse.AllTypes()` pins the vocabulary), `commands.js` (the one home for intent → HTTP request; no renderer knows a URL), `render.js` (pure state → HTML strings), `ui.js` (the DOM shell: rendering, one delegated `[data-cmd]` click/change listener, toasts, banners), `adapters/sse.js` (the only file naming `fetch`/`EventSource`), `adapters/fixture.js` (the test adapter)
+- **Never write `innerHTML` outside `render.js`/`ui.js`, never re-derive a server decision in a renderer, never add a `window.*` handler** — buttons carry `data-cmd` attributes and the store dispatches
+- Wire contract: `internal/api/wire_contract_test.go` renders `web/static/riply/test/wire.json` (committed golden); the JS test `test/wire.test.mjs` asserts both sides parse exactly those keys — regenerate with `RIPLY_UPDATE_WIRE_GOLDEN=1 go test ./internal/api -run TestWireContract` and update the JS tests in the same PR
+- Tests: `node --test web/static/riply/test/*.test.mjs` (part of `scripts/check.sh`); store tests are fully synchronous — no DOM, no timers, no browser
+- `GET /api/view` is the composite read (drives + rips + status) — the frontend's atomic snapshot; don't reintroduce per-section racing fetches for the main surfaces
+- Dark theme using CSS custom properties; SSE connection via `EventSource` to `/events` with reconnect backoff and shutdown recovery poll (lives in `adapters/sse.js`)
 
 ## Git Workflow
 
