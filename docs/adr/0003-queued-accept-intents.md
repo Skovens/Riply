@@ -1,5 +1,12 @@
 # ADR-0003: The rip session record exposes named queued-accept intents, not setter counts
 
+> **Amended 2026-12-11 by ADR-0010:** the Collision hold moved into the
+> record as its own slot and type (`Hold`), the one-question invariant is
+> a record invariant (`Hold` refuses `ErrQuestionPending`), and the
+> question never outlives its request (`TakeHold`/`DeclineHold` pop both
+> atomically). The queued-accept intents below are unchanged in intent;
+> the verb set shrank to the ones with invariants.
+
 ## Context
 
 The Queued accept / Override choreography was encoded procedurally across

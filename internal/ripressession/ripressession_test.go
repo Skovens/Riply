@@ -14,7 +14,7 @@ func TestTakeQueuedRequest(t *testing.T) {
 	t.Run("pops and adopts match", func(t *testing.T) {
 		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
 		m := &naming.Result{Title: "Inception", Year: 2010}
-		s.QueueAccept(&PendingAccept{Match: m, Season: 2, Episode: 5})
+		s.QueueRequest(&QueuedRequest{Match: m, Season: 2, Episode: 5})
 		// The queued request is authoritative at execution time.
 		s.SetMatch(&naming.Result{Title: "stale"})
 
@@ -29,7 +29,7 @@ func TestTakeQueuedRequest(t *testing.T) {
 
 	t.Run("drops when no match stored", func(t *testing.T) {
 		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
-		s.QueueAccept(&PendingAccept{Match: &naming.Result{Title: "Inception"}})
+		s.QueueRequest(&QueuedRequest{Match: &naming.Result{Title: "Inception"}})
 		s.SetMatch(nil)
 
 		pa, ok, dropped := s.TakeQueuedRequest()
@@ -108,7 +108,7 @@ func TestMarkErrorCancelledGuard(t *testing.T) {
 func TestCancelQueued(t *testing.T) {
 	t.Run("queued reverts", func(t *testing.T) {
 		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
-		s.QueueAccept(&PendingAccept{Match: &naming.Result{Title: "Inception"}})
+		s.QueueRequest(&QueuedRequest{Match: &naming.Result{Title: "Inception"}})
 		if !s.CancelQueued() {
 			t.Fatal("CancelQueued = false, want true")
 		}

@@ -61,8 +61,8 @@ func TestExecuteCollisionHolds(t *testing.T) {
 	if sess.Status() != ripressession.StateComplete {
 		t.Errorf("session state = %q, want complete", sess.Status())
 	}
-	if snap := sess.Snapshot(); snap.Collision == nil || snap.PendingAccept == nil {
-		t.Errorf("collision %v / pending %v, want both held", snap.Collision, snap.PendingAccept)
+	if snap := sess.Snapshot(); snap.Collision == nil {
+		t.Errorf("collision %v, want the question held", snap.Collision)
 	}
 }
 
@@ -107,8 +107,8 @@ func TestResolveCollisionOverride(t *testing.T) {
 	if snap.State != ripressession.StateAccepted {
 		t.Errorf("state = %q, want accepted", snap.State)
 	}
-	if snap.Collision != nil || snap.PendingAccept != nil {
-		t.Errorf("collision %v / pending %v, want both cleared", snap.Collision, snap.PendingAccept)
+	if snap.Collision != nil {
+		t.Errorf("collision %v, want the question cleared", snap.Collision)
 	}
 }
 
@@ -144,8 +144,8 @@ func TestResolveCollisionDecline(t *testing.T) {
 	if snap.State != ripressession.StateComplete {
 		t.Errorf("state = %q, want complete (unaccepted)", snap.State)
 	}
-	if snap.Collision != nil || snap.PendingAccept != nil {
-		t.Errorf("collision %v / pending %v, want both cleared", snap.Collision, snap.PendingAccept)
+	if snap.Collision != nil {
+		t.Errorf("collision %v, want the question cleared", snap.Collision)
 	}
 	if b, rerr := os.ReadFile(destFile); rerr != nil || string(b) != "old" {
 		t.Errorf("library file changed on decline: %q err %v", b, rerr)

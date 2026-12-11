@@ -41,19 +41,36 @@ const (
 	StateCancelled State = "cancelled"
 )
 
-// PendingAccept stores a queued accept request to execute when rip completes.
-type PendingAccept struct {
+// QueuedRequest is an accept recorded while the rip runs: the match and TV
+// position captured at queue time, authoritative at execution time. It is
+// also the wire shape of Snapshot's pending_accept field.
+type QueuedRequest struct {
 	Match *naming.Result `json:"match"`
 	// Season/Episode are explicit overrides from the accept request (N1).
 	// 0 means "not specified" — the value from autofillTV is used.
 	Season  int `json:"season,omitempty"`
 	Episode int `json:"episode,omitempty"`
-	// TitleName marks a per-title Collision hold: a non-empty name means
-	// the hold parks a single title's accept (TitleIndex locates the row),
-	// and ResolveCollision re-runs the title verb with it. Empty means a
-	// whole-rip request. Only HoldCollision writes these.
-	TitleName  string `json:"title_name,omitempty"`
-	TitleIndex int    `json:"-"`
+}
+
+// Hold is a parked Collision hold (GLOSSARY.md): the refused request, the
+// title reference for a per-title hold, and the colliding destination
+// paths that are the Override question. The hold lives in the record's own
+// slot; the question never outlives its request — TakeHold pops both,
+// DeclineHold drops both. Hold refuses while a question is already parked,
+// so at most one Override question per session is a record invariant,
+// enforced atomically under the record's own lock (ADR-0010).
+type Hold struct {
+	// Request is the parked request. For a whole-rip hold the match is the
+	// session's (every queued request adopts it); a title hold re-runs
+	// with its own match, which may be unset.
+	Request QueuedRequest
+	// TitleIndex/TitleName locate a per-title hold's row; both zero means
+	// a whole-rip hold.
+	TitleIndex int
+	TitleName  string
+	// Paths are the colliding destination paths — the Override question
+	// Snapshot serves on the wire.
+	Paths []string
 }
 
 // Title represents a single title from a rip.
@@ -81,6 +98,10 @@ var (
 	// ErrTitleNotFound is returned when no pending title matches the index
 	// or source-file name.
 	ErrTitleNotFound = errors.New("title not found or already accepted")
+	// ErrQuestionPending: the session already advertises one Override
+	// question, so another hold (whole-rip or title) is refused — answer
+	// the parked one first (GLOSSARY.md, Collision hold).
+	ErrQuestionPending = errors.New("an Override question is already pending — answer it first")
 )
 
 // Session tracks an active or completed rip.
@@ -115,14 +136,14 @@ type Session struct {
 	errMsg         string         // error message once the rip failed
 	classification string         // the Placement guess from the file-size heuristic; never overwritten
 	parsedTitle    string         // from ParseTitle()
-	collision      []string       // destination files a Transfer refused to overwrite
+	queued         *QueuedRequest // the accept recorded while the rip runs
+	hold           *Hold          // a parked Collision hold: request + Override question
 	// plan is the resolved Placement decision: stored at rip completion,
 	// replaced when an accept re-resolves it. The wire fields (media_type,
 	// season_number, episode_number) are projections in Snapshot.
-	plan          placement.Decision
-	pendingAccept *PendingAccept // queued accept data
-	completedAt   time.Time      // timestamp when rip reached terminal state
-	titles        []*Title       // per-title tracking for multi-title rips
+	plan        placement.Decision
+	completedAt time.Time // timestamp when rip reached terminal state
+	titles      []*Title  // per-title tracking for multi-title rips
 }
 
 // New creates a session in the Ripping state. Cancel/Done must be non-nil
@@ -163,7 +184,7 @@ type Snapshot struct {
 	Collision     []string       `json:"collision,omitempty"` // destination files a Transfer refused to overwrite
 	SeasonNumber  int            `json:"season_number,omitempty"`
 	EpisodeNumber int            `json:"episode_number,omitempty"`
-	PendingAccept *PendingAccept `json:"pending_accept,omitempty"`
+	PendingAccept *QueuedRequest `json:"pending_accept,omitempty"`
 	CompletedAt   time.Time      `json:"completed_at,omitempty"`
 	Titles        []*Title       `json:"titles,omitempty"`
 }
@@ -206,24 +227,26 @@ func (s *Session) Snapshot() Snapshot {
 		Error:         s.errMsg,
 		MediaType:     mediaType,
 		ParsedTitle:   s.parsedTitle,
-		Collision:     s.collision,
 		SeasonNumber:  season,
 		EpisodeNumber: episode,
 		CompletedAt:   s.completedAt,
+	}
+	if s.hold != nil {
+		snap.Collision = s.hold.Paths
 	}
 	if s.progress != nil {
 		p := *s.progress
 		snap.Progress = &p
 	}
-	if s.pendingAccept != nil {
-		pa := *s.pendingAccept
-		snap.PendingAccept = &pa
+	if s.queued != nil {
+		q := *s.queued
+		snap.PendingAccept = &q
 	}
 	if s.titles != nil {
 		titles := make([]*Title, len(s.titles))
 		for i, t := range s.titles {
 			tc := *t
-			if s.collision != nil && s.pendingAccept != nil && s.pendingAccept.TitleName == t.SourceFile {
+			if s.hold != nil && s.hold.TitleName == t.SourceFile {
 				// The parked hold's request carries this title: the row
 				// holds the Override question until ResolveCollision
 				// answers it.
@@ -320,7 +343,7 @@ func (s *Session) MarkCancelled() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state = StateCancelled
-	s.pendingAccept = nil
+	s.queued = nil
 	s.completedAt = time.Now()
 }
 
@@ -352,16 +375,16 @@ func (s *Session) AdoptMatchIfUnnamed(m naming.Result) bool {
 	return true
 }
 
-// QueueAccept records a queued accept and marks the session Queued; when
+// QueueRequest records a queued accept and marks the session Queued; when
 // the session is already Queued it replaces the request (a second accept
 // while the rip is queued updates the request, it does not move files out
 // from under the ripper). Used when an accept arrives while the rip is
 // still running, and when a rip starts with a drive-level pre-accept
 // already recorded.
-func (s *Session) QueueAccept(pa *PendingAccept) {
+func (s *Session) QueueRequest(q *QueuedRequest) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pendingAccept = pa
+	s.queued = q
 	s.state = StateQueued
 }
 
@@ -371,105 +394,91 @@ func (s *Session) QueueAccept(pa *PendingAccept) {
 // nothing is queued ok is false with dropped false; when the stored match
 // is missing the request is dropped — the session must not advertise a
 // queued accept it will never execute — and dropped reports it explicitly.
-func (s *Session) TakeQueuedRequest() (pa *PendingAccept, ok bool, dropped bool) {
+func (s *Session) TakeQueuedRequest() (q *QueuedRequest, ok bool, dropped bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pendingAccept == nil {
+	if s.queued == nil {
 		return nil, false, false
 	}
-	pa = s.pendingAccept
-	s.pendingAccept = nil
+	q = s.queued
+	s.queued = nil
 	if s.match == nil {
 		return nil, false, true
 	}
-	s.match = pa.Match
-	return pa, true, false
+	s.match = q.Match
+	return q, true, false
 }
 
-// PeekQueuedRequest returns the queued accept without popping it, so a
-// blocked Transfer can keep the request held on the session. Same contract
-// as TakeQueuedRequest for the ok and dropped reports.
-func (s *Session) PeekQueuedRequest() (pa *PendingAccept, ok bool, dropped bool) {
+// ClearQueued drops the queued accept without touching the state: an
+// explicit accept supersedes it.
+func (s *Session) ClearQueued() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pendingAccept == nil {
-		return nil, false, false
+	s.queued = nil
+}
+
+// Hold parks a Collision hold: the request stays in the hold slot together
+// with the destination paths the Transfer refused to overwrite, and the
+// Override question shows on the rip row until resolved. Nothing moved,
+// nothing recorded. Refuses with ErrQuestionPending when a question is
+// already parked — at most one Override question per session, checked and
+// written atomically under the record's own lock.
+func (s *Session) Hold(h Hold) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hold != nil {
+		return ErrQuestionPending
 	}
-	pa = s.pendingAccept
-	if s.match == nil {
-		s.pendingAccept = nil
-		return nil, false, true
+	s.hold = &h
+	return nil
+}
+
+// TakeHold pops the parked Collision hold for execution with replace: the
+// request and the question go together, so a failed re-run can never leave
+// a question behind — a fresh accept re-asks cleanly (ADR-0010). Unlike
+// the queued slot the hold's request was coherent when it parked, so no
+// re-validation and no match requirement: a title hold moves with the
+// title's own match (which may be unset).
+func (s *Session) TakeHold() (Hold, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hold == nil {
+		return Hold{}, false
 	}
-	return pa, true, false
+	h := *s.hold
+	s.hold = nil
+	return h, true
 }
 
-// HoldCollision records the Collision hold: the request stays stored on
-// the session together with the destination paths the Transfer refused to
-// overwrite, and the Override question shows on the rip row until
-// resolved. Nothing moved, nothing recorded. Used by every accept path —
-// the whole-rip accept (explicit or queued auto-execute) and the
-// per-title accept, whose request carries the title reference.
-func (s *Session) HoldCollision(pa *PendingAccept, paths []string) {
+// DeclineHold answers the parked Override question with "don't accept":
+// the hold and the question drop together, nothing ever moved, and a
+// per-title hold's row returns to pending — retriable. Reports whether a
+// hold was parked.
+func (s *Session) DeclineHold() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pendingAccept = pa
-	s.collision = paths
-}
-
-// ClearCollision drops the Override question, e.g. once the held Transfer
-// ran or the user chose not to accept.
-func (s *Session) ClearCollision() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.collision = nil
-}
-
-// DropQueuedRequest drops the queued accept without touching the state:
-// an explicit accept supersedes it, a failed move discards it, or the user
-// declined the Override question on a Collision hold.
-func (s *Session) DropQueuedRequest() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pendingAccept = nil
-}
-
-// TakeHeldRequest pops the request a parked Collision hold carries, for
-// execution with replace. Unlike TakeQueuedRequest it does not require the
-// session match: a title hold moves with the title's own match (which may
-// be unset), not the session's. The hold's request was coherent when it
-// parked, so no re-validation here.
-func (s *Session) TakeHeldRequest() (pa *PendingAccept, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.collision == nil || s.pendingAccept == nil {
-		return nil, false
+	if s.hold == nil {
+		return false
 	}
-	pa = s.pendingAccept
-	s.pendingAccept = nil
-	return pa, true
-}
-
-// CommitQueued settles a queued accept that has just executed: the queued
-// request was authoritative at execution time, so the session's match
-// adopts it, and the request and any Collision hold are cleared.
-func (s *Session) CommitQueued(pa *PendingAccept) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.match = pa.Match
-	s.pendingAccept = nil
-	s.collision = nil
+	h := *s.hold
+	s.hold = nil
+	if h.TitleName != "" && h.TitleIndex >= 0 && h.TitleIndex < len(s.titles) {
+		s.titles[h.TitleIndex].State = "pending"
+		s.titles[h.TitleIndex].Error = ""
+	}
+	return true
 }
 
 // CancelQueued reverts a queued accept on a session that is still queued:
-// the pending request is dropped and the session returns to Ripping.
+// the queued request is dropped and the session returns to Ripping.
 // Reports whether anything was cancelled.
 func (s *Session) CancelQueued() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state != StateQueued || s.pendingAccept == nil {
+	if s.state != StateQueued || s.queued == nil {
 		return false
 	}
-	s.pendingAccept = nil
+	s.queued = nil
 	s.state = StateRipping
 	return true
 }

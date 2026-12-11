@@ -78,7 +78,7 @@ func classify(err error) error {
 		errors.Is(err, accept.ErrRipFailed),
 		errors.Is(err, accept.ErrNoCollision),
 		errors.Is(err, accept.ErrNoQueuedAccept),
-		errors.Is(err, accept.ErrQuestionPending),
+		errors.Is(err, rs.ErrQuestionPending),
 		errors.Is(err, move.ErrCanceled):
 		return &Error{Kind: KindConflict, Err: err}
 
