@@ -19,6 +19,14 @@ go build ./...
 step "vet"
 go vet ./...
 
+step "gofmt"
+unformatted="$(gofmt -l .)"
+if [ -n "$unformatted" ]; then
+  echo "unformatted files:" >&2
+  echo "$unformatted" >&2
+  exit 1
+fi
+
 step "coverage-floor test"
 bash scripts/coverage-floor_test.sh
 

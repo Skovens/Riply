@@ -7,7 +7,6 @@ import (
 	"riply/internal/drive"
 )
 
-
 // TestToggleDrivePlanLandsOnScanner pins the command's effect: the toggled
 // fields change the scanner's per-drive plan state, the nil fields keep
 // theirs, and the reply is Done.

@@ -101,8 +101,8 @@ type Cycle struct {
 	mu                  sync.Mutex
 	rips                map[int]*ripressession.Session
 	ripCount            int
-	positions           positions               // drivePath → naming position (match + pre-rip accept)
-	lastAutoEjectedDisc map[string]string       // drivePath → re-rip guard
+	positions           positions         // drivePath → naming position (match + pre-rip accept)
+	lastAutoEjectedDisc map[string]string // drivePath → re-rip guard
 
 	// diskUsageFn/dirSizeFn are the fill-limit test seams; tests override
 	// them instead of depending on real filesystem usage.
