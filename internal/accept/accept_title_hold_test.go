@@ -77,9 +77,9 @@ func TestTitleCollisionParksHoldOnSession(t *testing.T) {
 	if snap.Collision == nil {
 		t.Fatal("no Collision hold parked on the session")
 	}
-	if snap.PendingAccept == nil || snap.PendingAccept.TitleName != "t01.mkv" || snap.PendingAccept.TitleIndex != 1 {
-		t.Fatalf("held request %+v, want the t01 title reference", snap.PendingAccept)
-	}
+	// The hold itself is off the wire (ADR-0010); the title's row carries
+	// the Override question, and the record-level lifecycle test pins the
+	// hold's title reference.
 	if !snap.Titles[1].Collision {
 		t.Error("held title's row does not carry the collision flag")
 	}
@@ -115,13 +115,13 @@ func TestSecondCollidingTitleRefused(t *testing.T) {
 	}
 
 	_, err := acceptTitleIdx(c, sess, dirs, 2)
-	if !errors.Is(err, ErrQuestionPending) {
+	if !errors.Is(err, ripressession.ErrQuestionPending) {
 		t.Fatalf("third title: want ErrQuestionPending, got %v", err)
 	}
 
 	snap := sess.Snapshot()
-	if snap.PendingAccept == nil || snap.PendingAccept.TitleIndex != 1 {
-		t.Fatalf("parked request %+v, want the original t01 hold kept", snap.PendingAccept)
+	if snap.Collision == nil || !snap.Titles[1].Collision {
+		t.Fatal("the original t01 hold did not survive the refusal")
 	}
 	if snap.Titles[2].Collision {
 		t.Error("third title's row wrongly carries the collision flag")
@@ -216,11 +216,11 @@ func TestFullRipAcceptRefusedWhileHoldParked(t *testing.T) {
 	}
 
 	_, _, err := c.Handle(sess, Request{}, dirs)
-	if !errors.Is(err, ErrQuestionPending) {
+	if !errors.Is(err, ripressession.ErrQuestionPending) {
 		t.Fatalf("full-rip accept: want ErrQuestionPending, got %v", err)
 	}
 	snap := sess.Snapshot()
-	if snap.PendingAccept == nil || snap.PendingAccept.TitleIndex != 1 {
+	if snap.Collision == nil || !snap.Titles[1].Collision {
 		t.Fatal("parked title hold was replaced by the refused accept")
 	}
 }

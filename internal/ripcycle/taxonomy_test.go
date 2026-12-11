@@ -35,7 +35,7 @@ func TestClassifyTaxonomy(t *testing.T) {
 		{"rip failed", accept.ErrRipFailed, KindConflict, nil},
 		{"no collision held", accept.ErrNoCollision, KindConflict, nil},
 		{"no queued accept", accept.ErrNoQueuedAccept, KindConflict, nil},
-		{"question pending", accept.ErrQuestionPending, KindConflict, nil},
+		{"question pending", rs.ErrQuestionPending, KindConflict, nil},
 		{"transfer canceled", move.ErrCanceled, KindConflict, nil},
 		{"no drive suggestion", ErrNoSuggestion, KindNoSuggestion, nil},
 		{"no naming suggestion", accept.ErrNoNamingSuggestion, KindNoSuggestion, nil},

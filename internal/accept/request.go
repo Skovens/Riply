@@ -175,8 +175,7 @@ var (
 	ErrNoQueuedAccept = errors.New("no queued accept to undo")
 	// ErrNoCollision: nothing is held for the session.
 	ErrNoCollision = errors.New("no collision to resolve")
-	// ErrQuestionPending: the session already advertises one Override
-	// question (a parked Collision hold); the colliding accept is refused
-	// rather than silently replacing the parked question.
-	ErrQuestionPending = errors.New("an Override question is already pending — answer it first")
+
+	// ErrQuestionPending moved to rippressession (ADR-0010): the
+	// one-question invariant is the record's, so its sentinel is too.
 )
