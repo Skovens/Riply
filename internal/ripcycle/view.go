@@ -58,12 +58,19 @@ type ActiveRip struct {
 // the same wire shape the /api/drives handler has always served.
 type DriveRow struct {
 	drive.Drive
-	NextUp     *NextUpInfo  `json:"next_up,omitempty"`
-	LastRip    *LastRipInfo `json:"last_rip,omitempty"`
-	Suggest    *SuggestInfo `json:"suggest,omitempty"`
-	ActiveRip  *ActiveRip   `json:"active_rip,omitempty"` // the rip occupying this drive, if any
-	MediaType  string       `json:"media_type,omitempty"`  // "movie" or "tv" from the naming match
-	NeedsInput bool         `json:"needs_input,omitempty"` // disc present, but no match and no usable suggestion
+	CanonicalName     string       `json:"canonical_name,omitempty"`     // provider/manual canonical name
+	CanonicalYear     int          `json:"canonical_year,omitempty"`     // canonical-match year
+	CanonicalProvider string       `json:"canonical_provider,omitempty"` // provider of the canonical match ("tmdb", "omdb", …)
+	CanonicalExtID    string       `json:"canonical_ext_id,omitempty"`   // provider-native id of the canonical match
+	AcceptedName      string       `json:"accepted_name,omitempty"`      // name accepted before rip
+	AcceptedYear      int          `json:"accepted_year,omitempty"`      // year of accepted year
+	Poster            string       `json:"poster,omitempty"`             // TMDb poster URL from the naming match
+	NextUp            *NextUpInfo  `json:"next_up,omitempty"`
+	LastRip           *LastRipInfo `json:"last_rip,omitempty"`
+	Suggest           *SuggestInfo `json:"suggest,omitempty"`
+	ActiveRip         *ActiveRip   `json:"active_rip,omitempty"` // the rip occupying this drive, if any
+	MediaType         string       `json:"media_type,omitempty"` // "movie" or "tv" from the naming match
+	NeedsInput        bool         `json:"needs_input,omitempty"` // disc present, but no match and no usable suggestion
 }
 
 // View is the read projection: the enriched drive cards and the rip rows
@@ -93,16 +100,16 @@ func matchIDOrLegacy(lr library.LastRip) string {
 func (c *Cycle) View(ctx context.Context) View {
 	drives := c.scanner.All()
 
-	// Merge naming matches into drive rows
+	// Merge naming matches into drive rows. Drive rows carry only physical
+	// drive facts; the naming enrichment is ripcycle-owned and lands on the
+	// DriveRow projection in the out loop below.
 	outMediaTypes := make([]string, len(drives))
+	canon := make([]naming.Result, len(drives))    // per-drive naming match
+	accepts := make([]naming.Result, len(drives)) // per-drive drive-level accept
 	c.mu.Lock()
 	for i := range drives {
 		if match, ok := c.providerMatches[drives[i].Path]; ok {
-			drives[i].CanonicalName = match.Title
-			drives[i].CanonicalYear = match.Year
-			drives[i].CanonicalProvider = match.Provider
-			drives[i].CanonicalExtID = match.MatchID()
-			drives[i].Poster = match.Poster
+			canon[i] = match
 			// Snapshot the resolved type under lock; the out loop below runs
 			// without c.mu and must not touch providerMatches again.
 			outMediaTypes[i] = string(placement.Decide(ctx, nil, drives[i].DiscName, placement.GuessMovie, &match, placement.Request{}, placement.Decision{}).Kind)
@@ -111,8 +118,7 @@ func (c *Cycle) View(ctx context.Context) View {
 	// Merge drive-level accepts (pre-accepted before rip started)
 	for i := range drives {
 		if acc, ok := c.driveAccepts[drives[i].Path]; ok {
-			drives[i].AcceptedName = acc.result.Title
-			drives[i].AcceptedYear = acc.result.Year
+			accepts[i] = acc.result
 		}
 	}
 	c.mu.Unlock()
@@ -152,7 +158,17 @@ func (c *Cycle) View(ctx context.Context) View {
 
 	out := make([]DriveRow, len(drives))
 	for i, d := range drives {
-		resp := DriveRow{Drive: d, ActiveRip: active[d.Path]}
+		resp := DriveRow{
+			Drive:             d,
+			ActiveRip:         active[d.Path],
+			CanonicalName:     canon[i].Title,
+			CanonicalYear:     canon[i].Year,
+			CanonicalProvider: canon[i].Provider,
+			CanonicalExtID:    canon[i].MatchID(),
+			Poster:            canon[i].Poster,
+			AcceptedName:      accepts[i].Title,
+			AcceptedYear:      accepts[i].Year,
+		}
 		if outMediaTypes[i] != "" {
 			resp.MediaType = outMediaTypes[i]
 		}
