@@ -3,6 +3,13 @@
 - **Status:** Accepted
 - **Date:** 2026-12-10
 
+> **Amended 2026-12-11 by ADR-0009:** the `Collided` Reply variant and the
+> success-side collision body died — a refused move crosses `classify` to
+> `respondError`'s one `KindCollision` body for both accept verbs. Command
+> validation moved behind `Apply` (the `Command` interface's `Validate`),
+> whose refusals arrive pre-classified as `KindBadRequest`; handlers no
+> longer run `req.Validate`.
+
 ## Context
 
 ADR-0002 gave every HTTP verb one command face (`cycle.Apply`) and a closed

@@ -1,5 +1,12 @@
 # ADR-0005: The accept coordinator's interface carries the error taxonomy
 
+> **Amended 2026-12-11 by ADR-0009:** the Outcome → Reply mapping moved to
+> one place (ripcycle's `acceptOutcome`), the `Collided` Reply variant died
+> (a collision crosses `classify` to the one `KindCollision` body), and the
+> contract tightened to "err decides": an outcome is meaningful only when
+> `err == nil`. `ExecuteQueued`'s completion-side outcomes below are
+> unchanged.
+
 ## Context
 
 `ExecuteQueued` returned `(*move.MoveResult, error)` and the rip-completion

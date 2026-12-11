@@ -126,7 +126,14 @@ type FillLimitError struct{ Err error }
 func (e FillLimitError) Error() string { return e.Err.Error() }
 func (e FillLimitError) Unwrap() error { return e.Err }
 
-// Outcome tells the HTTP shell how to answer a Handle call.
+// Outcome reports how a Handle/ExecuteTitle call resolved. It is
+// meaningful only when err == nil: a non-nil error is the answer — the
+// caller maps it through its own taxonomy (a CollisionError arrives as the
+// closed KindCollision with the held paths) — and the outcome carries no
+// information on that path. The one Outcome → Reply mapping is ripcycle's
+// acceptOutcome (ADR-0009). ExecuteQueued is the exception: its
+// completion-side caller reads outcome and error together for bookkeeping
+// (ADR-0005).
 type Outcome int
 
 const (

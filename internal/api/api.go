@@ -339,15 +339,6 @@ func (s *Server) handleDriveAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// N1: an accept may carry the disc's TV position; validate the same
-	// bounds accept-title uses so garbage never reaches Move (autofill can
-	// still classify the rip as TV later, at which point a stored negative
-	// season would produce Season -1/ paths).
-	if err := req.Validate(); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
 	cmd := ripcycle.AcceptDrive{DrivePath: drivePath, Req: req}
 	rep, err := s.cycle.Apply(r.Context(), cmd)
 	respond(w, cmd, rep, err)
@@ -429,13 +420,6 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// N1: same bounds as accept-title/accept-drive — garbage season/episode
-	// must never reach the move layer.
-	if err := req.Validate(); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
 	cmd := ripcycle.Accept{Rip: id, Req: req}
 	rep, err := s.cycle.Apply(r.Context(), cmd)
 	respond(w, cmd, rep, err)
@@ -451,15 +435,6 @@ func (s *Server) handleAcceptTitle(w http.ResponseWriter, r *http.Request) {
 
 	var req accept.TitleRequest
 	if !decodeJSON(w, r, &req, true) {
-		return
-	}
-
-	// M8: 0 means "not TV" (movie); negative or absurd values used to reach
-	// MoveTitleFile verbatim, producing Season -1/ paths and S-1E-3 names.
-	if err := req.Validate(); err != nil {
-		logger.Info("accept-title rejected: season/episode out of bounds",
-			"rip_id", id, "tv_season", req.TvSeason, "tv_episode", req.TvEpisode)
-		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 

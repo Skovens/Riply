@@ -91,6 +91,21 @@ func TestClassifyTaxonomy(t *testing.T) {
 	}
 }
 
+// TestClassifyPassesPreclassifiedThrough pins the passthrough rule: an
+// already-classified Error (built at the seam's own construction sites,
+// e.g. apply's command validation, ADR-0009) crosses classify unchanged,
+// wrapped or not.
+func TestClassifyPassesPreclassifiedThrough(t *testing.T) {
+	in := &Error{Kind: KindBadRequest, Err: errors.New("tv_season out of bounds")}
+	for _, err := range []error{in, fmt.Errorf("wrap: %w", in)} {
+		out := classify(err)
+		te, ok := out.(*Error)
+		if !ok || te != in {
+			t.Errorf("classify(%v) = %v, want the same pre-classified Error", err, out)
+		}
+	}
+}
+
 // TestClassifyConflictBeforePayload pins the classification order: a
 // conflict sentinel wins over the typed payload checks, mirroring the
 // pre-taxonomy respond order (a canceled Transfer answers 409 plain, not

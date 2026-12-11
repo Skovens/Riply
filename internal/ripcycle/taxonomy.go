@@ -17,6 +17,7 @@ const (
 	KindNotFound     ErrorKind = "not_found"     // unknown rip or title
 	KindConflict     ErrorKind = "conflict"      // state conflict (409-class)
 	KindNoSuggestion ErrorKind = "no_suggestion" // nothing nameable to accept
+	KindBadRequest   ErrorKind = "bad_request"   // the command's own validation refused the request (ADR-0009)
 	KindCollision    ErrorKind = "collision"     // destination file(s) exist; Paths carries them
 	KindFillLimit    ErrorKind = "fill_limit"    // a fill-limit check refused the move
 	KindInternal     ErrorKind = "internal"      // anything else
@@ -54,6 +55,14 @@ func (e *Error) Unwrap() error { return e.Err }
 func classify(err error) error {
 	if err == nil {
 		return nil
+	}
+	// A pre-classified error crosses unchanged: the seam's own construction
+	// sites (apply's command validation, ADR-0009) build closed Error
+	// values, and the taxonomy is already closed on them. classify folds
+	// the underlying seams' words only.
+	var te *Error
+	if errors.As(err, &te) {
+		return te
 	}
 	switch {
 	case errors.Is(err, ErrNotFound),
