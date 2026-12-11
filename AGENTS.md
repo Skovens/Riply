@@ -39,6 +39,11 @@ When logs are still useful, use `RIPLY_DEBUG=1` for per-line DEBUG output.
 
 **Bare `[build failed]` / `FAIL ... [build failed]` with no error text:** parts of the home directory are deliberately mounted read-only (the OMP jail — this is intentional, not a bug), so the Go build cache (`~/.cache/go-build`) can be unwritable and cache-miss builds die silently. Workaround, standing as long as the jail exists: run with `GOCACHE=/tmp/gocache` (or another writable path). If a build failure shows real text, this is not the cause.
 
+Two more jail hazards, both silent:
+
+- **In-place edits (`sed -i`, `perl -pi`) can fail to apply** while reporting success. Reach for full-file rewrites (`cat > file`) or the file-edit tool, and audit with `git diff` before committing.
+- **When tool observations self-contradict** (a grep disagrees with a byte count, a build disagrees with file contents that read fine), suspect the environment first: verify with count-based primitives (`wc -c`, `od`, `cmp`) instead of a single grep, time-box the diagnosis to a handful of probes, and prefer a verified workaround (an explicit import alias, a rewritten file) over a completed diagnosis. Example: freshly created files may fail to bind a bare package name — an explicit alias (`rs "riply/internal/ripressession"`) sidesteps it; see the note in `internal/ripcycle/taxonomy.go` and PR #151.
+
 Manual Delve fallback (for humans or non-DAP shells):
 - Launch: `dlv debug ./cmd/server`
 - Attach: `dlv attach <PID>`
