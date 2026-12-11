@@ -50,8 +50,8 @@ func (c *Cycle) eject(ctx context.Context, drivePath string) (Reply, error) {
 			break
 		}
 	}
-	delete(c.driveAccepts, drivePath)
 	c.mu.Unlock()
+	c.positions.ClearAccept(drivePath)
 
 	if cancel != nil {
 		logger.Info("Eject cancelling active rip", "drive_path", drivePath)
@@ -117,10 +117,8 @@ func (c *Cycle) maybeAutoEject(drivePath, discName string) {
 // setName sets a canonical name for a drive, overwriting any auto-named
 // match and clearing a pending drive accept.
 func (c *Cycle) setName(drivePath string, match naming.Result) (Reply, error) {
-	c.mu.Lock()
-	c.providerMatches[drivePath] = match
-	delete(c.driveAccepts, drivePath)
-	c.mu.Unlock()
+	c.positions.SetMatch(drivePath, match)
+	c.positions.ClearAccept(drivePath)
 
 	c.sse.Publish(sse.Event{
 		Type:    "naming_match",
@@ -158,7 +156,7 @@ func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error)
 	// layout even if the Placement guess is "movie" (single-episode discs
 	// fool the size heuristic).
 	var stored *naming.Result
-	if match, ok := c.providerMatches[drivePath]; ok {
+	if match, ok := c.positions.Match(drivePath); ok {
 		m := match
 		stored = &m
 	}
@@ -168,11 +166,11 @@ func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error)
 		return nil, ErrNoSuggestion
 	}
 
-	c.driveAccepts[drivePath] = driveAccept{
+	c.positions.Accept(drivePath, driveAccept{
 		result:  res,
 		season:  req.TvSeason,
 		episode: req.TvEpisode,
-	}
+	})
 	c.mu.Unlock()
 
 	c.sse.Publish(sse.Event{
@@ -187,9 +185,7 @@ func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error)
 // undoDriveAccept cancels a pre-accepted name for a drive. Idempotent: with
 // nothing stored it is still Done.
 func (c *Cycle) undoDriveAccept(drivePath string) (Reply, error) {
-	c.mu.Lock()
-	delete(c.driveAccepts, drivePath)
-	c.mu.Unlock()
+	c.positions.ClearAccept(drivePath)
 
 	logger.Info("Drive undo-accept", "drive", drivePath)
 	return Done{}, nil

@@ -21,10 +21,7 @@ import (
 func (c *Cycle) Disc(n drive.DiscNotice) drive.DiscPlan {
 	switch n.Kind {
 	case drive.NoticeDiscovered, drive.NoticeInserted, drive.NoticeGone:
-		c.mu.Lock()
-		delete(c.providerMatches, n.Drive)
-		delete(c.driveAccepts, n.Drive)
-		c.mu.Unlock()
+		c.positions.Clear(n.Drive)
 		snap := c.cfg()
 		return drive.DiscPlan{AutoSequence: snap.AutoSequence, AutoRip: snap.AutoRip}
 	case drive.NoticeReady:
@@ -89,8 +86,8 @@ func (c *Cycle) autoNamingSearch(drivePath, discName, cleanName string) {
 		return
 	}
 
+	c.positions.SetMatch(drivePath, results[0])
 	c.mu.Lock()
-	c.providerMatches[drivePath] = results[0]
 	for _, sess := range c.rips {
 		if sess.DrivePath == drivePath && sess.Active() {
 			sess.AdoptMatchIfUnnamed(results[0])

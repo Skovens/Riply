@@ -18,9 +18,7 @@ func TestAutoEjectAfterQueuedAccept(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
 	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "Inception")
 
-	tc.cycle.mu.Lock()
-	tc.cycle.providerMatches["/dev/sr0"] = naming.Result{Title: "Inception", Year: 2010, IsTV: false}
-	tc.cycle.mu.Unlock()
+	tc.cycle.positions.SetMatch("/dev/sr0", naming.Result{Title: "Inception", Year: 2010, IsTV: false})
 
 	if _, err := tc.cycle.Apply(context.Background(), AcceptDrive{DrivePath: "/dev/sr0"}); err != nil {
 		t.Fatalf("drive accept: %v", err)
@@ -51,9 +49,7 @@ func TestAutoRipDisabledSkipsEject(t *testing.T) {
 	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "Inception")
 	tc.scanner.SetDrivePlan("/dev/sr0", drive.DrivePlan{AutoRip: new(false)})
 
-	tc.cycle.mu.Lock()
-	tc.cycle.providerMatches["/dev/sr0"] = naming.Result{Title: "Inception", Year: 2010, IsTV: false}
-	tc.cycle.mu.Unlock()
+	tc.cycle.positions.SetMatch("/dev/sr0", naming.Result{Title: "Inception", Year: 2010, IsTV: false})
 
 	if _, err := tc.cycle.Apply(context.Background(), AcceptDrive{DrivePath: "/dev/sr0"}); err != nil {
 		t.Fatalf("drive accept: %v", err)
@@ -204,10 +200,7 @@ func TestDriveAcceptConsumedAtRipStart(t *testing.T) {
 		t.Errorf("pending accept = %+v, want S2E5", snap.PendingAccept)
 	}
 
-	tc.cycle.mu.Lock()
-	_, acceptLeft := tc.cycle.driveAccepts["/dev/sr0"]
-	tc.cycle.mu.Unlock()
-	if acceptLeft {
+	if _, consumed := tc.cycle.positions.TakeAccept("/dev/sr0"); consumed {
 		t.Error("drive accept not consumed at rip start")
 	}
 

@@ -127,19 +127,15 @@ func TestListRipsShape(t *testing.T) {
 // TestSetName stores the manual match, clearing any drive accept.
 func TestSetName(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.cycle.mu.Lock()
-	tc.cycle.driveAccepts["/dev/sr0"] = driveAccept{result: naming.Result{Title: "Stale"}}
-	tc.cycle.mu.Unlock()
+	tc.cycle.positions.Accept("/dev/sr0", driveAccept{result: naming.Result{Title: "Stale"}})
 
 	if _, err := tc.cycle.Apply(context.Background(), SetName{DrivePath: "/dev/sr0", Match: naming.Result{
 		Provider: "tmdb", ExtID: "27205", Title: "The Mask", Year: 1994,
 	}}); err != nil {
 		t.Fatalf("set name: %v", err)
 	}
-	tc.cycle.mu.Lock()
-	match := tc.cycle.providerMatches["/dev/sr0"]
-	_, acceptLeft := tc.cycle.driveAccepts["/dev/sr0"]
-	tc.cycle.mu.Unlock()
+	match, _ := tc.cycle.positions.Match("/dev/sr0")
+	_, acceptLeft := tc.cycle.positions.TakeAccept("/dev/sr0")
 	if match.Title != "The Mask" || match.Year != 1994 || match.MatchID() != "27205" {
 		t.Errorf("providerMatches = %+v, want The Mask/1994/27205", match)
 	}
@@ -151,17 +147,12 @@ func TestSetName(t *testing.T) {
 // TestUndoDriveAcceptClearsAccept: a pre-accepted name is removable.
 func TestUndoDriveAcceptClearsAccept(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.cycle.mu.Lock()
-	tc.cycle.driveAccepts["/dev/sr0"] = driveAccept{result: naming.Result{Title: "X"}}
-	tc.cycle.mu.Unlock()
+	tc.cycle.positions.Accept("/dev/sr0", driveAccept{result: naming.Result{Title: "X"}})
 
 	if _, err := tc.cycle.Apply(context.Background(), UndoDriveAccept{DrivePath: "/dev/sr0"}); err != nil {
 		t.Fatalf("undo-accept: %v", err)
 	}
-	tc.cycle.mu.Lock()
-	_, ok := tc.cycle.driveAccepts["/dev/sr0"]
-	tc.cycle.mu.Unlock()
-	if ok {
+	if _, consumed := tc.cycle.positions.TakeAccept("/dev/sr0"); consumed {
 		t.Error("driveAccepts entry survived undo-accept")
 	}
 }

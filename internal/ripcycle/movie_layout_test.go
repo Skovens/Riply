@@ -161,9 +161,7 @@ func TestDriveAcceptEmptyBodyPreservesYear(t *testing.T) {
 	tc := newTestCycle(t, &movieRipper{})
 
 	// Seed a TMDb match but send an empty-body accept, mirroring the UI.
-	tc.cycle.mu.Lock()
-	tc.cycle.providerMatches["/dev/sr0"] = naming.Result{ID: 12345, Title: "The Mask", Year: 1994, IsTV: false}
-	tc.cycle.mu.Unlock()
+	tc.cycle.positions.SetMatch("/dev/sr0", naming.Result{ID: 12345, Title: "The Mask", Year: 1994, IsTV: false})
 
 	if _, err := tc.cycle.Apply(context.Background(), AcceptDrive{DrivePath: "/dev/sr0"}); err != nil {
 		t.Fatalf("drive accept: %v", err)

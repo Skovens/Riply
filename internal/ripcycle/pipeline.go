@@ -63,11 +63,9 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 	// takes the server's config mutex, and the lock order is cfg mutex →
 	// cycle mutex, never reversed.
 	tempDir := c.cfg().TempDir
-	c.mu.Lock()
-	if match, ok := c.providerMatches[drivePath]; ok && match.Title != "" {
+	if match, ok := c.positions.Match(drivePath); ok && match.Title != "" {
 		dirName = match.Title
 	}
-	c.mu.Unlock()
 	outDir := filepath.Join(tempDir, fmt.Sprintf("%s_%d", move.SanitizeName(dirName), timestamp))
 
 	// L7: best-effort preflight on the temp volume. A full temp dir fails the
@@ -93,16 +91,15 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 	c.mu.Lock()
 	c.ripCount++
 	session := ripressession.New(c.ripCount, drivePath, discName, discHash, outDir, discSize, ripCancel, done)
-	if match, ok := c.providerMatches[drivePath]; ok {
+	if match, ok := c.positions.Match(drivePath); ok {
 		session.SetMatch(&match)
 	}
 	// Consume pre-accept if present (wins over auto-match). N1: carry the
 	// explicit TV position through PendingAccept so the move lands Season N/.
-	if acc, ok := c.driveAccepts[drivePath]; ok {
+	if acc, ok := c.positions.TakeAccept(drivePath); ok {
 		a := acc.result
 		session.SetMatch(&a)
 		session.QueueAccept(&ripressession.PendingAccept{Match: &a, Season: acc.season, Episode: acc.episode})
-		delete(c.driveAccepts, drivePath)
 	}
 	c.rips[c.ripCount] = session
 	c.mu.Unlock()
@@ -185,14 +182,13 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 		// Parse title for display
 		parsedTitle := naming.ParseTitle(discName)
 
-		// Snapshot classification under lock; if no auto-naming match exists,
-		// the fallback search runs OUTSIDE c.mu — SearchAuto may chain movie
-		// and TV passes across rate-limited providers and must never block
-		// every other HTTP handler and the drive poller for seconds (the
-		// pre-adapter client had the same shape but only ever made one call).
-		c.mu.Lock()
-		autoMatch, hasAutoMatch := c.providerMatches[drivePath]
-		c.mu.Unlock()
+		// Snapshot classification; if no auto-naming match exists, the
+		// fallback search runs on ripcycle's own goroutine — SearchAuto may
+		// chain movie and TV passes across rate-limited providers and must
+		// never block every other HTTP handler and the drive poller for
+		// seconds (the pre-adapter client had the same shape but only ever
+		// made one call).
+		autoMatch, hasAutoMatch := c.positions.Match(drivePath)
 		session.SetClassification(string(guess), parsedTitle)
 		if hasAutoMatch {
 			session.SetMatch(&autoMatch)

@@ -102,26 +102,22 @@ func (c *Cycle) View(ctx context.Context) View {
 
 	// Merge naming matches into drive rows. Drive rows carry only physical
 	// drive facts; the naming enrichment is ripcycle-owned and lands on the
-	// DriveRow projection in the out loop below.
+	// DriveRow projection in the out loop below. Rows() snapshots the whole
+	// naming-position store in one read, so the merge and the media-type
+	// decision below run without holding any cycle lock.
 	outMediaTypes := make([]string, len(drives))
-	canon := make([]naming.Result, len(drives))    // per-drive naming match
+	canon := make([]naming.Result, len(drives))   // per-drive naming match
 	accepts := make([]naming.Result, len(drives)) // per-drive drive-level accept
-	c.mu.Lock()
+	matches, storedAccepts := c.positions.Rows()
 	for i := range drives {
-		if match, ok := c.providerMatches[drives[i].Path]; ok {
+		if match, ok := matches[drives[i].Path]; ok {
 			canon[i] = match
-			// Snapshot the resolved type under lock; the out loop below runs
-			// without c.mu and must not touch providerMatches again.
 			outMediaTypes[i] = string(placement.Decide(ctx, nil, drives[i].DiscName, placement.GuessMovie, &match, placement.Request{}, placement.Decision{}).Kind)
 		}
-	}
-	// Merge drive-level accepts (pre-accepted before rip started)
-	for i := range drives {
-		if acc, ok := c.driveAccepts[drives[i].Path]; ok {
+		if acc, ok := storedAccepts[drives[i].Path]; ok {
 			accepts[i] = acc.result
 		}
 	}
-	c.mu.Unlock()
 
 	snap := c.cfg()
 
@@ -172,9 +168,7 @@ func (c *Cycle) View(ctx context.Context) View {
 		if outMediaTypes[i] != "" {
 			resp.MediaType = outMediaTypes[i]
 		}
-		c.mu.Lock()
-		match, haveMatch := c.providerMatches[d.Path]
-		c.mu.Unlock()
+		match, haveMatch := matches[d.Path]
 		var matchPtr *naming.Result
 		if haveMatch {
 			m := match

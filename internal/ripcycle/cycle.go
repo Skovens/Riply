@@ -95,14 +95,14 @@ type Cycle struct {
 	// in the tray at startup.
 	manualRipStarted atomic.Bool
 
-	// mu guards the session registry and the naming-position store. Never
-	// held across a provider search, a move, or an eject.
+	// mu guards the session registry and the re-rip guard. Never held across
+	// a provider search, a move, or an eject. The naming-position store
+	// locks itself (positions below).
 	mu                  sync.Mutex
 	rips                map[int]*ripressession.Session
 	ripCount            int
-	providerMatches     map[string]naming.Result // drivePath → best naming match (auto-naming or manual rename)
-	driveAccepts        map[string]driveAccept   // drivePath → pre-rip accept
-	lastAutoEjectedDisc map[string]string        // drivePath → re-rip guard
+	positions           positions               // drivePath → naming position (match + pre-rip accept)
+	lastAutoEjectedDisc map[string]string       // drivePath → re-rip guard
 
 	// diskUsageFn/dirSizeFn are the fill-limit test seams; tests override
 	// them instead of depending on real filesystem usage.
@@ -130,8 +130,7 @@ func New(deps Deps) *Cycle {
 		metrics:             deps.Metrics,
 		lib:                 deps.Lib,
 		rips:                make(map[int]*ripressession.Session),
-		providerMatches:     make(map[string]naming.Result),
-		driveAccepts:        make(map[string]driveAccept),
+		positions:           newPositions(),
 		lastAutoEjectedDisc: make(map[string]string),
 		baseCtx:             ctx,
 		cancelBase:          cancel,

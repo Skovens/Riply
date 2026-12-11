@@ -13,6 +13,7 @@ import (
 	"riply/internal/library"
 	"riply/internal/metrics"
 	"riply/internal/rip"
+	"riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
@@ -227,4 +228,23 @@ func waitRipsIdle(c *Cycle, timeout time.Duration) error {
 	case <-time.After(timeout):
 		return fmt.Errorf("rip goroutines still running after %s", timeout)
 	}
+}
+
+// seedSession stages one session in the cycle's registry — the one place a
+// ripcycle test reaches the registry. prep runs before registration (state
+// mutations, match seeding); the id becomes the registry's ripCount when
+// higher, mirroring what the Cycle itself assigns.
+func (tc *testCycle) seedSession(t *testing.T, id int, drivePath, discName, outDir string, prep func(*ripressession.Session)) int {
+	t.Helper()
+	sess := ripressession.New(id, drivePath, discName, "", outDir, 0, nil, make(chan struct{}))
+	if prep != nil {
+		prep(sess)
+	}
+	tc.cycle.mu.Lock()
+	defer tc.cycle.mu.Unlock()
+	if id > tc.cycle.ripCount {
+		tc.cycle.ripCount = id
+	}
+	tc.cycle.rips[id] = sess
+	return id
 }
