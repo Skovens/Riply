@@ -8,17 +8,16 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"riply/internal/accept"
 	"riply/internal/move"
 	"riply/internal/naming"
 	"riply/internal/ripcycle"
-	"riply/internal/ripressession"
 )
 
 // TestRespondErrorTaxonomy pins the one error→status mapping (ADR-0006):
-// every seam sentinel answers its status wrapped and unwrapped, and the
-// two former blanket-409 handlers' drift is dead — an internal failure
-// answers 500, never a state conflict.
+// every closed taxonomy Kind answers its status wrapped and unwrapped, and
+// the two former blanket-409 handlers' drift is dead — an internal failure
+// answers 500, never a state conflict. The sentinel→Kind folding itself is
+// pinned in ripcycle's taxonomy_test.
 func TestRespondErrorTaxonomy(t *testing.T) {
 	wrap := func(err error) error { return fmt.Errorf("context: %w", err) }
 	cases := []struct {
@@ -26,22 +25,12 @@ func TestRespondErrorTaxonomy(t *testing.T) {
 		err  error
 		want int
 	}{
-		{"cycle not found", ripcycle.ErrNotFound, http.StatusNotFound},
-		{"title index out of range", ripressession.ErrTitleIndex, http.StatusNotFound},
-		{"title not found", ripressession.ErrTitleNotFound, http.StatusNotFound},
-		{"no disc ready", ripcycle.ErrNoDiscReady, http.StatusConflict},
-		{"rip active", ripcycle.ErrRipActive, http.StatusConflict},
-		{"rip not active", ripcycle.ErrRipNotActive, http.StatusConflict},
-		{"shutting down", ripcycle.ErrShuttingDown, http.StatusConflict},
-		{"already accepted", accept.ErrAlreadyAccepted, http.StatusConflict},
-		{"rip failed", accept.ErrRipFailed, http.StatusConflict},
-		{"no collision held", accept.ErrNoCollision, http.StatusConflict},
-		{"no queued accept", accept.ErrNoQueuedAccept, http.StatusConflict},
-		{"transfer canceled", move.ErrCanceled, http.StatusConflict},
-		{"no drive suggestion", ripcycle.ErrNoSuggestion, http.StatusBadRequest},
-		{"no naming suggestion", accept.ErrNoNamingSuggestion, http.StatusBadRequest},
-		{"fill limit", accept.FillLimitError{Err: errors.New("disk full")}, http.StatusInsufficientStorage},
-		{"internal failure", errors.New("boom"), http.StatusInternalServerError},
+		{"not found", &ripcycle.Error{Kind: ripcycle.KindNotFound, Err: errors.New("gone")}, http.StatusNotFound},
+		{"conflict", &ripcycle.Error{Kind: ripcycle.KindConflict, Err: errors.New("state")}, http.StatusConflict},
+		{"no suggestion", &ripcycle.Error{Kind: ripcycle.KindNoSuggestion, Err: errors.New("nameless")}, http.StatusBadRequest},
+		{"fill limit", &ripcycle.Error{Kind: ripcycle.KindFillLimit, Err: errors.New("disk full")}, http.StatusInsufficientStorage},
+		{"internal failure", &ripcycle.Error{Kind: ripcycle.KindInternal, Err: errors.New("boom")}, http.StatusInternalServerError},
+		{"unclassified fallback", errors.New("raw"), http.StatusInternalServerError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,7 +49,11 @@ func TestRespondErrorTaxonomy(t *testing.T) {
 // frontend's isCollisionErr branches on.
 func TestRespondCollisionBody(t *testing.T) {
 	w := httptest.NewRecorder()
-	err := fmt.Errorf("move: %w", move.CollisionError{Paths: []string{"/lib/a.mkv", "/lib/b.mkv"}})
+	err := fmt.Errorf("move: %w", &ripcycle.Error{
+		Kind:  ripcycle.KindCollision,
+		Err:   errors.New("destination file(s) already exist"),
+		Paths: []string{"/lib/a.mkv", "/lib/b.mkv"},
+	})
 	respond(w, ripcycle.AcceptTitle{Rip: 1}, nil, err)
 
 	if w.Code != http.StatusConflict {

@@ -5,10 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"riply/internal/accept"
-	"riply/internal/move"
 	"riply/internal/ripcycle"
-	"riply/internal/ripressession"
 )
 
 // respond answers one Apply outcome at the HTTP seam: the whole
@@ -17,13 +14,11 @@ import (
 // pre-Apply request-shape work: path parsing, body decoding, req.Validate,
 // resolveDrive, the MakeMKV 503 precheck.
 //
-// The error mapping is command-independent: one switch over the sentinels
-// the ripcycle/accept/move/ripressession seams return, defaulting to 500
-// for anything unmapped (the two former blanket-409 handlers answered 409
-// for internal failures; that drift is now impossible). The success body
-// is per command because Reply variants are shared across commands
-// (Moved by Accept/AcceptTitle/ResolveCollision, Done by cancel/undo/
-// eject/cancel-transfer) and the frontend contract pins their shapes.
+// The error vocabulary is ripcycle's closed taxonomy (ADR-0007): Apply
+// classifies, respond maps Kind → status. The success body is per command
+// because Reply variants are shared across commands (Moved by Accept/
+// AcceptTitle/ResolveCollision, Done by cancel/undo/eject/cancel-transfer)
+// and the frontend contract pins their shapes.
 func respond(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Reply, err error) {
 	if err != nil {
 		respondError(w, err)
@@ -32,51 +27,40 @@ func respond(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Reply, er
 	respondReply(w, cmd, rep)
 }
 
-// respondError maps one Apply error to its HTTP response: 404 for unknown
-// rip/title, 400 for naming-suggestion gaps, 409 for state conflicts, the
-// 409 + {collision, message} body for a refused move (the frontend's
-// Override question), 507 when a fill limit blocked the move, and 500 for
-// anything else. Wrapping is irrelevant: sentinels are matched with
-// errors.Is, the typed payloads with errors.As.
+// respondError maps one classified Apply error to its HTTP response: 404
+// for unknown rip/title, 400 for naming-suggestion gaps, 409 for state
+// conflicts, the 409 + {collision, message} body for a refused move (the
+// frontend's Override question), 507 when a fill limit blocked the move,
+// and 500 for anything else (KindInternal, or the unreachable case of an
+// unclassified error reaching the mapper).
 func respondError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, ripcycle.ErrNotFound),
-		errors.Is(err, ripressession.ErrTitleIndex),
-		errors.Is(err, ripressession.ErrTitleNotFound):
+	var te *ripcycle.Error
+	if !errors.As(err, &te) {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	switch te.Kind {
+	case ripcycle.KindNotFound:
 		http.Error(w, err.Error(), http.StatusNotFound)
 
-	case errors.Is(err, ripcycle.ErrNoDiscReady),
-		errors.Is(err, ripcycle.ErrRipActive),
-		errors.Is(err, ripcycle.ErrRipNotActive),
-		errors.Is(err, ripcycle.ErrShuttingDown),
-		errors.Is(err, accept.ErrAlreadyAccepted),
-		errors.Is(err, accept.ErrRipFailed),
-		errors.Is(err, accept.ErrNoCollision),
-		errors.Is(err, accept.ErrNoQueuedAccept),
-		errors.Is(err, accept.ErrQuestionPending),
-		errors.Is(err, move.ErrCanceled):
+	case ripcycle.KindConflict:
 		http.Error(w, err.Error(), http.StatusConflict)
 
-	case errors.Is(err, ripcycle.ErrNoSuggestion),
-		errors.Is(err, accept.ErrNoNamingSuggestion):
+	case ripcycle.KindNoSuggestion:
 		http.Error(w, err.Error(), http.StatusBadRequest)
 
+	case ripcycle.KindCollision:
+		// Nothing moved; the frontend asks whether to override.
+		w.WriteHeader(http.StatusConflict)
+		writeJSON(w, map[string]any{
+			"collision": te.Paths,
+			"message":   "Destination file already exists — override?",
+		})
+
+	case ripcycle.KindFillLimit:
+		http.Error(w, err.Error(), http.StatusInsufficientStorage)
+
 	default:
-		var ce move.CollisionError
-		if errors.As(err, &ce) {
-			// Nothing moved; the frontend asks whether to override.
-			w.WriteHeader(http.StatusConflict)
-			writeJSON(w, map[string]any{
-				"collision": ce.Paths,
-				"message":   "Destination file already exists — override?",
-			})
-			return
-		}
-		var fle accept.FillLimitError
-		if errors.As(err, &fle) {
-			http.Error(w, err.Error(), http.StatusInsufficientStorage)
-			return
-		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
