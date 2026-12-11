@@ -112,7 +112,10 @@ func (c *Cycle) View(ctx context.Context) View {
 	for i := range drives {
 		if match, ok := matches[drives[i].Path]; ok {
 			canon[i] = match
-			outMediaTypes[i] = string(placement.Decide(ctx, nil, drives[i].DiscName, placement.GuessMovie, &match, placement.Request{}, placement.Decision{}).Kind)
+			// Media-type preview: the one-question seam, not a full
+			// Placement decision — the trust order is irrelevant for a
+			// known match.
+			outMediaTypes[i] = string(placement.KindFor(&match))
 		}
 		if acc, ok := storedAccepts[drives[i].Path]; ok {
 			accepts[i] = acc.result
