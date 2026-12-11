@@ -105,7 +105,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 	c.rips[c.ripCount] = session
 	c.mu.Unlock()
 
-	c.metrics.ActiveRips.Add(1)
+	ripCounter := c.metrics.RipStarted()
 	go func() {
 		defer c.wg.Done()
 		defer close(done)
@@ -139,9 +139,6 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 			}
 		}
 
-		c.metrics.ActiveRips.Add(-1)
-		c.metrics.TotalRips.Add(1)
-
 		// A context cancellation counts as cancelled even before the state
 		// flips, and in that case the session keeps its current state —
 		// exactly as before: the complete-marking is skipped, not undone.
@@ -156,9 +153,13 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 			failed, cancelled, errMsg = session.MarkComplete()
 		}
 
+		// The rip process has ended — the bookkeeping module owns what
+		// that means for each counter (total counts every outcome; only a
+		// failed rip counts as failed).
+		ripCounter.Ended(failed)
+
 		if failed {
 			logger.Warn("Rip failed", "drive", drivePath, "error", errMsg)
-			c.metrics.FailedRips.Add(1)
 			c.scanner.UpdateState(drivePath, drive.StateError, session.DiscName)
 			c.sse.Publish(sse.Event{Type: "rip_failed", Drive: drivePath, Message: fmt.Sprintf("Rip failed: %s", errMsg)})
 			return
@@ -285,7 +286,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 
 		// Update drive state
 		c.scanner.UpdateState(drivePath, drive.StateComplete, discName)
-		c.metrics.SuccessfulRips.Add(1)
+		ripCounter.Accepted()
 
 		c.sse.Publish(sse.Event{
 			Type:    "rip_complete",
