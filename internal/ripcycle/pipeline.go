@@ -13,6 +13,7 @@ import (
 	"riply/internal/move"
 	"riply/internal/naming"
 	"riply/internal/placement"
+	"riply/internal/rip"
 	"riply/internal/ripressession"
 	"riply/internal/sse"
 )
@@ -110,34 +111,31 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 		defer close(done)
 		logger.Info("Rip", "drive_path", drivePath, "operation", "rip")
 		progressCh := c.ripper.Rip(ripCtx, drivePath, outDir, session.DiscSizeBytes)
-		for p := range progressCh {
-			switch p.Status {
-			case "ripping":
-				session.SetProgress(&sse.Progress{Title: p.Title, Percent: p.Percent, SpeedMBPS: p.SpeedMBPS, TotalBytes: p.TotalBytes, EstimatedTotal: p.EstimatedTotal, Phase: p.Phase, TitleIndex: p.TitleIndex, TitleTotal: p.TitleTotal, RipPhase: p.RipPhase})
-			case "error":
-				session.MarkError(p.Message)
-			}
-
-			if p.Status == "ripping" {
-				logger.Debug("Rip progress", "phase", p.Phase, "percent", fmt.Sprintf("%.1f", p.Percent), "title_index", p.TitleIndex, "title_total", p.TitleTotal)
+		for ev := range progressCh {
+			switch e := ev.(type) {
+			case rip.Progress:
+				session.SetProgress(&sse.Progress{Title: e.Title, Percent: e.Percent, SpeedMBPS: e.SpeedMBPS, TotalBytes: e.TotalBytes, EstimatedTotal: e.EstimatedTotal, Phase: e.Phase, TitleIndex: e.TitleIndex, TitleTotal: e.TitleTotal, RipPhase: string(e.RipPhase)})
+				logger.Debug("Rip progress", "phase", e.Phase, "percent", fmt.Sprintf("%.1f", e.Percent), "title_index", e.TitleIndex, "title_total", e.TitleTotal)
 				var msg string
-				if p.RipPhase == "scanning" {
-					msg = fmt.Sprintf("Scanning disc: %s", p.Phase)
+				if e.RipPhase == rip.RipScanning {
+					msg = fmt.Sprintf("Scanning disc: %s", e.Phase)
 				} else {
-					msg = fmt.Sprintf("Ripping: %.0f%%", p.Percent)
-					if p.Phase != "" {
-						msg = fmt.Sprintf("%s: %.0f%%", p.Phase, p.Percent)
+					msg = fmt.Sprintf("Ripping: %.0f%%", e.Percent)
+					if e.Phase != "" {
+						msg = fmt.Sprintf("%s: %.0f%%", e.Phase, e.Percent)
 					}
-					if p.TitleTotal > 0 {
-						msg = fmt.Sprintf("%s · saving title %d of %d", msg, p.TitleIndex, p.TitleTotal)
+					if e.TitleTotal > 0 {
+						msg = fmt.Sprintf("%s · saving title %d of %d", msg, e.TitleIndex, e.TitleTotal)
 					}
 				}
 				c.sse.Publish(sse.Event{
 					Type:     "rip_progress",
 					Drive:    drivePath,
 					Message:  msg,
-					Progress: &sse.Progress{Title: p.Title, Percent: p.Percent, SpeedMBPS: p.SpeedMBPS, TotalBytes: p.TotalBytes, EstimatedTotal: p.EstimatedTotal, Phase: p.Phase, TitleIndex: p.TitleIndex, TitleTotal: p.TitleTotal, RipPhase: p.RipPhase},
+					Progress: &sse.Progress{Title: e.Title, Percent: e.Percent, SpeedMBPS: e.SpeedMBPS, TotalBytes: e.TotalBytes, EstimatedTotal: e.EstimatedTotal, Phase: e.Phase, TitleIndex: e.TitleIndex, TitleTotal: e.TitleTotal, RipPhase: string(e.RipPhase)},
 				})
+			case rip.Failed:
+				session.MarkError(e.Message)
 			}
 		}
 

@@ -24,8 +24,8 @@ func (r *movieRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, er
 	return rip.DiscInfo{Title: "MASK"}, nil
 }
 
-func (r *movieRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.RipProgress {
-	ch := make(chan rip.RipProgress, 8)
+func (r *movieRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
+	ch := make(chan rip.Event, 8)
 	go func() {
 		defer close(ch)
 		_ = os.MkdirAll(outDir, 0o755)
@@ -34,10 +34,6 @@ func (r *movieRipper) Rip(ctx context.Context, _ string, outDir string, _ int64)
 		// Four small extras.
 		for i, name := range []string{"title_t00.mkv", "title_t02.mkv", "title_t03.mkv", "title_t04.mkv"} {
 			_ = os.WriteFile(filepath.Join(outDir, name), make([]byte, (i+1)<<20), 0o644)
-		}
-		select {
-		case <-ctx.Done():
-		case ch <- rip.RipProgress{Status: "complete", Percent: 100}:
 		}
 	}()
 	return ch

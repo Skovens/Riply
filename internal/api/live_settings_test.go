@@ -17,7 +17,7 @@ func (s *stubRipper) SetMinTitleLength(seconds int) { s.minTitleLength = seconds
 func (s *stubRipper) GetDiscInfo(context.Context, string) (rip.DiscInfo, error) {
 	return rip.DiscInfo{}, nil
 }
-func (s *stubRipper) Rip(context.Context, string, string, int64) <-chan rip.RipProgress {
+func (s *stubRipper) Rip(context.Context, string, string, int64) <-chan rip.Event {
 	return nil
 }
 func (s *stubRipper) Eject(context.Context, string) error { return nil }

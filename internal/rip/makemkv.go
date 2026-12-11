@@ -14,24 +14,48 @@ type DiscInfo struct {
 	Hash string
 }
 
-// RipProgress represents the progress of a rip operation.
-type RipProgress struct {
+// RipPhase is the closed set of stages a running rip reports. The strings
+// are the SSE wire vocabulary (see sse.Progress.RipPhase); the frontend
+// keys on "scanning" to hold the progress overlay.
+type RipPhase string
+
+const (
+	RipScanning RipPhase = "scanning"
+	RipSaving   RipPhase = "saving"
+)
+
+// Progress is the rip's running progress: everything a caller needs to
+// render the rip row, and nothing from MakeMKV's wire format. MakeMKV's
+// status vocabulary ("prgv", "saving", "title_saved", …) and its raw
+// counters stay inside the implementation — parsed events feed the tracker,
+// and only this shape leaves the module.
+type Progress struct {
 	Title          int     // completed .mkv file count at emit time
 	Percent        float64 // byte-driven when total known; PRGV fallback otherwise
-	SpeedMBPS      float64 // MB/s, smoothed over a ~10s window (EMA)
+	SpeedMBPS      float64 // MB/s, smoothed over a ~30s window
 	TotalBytes     int64   // bytes written so far across all .mkv files (0 when unknown)
 	EstimatedTotal int64   // estimated total bytes to write (0 when unknown); drives ETA
-	Phase          string  // human-readable MakeMKV phase
-	Saved          int     // MSG:5004 saved count
-	Failed         int     // MSG:5004 failed count
-	Current        int     // PRGV current value
-	Max            int     // PRGV max value
-	Status         string  // "ripping", "phase", "subphase", "title", "saving", "save_result", "makemkv_complete", "complete", "error", "prgv", "title_saved"
-	RipPhase       string  // "scanning" | "saving" | "complete" — which stage of the rip operation
-	Message        string
+	Phase          string  // human-readable MakeMKV phase label
+	RipPhase       RipPhase
 	TitleIndex     int // MSG:5017: 1-based index of the just-saved title (0 when unknown)
 	TitleTotal     int // MSG:5017: total titles in this rip (0 when unknown)
 }
+
+// Event is the closed union a rip's progress channel carries. A channel
+// close without a Failed event means the rip process ended — the session's
+// completion bookkeeping (in ripcycle) decides the outcome from files
+// written and its own state, as before.
+type Event interface{ isEvent() }
+
+// Progress is a running progress emission.
+func (Progress) isEvent() {}
+
+// Failed reports the rip stopping with an error: a MakeMKV failure (with
+// its own reason extracted from the output tail when one is readable), a
+// start failure, or a rip that produced nothing usable.
+type Failed struct{ Message string }
+
+func (Failed) isEvent() {}
 
 // Ripper is the interface that MakeMKV implementations must satisfy.
 // Drive addressing uses the OS device path (e.g. /dev/sr0); the
@@ -42,10 +66,12 @@ type Ripper interface {
 	GetDiscInfo(ctx context.Context, devPath string) (DiscInfo, error)
 
 	// Rip starts a rip operation on the drive at devPath and returns a channel
-	// that emits progress updates. The context can be used to cancel the operation.
-	// totalBytes is the estimated total bytes to write (media capacity × rip factor);
-	// 0 means "unknown" and the ripper falls back to a sysfs read, then to PRGV.
-	Rip(ctx context.Context, devPath string, outDir string, totalBytes int64) <-chan RipProgress
+	// of Events (Progress emissions and, on failure, one Failed). The channel
+	// closes when the rip process ends. The context can be used to cancel the
+	// operation. totalBytes is the estimated total bytes to write (media
+	// capacity × rip factor); 0 means "unknown" and the ripper falls back to a
+	// sysfs read, then to PRGV.
+	Rip(ctx context.Context, devPath string, outDir string, totalBytes int64) <-chan Event
 
 	// Eject ejects the disc from the drive at devPath.
 	Eject(ctx context.Context, devPath string) error

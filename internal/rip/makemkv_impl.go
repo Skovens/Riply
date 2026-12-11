@@ -1,12 +1,10 @@
 package rip
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -42,9 +40,12 @@ type makeMKV struct {
 	avail     bool
 	lastCheck time.Time
 	path      string
-	rawMu     sync.Mutex
-	rawFile   *os.File
-	rawPath   string
+	// proc is the process seam: every makemkvcon invocation goes through
+	// it (probe, drive enumeration, disc info, rip). Tests inject a fake.
+	proc    runner
+	rawMu   sync.Mutex
+	rawFile *os.File
+	rawPath string
 
 	// minTitleLenSec guards the --minlength value (seconds) passed to Rip
 	// invocations; written via SetMinTitleLength from the config PUT handler.
@@ -58,9 +59,35 @@ type makeMKV struct {
 
 // NewMakeMKV creates a new MakeMKV ripper.
 func NewMakeMKV(path string) *makeMKV {
-	m := &makeMKV{path: path}
+	m := &makeMKV{path: path, proc: &execRunner{path: path}}
 	m.check()
 	return m
+}
+
+// newMakeMKVWithRunner builds a makeMKV with an injected process runner —
+// the test adapter. Unlike NewMakeMKV it does not probe availability.
+func newMakeMKVWithRunner(path string, r runner) *makeMKV {
+	return &makeMKV{path: path, proc: r}
+}
+
+// collect runs one makemkvcon invocation to completion and returns the
+// merged output as a string plus the exit status. hook, when non-nil, sees
+// each raw line as it arrives (the raw-capture path). A start failure
+// returns the error with empty output.
+func (m *makeMKV) collect(ctx context.Context, args []string, hook func(string)) (string, error) {
+	lines, wait, err := m.proc.run(ctx, args)
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	for line := range lines {
+		out.WriteString(line)
+		out.WriteByte('\n')
+		if hook != nil {
+			hook(line)
+		}
+	}
+	return out.String(), wait()
 }
 
 // SetMinTitleLength updates the minimum title length (seconds) passed as
@@ -130,15 +157,10 @@ func (m *makeMKV) writeRawLine(line string) {
 // or removed after launch. A timeout now means unavailable unless the
 // version banner (MSG:1005) had already been printed.
 func (m *makeMKV) probe() (available bool, version string) {
-	path := m.path
-	if path == "" {
-		path = "makemkvcon"
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, path, "-r", "info", "disc:0").CombinedOutput()
-	s := string(out)
+	s, err := m.collect(ctx, []string{"-r", "info", "disc:0"}, nil)
 	if err != nil {
 		if ctx.Err() != nil && strings.Contains(s, "MSG:1005") {
 			// Timed out, but the banner proves the binary exists.
@@ -212,16 +234,11 @@ func (m *makeMKV) Version() string {
 func (m *makeMKV) resolveDriveIndex(ctx context.Context, devPath string) int {
 	fallback := DriveIndex(devPath)
 
-	path := m.path
-	if path == "" {
-		path = "makemkvcon"
-	}
-
 	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	// `info disc:9999` lists all drives without opening any specific disc.
-	out, err := exec.CommandContext(listCtx, path, "-r", "info", "disc:9999").CombinedOutput()
+	out, err := m.collect(listCtx, []string{"-r", "info", "disc:9999"}, nil)
 	if err != nil && listCtx.Err() != nil {
 		logger.Warn("resolveDriveIndex: enumeration timed out; falling back to /dev/srN suffix",
 			"path", devPath, "fallback_index", fallback)
@@ -302,115 +319,23 @@ func (m *makeMKV) GetDiscInfo(ctx context.Context, devPath string) (DiscInfo, er
 }
 
 func (m *makeMKV) readDiscInfo(ctx context.Context, driveIdx int) (DiscInfo, bool) {
-	path := m.path
-	if path == "" {
-		path = "makemkvcon"
-	}
-
 	timeoutCtx, cancel := context.WithTimeout(ctx, discInfoTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(timeoutCtx, path, "-r", "info", fmt.Sprintf("disc:%d", driveIdx))
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return DiscInfo{}, false
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return DiscInfo{}, false
-	}
-	if err := cmd.Start(); err != nil {
-		logger.Error("GetDiscInfo start", "error", err)
-		return DiscInfo{}, false
-	}
-
-	lines := make(chan string, 64)
-	var wg sync.WaitGroup
-	wg.Add(2)
-	scan := func(r io.Reader) {
-		defer wg.Done()
-		if err := scanRobotLines(r, lines); err != nil {
-			logger.Error("makemkvcon info output scanner ended with error", "error", err)
-		}
-	}
-	go scan(stdout)
-	go scan(stderr)
-	go func() { wg.Wait(); close(lines) }()
-
-	// Open raw capture file if enabled.
+	// Raw capture hook, enabled lazily.
 	rawFile := m.openRawCapture("info")
+	var hook func(string)
+	if rawFile != nil {
+		hook = m.writeRawLine
+	}
 
-	var out strings.Builder
-	var info DiscInfo
 	// Scan the whole output: cancelling on title would truncate the TINFO
 	// metadata the disc hash is computed from.
-	for line := range lines {
-		out.WriteString(line)
-		out.WriteByte('\n')
-		if rawFile != nil {
-			m.writeRawLine(line)
-		}
-	}
-	cmd.Wait()
+	out, _ := m.collect(timeoutCtx, []string{"-r", "info", fmt.Sprintf("disc:%d", driveIdx)}, hook)
 
-	info = parseDiscInfo(out.String())
+	info := parseDiscInfo(out)
 	logger.Debug("readDiscInfo result", "drive", driveIdx, "disc", info.Title, "hash", info.Hash)
-	return info, hasMediaInOutput(out.String())
-}
-
-// robotMaxLine bounds a single makemkvcon robot-mode line.
-const robotMaxLine = 1024 * 1024
-
-// scanRobotLines reads makemkvcon robot-mode output line by line into out.
-// A line longer than robotMaxLine is logged once (with its head) and
-// discarded, then the stream continues: the old bufio.Scanner loop stopped
-// consuming on token overflow (sc.Err() unchecked), which stranded the
-// parser on a half-drained pipe while makemkvcon kept running — progress
-// and completion then never arrived (M9). A read error other than EOF is
-// returned so callers can log it.
-func scanRobotLines(r io.Reader, out chan<- string) error {
-	br := bufio.NewReaderSize(r, 64*1024)
-	var pending []byte
-	var discarding bool
-	for {
-		frag, isPrefix, err := br.ReadLine()
-		if len(frag) > 0 {
-			switch {
-			case discarding:
-				// Rest of an oversized line: drain without forwarding.
-			case len(pending) >= robotMaxLine:
-				discarding = true
-				logger.Error("makemkvcon robot line exceeded limit; discarding",
-					"limit_bytes", robotMaxLine, "head", truncate(string(pending), 64))
-				pending = pending[:0]
-			default:
-				pending = append(pending, frag...)
-			}
-		}
-		if !isPrefix {
-			// End of line — also reached via an empty final fragment when
-			// the line ends exactly at a buffer boundary; discarding MUST
-			// reset here or the following line gets swallowed too.
-			if !discarding && len(pending) > 0 {
-				out <- string(pending)
-			}
-			pending = pending[:0]
-			discarding = false
-		}
-		if err != nil {
-			if err == io.EOF {
-				return nil
-			}
-			return err
-		}
-	}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
+	return info, hasMediaInOutput(out)
 }
 
 // hasMediaInOutput checks if any DRV line has a non-zero media flag (4th field).
@@ -427,8 +352,8 @@ func hasMediaInOutput(output string) bool {
 	return false
 }
 
-func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalBytes int64) <-chan RipProgress {
-	ch := make(chan RipProgress, 16)
+func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalBytes int64) <-chan Event {
+	ch := make(chan Event, 16)
 	driveIdx := m.resolveDriveIndex(ctx, devPath)
 
 	// Resolve the effective byte total for progress estimation.
@@ -438,16 +363,12 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 		estTotal = int64(float64(mediaCapacityBytes(devPath)) * ripFactor) // sysfs fallback
 	}
 	logger.Info("Rip progress estimate", "dev_path", devPath, "total_bytes", totalBytes, "est_total", estTotal)
-	path := m.path
-	if path == "" {
-		path = "makemkvcon"
-	}
 
 	// Remove any existing directory at this path (MakeMKV v2.0.0 refuses to overwrite)
 	os.RemoveAll(outDir)
 	// Create output directory
 	if err := os.MkdirAll(outDir, 0755); err != nil {
-		ch <- RipProgress{Status: "error", Message: fmt.Sprintf("mkdir: %v", err)}
+		ch <- Failed{Message: fmt.Sprintf("mkdir: %v", err)}
 		close(ch)
 		return ch
 	}
@@ -463,48 +384,17 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 	}
 	args = append(args, "-r", "mkv", fmt.Sprintf("disc:%d", driveIdx), "all", outDir)
 
-	cmd := exec.CommandContext(ctx, path, args...)
-	// Pipe stdout and stderr so we can parse robot progress messages
-	stdout, err := cmd.StdoutPipe()
+	lines, wait, err := m.proc.run(ctx, args)
 	if err != nil {
-		ch <- RipProgress{Status: "error", Message: fmt.Sprintf("stdout pipe: %v", err)}
-		close(ch)
-		return ch
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		ch <- RipProgress{Status: "error", Message: fmt.Sprintf("stderr pipe: %v", err)}
-		close(ch)
-		return ch
-	}
-
-	if err := cmd.Start(); err != nil {
 		logger.Error("MakeMKV start failed", "error", err)
-		ch <- RipProgress{Status: "error", Message: fmt.Sprintf("start: %v", err)}
+		ch <- Failed{Message: fmt.Sprintf("start: %v", err)}
 		close(ch)
 		return ch
 	}
 
 	// Open raw capture file if enabled.
 	rawFile := m.openRawCapture("rip")
-	logger.Info("MakeMKV started", "pid", cmd.Process.Pid)
-
-	// Drain stdout and stderr into a shared lines channel
-	lines := make(chan string, 64*1024)
-	var wg sync.WaitGroup
-	wg.Add(2)
-	scan := func(r io.Reader) {
-		defer wg.Done()
-		if err := scanRobotLines(r, lines); err != nil {
-			logger.Error("makemkvcon output scanner ended with error", "error", err)
-		}
-	}
-	go scan(stdout)
-	go scan(stderr)
-	go func() {
-		wg.Wait()
-		close(lines)
-	}()
+	logger.Info("MakeMKV started", "path", m.path)
 
 	// Consumer: parse MakeMKV events, publish progress from bytes written.
 	// All estimation state lives in the tracker (tracker.go); this loop is
@@ -534,13 +424,13 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 			select {
 			case line, ok := <-lines:
 				if !ok {
-					if err := cmd.Wait(); err != nil && ctx.Err() == nil {
+					if err := wait(); err != nil && ctx.Err() == nil {
 						logger.Error("MakeMKV exited with error", "error", err, "output_tail", strings.Join(rawTail, "\n"))
 						msg := fmt.Sprintf("makemkvcon: %v", err)
 						if hint := makemkvErrorHint(rawTail); hint != "" {
 							msg += fmt.Sprintf(" (%s)", hint)
 						}
-						ch <- RipProgress{Status: "error", Message: msg}
+						ch <- Failed{Message: msg}
 						return
 					}
 					if ctx.Err() != nil {
@@ -552,21 +442,21 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 						"size_mb", fmt.Sprintf("%.1f", float64(bytes)/1024/1024),
 						"saved", savedTitles, "failed", failedTitles)
 					if savedTitles == 0 && failedTitles > 0 {
-						ch <- RipProgress{Status: "error", Message: fmt.Sprintf("No titles saved (%d failed)", failedTitles)}
+						ch <- Failed{Message: fmt.Sprintf("No titles saved (%d failed)", failedTitles)}
 						return
 					}
 					if count == 0 {
 						logger.Error("MakeMKV produced no files",
 							"saved", savedTitles, "failed", failedTitles,
 							"output_tail", strings.Join(rawTail, "\n"))
-						ch <- RipProgress{Status: "error", Message: fmt.Sprintf("No files produced (saved %d, failed %d)", savedTitles, failedTitles)}
+						ch <- Failed{Message: fmt.Sprintf("No files produced (saved %d, failed %d)", savedTitles, failedTitles)}
 						return
 					}
 					msg := fmt.Sprintf("Rip completed (%d file(s), %.1f MB)", count, float64(bytes)/1024/1024)
 					if failedTitles > 0 {
 						msg = fmt.Sprintf("Rip completed with %d failed title(s) (%d file(s), %.1f MB)", failedTitles, count, float64(bytes)/1024/1024)
 					}
-					ch <- RipProgress{Status: "complete", Percent: 100, Message: msg, RipPhase: "complete"}
+					logger.Info("Rip completed", "summary", msg)
 					return
 				}
 				appendRaw(line)
@@ -757,10 +647,27 @@ func robotTrailingParams(rest string) []string {
 	return out
 }
 
-func parseProgress(line string) *RipProgress {
+// robotEvent is one parsed robot-mode line: the implementation's internal
+// parse vocabulary, consumed by the tracker. It never leaves the package —
+// callers see only the narrowed Progress/Failed union.
+type robotEvent struct {
+	status     string // phase | subphase | title | save_result | title_saved | title_added | saving | makemkv_complete | prgv
+	phase      string // phase label (PRGT/PRGC)
+	title      int    // title count (PRGC discovery / MSG:5014)
+	saved      int    // MSG:5004 saved count
+	failed     int    // MSG:5004 failed count
+	current    int    // PRGV current value
+	max        int    // PRGV max value
+	percent    float64
+	titleIndex int // MSG:5017 1-based index of the just-saved title
+	titleTotal int // MSG:5017 total titles in this rip
+	message    string
+}
+
+func parseProgress(line string) *robotEvent {
 	// PRGT: phase transition
 	if matches := prgtRegex.FindStringSubmatch(line); matches != nil {
-		return &RipProgress{Status: "phase", Phase: matches[1]}
+		return &robotEvent{status: "phase", phase: matches[1]}
 	}
 
 	// PRGC: sub-phase label, or "Title #N" discovery
@@ -768,17 +675,17 @@ func parseProgress(line string) *RipProgress {
 		name := matches[1]
 		if tn := titleNumberRegex.FindStringSubmatch(name); tn != nil {
 			n, _ := strconv.Atoi(tn[1])
-			return &RipProgress{Status: "title", Title: n}
+			return &robotEvent{status: "title", title: n}
 		}
-		return &RipProgress{Status: "subphase", Phase: name}
+		return &robotEvent{status: "subphase", phase: name}
 	}
 
 	// MSG:5004 final save count
 	if matches := saveResultRegex.FindStringSubmatch(line); matches != nil {
 		saved, _ := strconv.Atoi(matches[1])
 		failed, _ := strconv.Atoi(matches[2])
-		return &RipProgress{Status: "save_result", Saved: saved, Failed: failed,
-			Message: fmt.Sprintf("%d titles saved, %d failed", saved, failed)}
+		return &robotEvent{status: "save_result", saved: saved, failed: failed,
+			message: fmt.Sprintf("%d titles saved, %d failed", saved, failed)}
 	}
 
 	// MSG:5017 per-title saved: index/total from the trailing numeric params,
@@ -812,37 +719,37 @@ func parseProgress(line string) *RipProgress {
 		if total < idx {
 			total = idx
 		}
-		return &RipProgress{
-			Status:     "title_saved",
-			TitleIndex: idx,
-			TitleTotal: total,
-			Message:    fmt.Sprintf("Saving title %d of %d", idx, total),
+		return &robotEvent{
+			status:     "title_saved",
+			titleIndex: idx,
+			titleTotal: total,
+			message:    fmt.Sprintf("Saving title %d of %d", idx, total),
 		}
 	}
 
 	// MSG:3028 title-added messages
 	if matches := titleAddedRegex.FindStringSubmatch(line); matches != nil {
 		titleNum, _ := strconv.Atoi(matches[1])
-		return &RipProgress{
-			Title:   titleNum,
-			Status:  "title_added",
-			Message: fmt.Sprintf("Title #%d discovered", titleNum),
+		return &robotEvent{
+			title:   titleNum,
+			status:  "title_added",
+			message: fmt.Sprintf("Title #%d discovered", titleNum),
 		}
 	}
 
 	// MSG:5014 saving started
 	if matches := ripStartedRegex.FindStringSubmatch(line); matches != nil {
 		numTitles, _ := strconv.Atoi(matches[1])
-		return &RipProgress{
-			Title:   numTitles,
-			Status:  "saving",
-			Message: fmt.Sprintf("Ripping %d title(s)", numTitles),
+		return &robotEvent{
+			title:   numTitles,
+			status:  "saving",
+			message: fmt.Sprintf("Ripping %d title(s)", numTitles),
 		}
 	}
 
 	// MSG:5011 completion (log only; never triggers completion — file writes may still be in progress)
 	if ripCompleteRegex.MatchString(line) {
-		return &RipProgress{Status: "makemkv_complete"}
+		return &robotEvent{status: "makemkv_complete"}
 	}
 
 	// PRGV: progress line — current,total,max
@@ -853,7 +760,7 @@ func parseProgress(line string) *RipProgress {
 			return nil
 		}
 		pct := 100.0 * float64(cur) / float64(max)
-		return &RipProgress{Status: "prgv", Percent: pct, Current: cur, Max: max}
+		return &robotEvent{status: "prgv", percent: pct, current: cur, max: max}
 	}
 
 	return nil

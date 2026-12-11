@@ -16,12 +16,12 @@ func (failingRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, err
 	return rip.DiscInfo{Title: "Broken"}, nil
 }
 
-func (failingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan rip.RipProgress {
-	ch := make(chan rip.RipProgress, 2)
+func (failingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan rip.Event {
+	ch := make(chan rip.Event, 2)
 	go func() {
 		defer close(ch)
-		ch <- rip.RipProgress{Status: "ripping", Percent: 10}
-		ch <- rip.RipProgress{Status: "error", Message: "disc read error"}
+		ch <- rip.Progress{Percent: 10}
+		ch <- rip.Failed{Message: "disc read error"}
 	}()
 	return ch
 }

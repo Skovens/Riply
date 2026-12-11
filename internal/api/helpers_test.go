@@ -35,8 +35,8 @@ func (r *instantRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, 
 	return rip.DiscInfo{Title: "Inception"}, nil
 }
 
-func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.RipProgress {
-	ch := make(chan rip.RipProgress, 4)
+func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
+	ch := make(chan rip.Event, 4)
 	go func() {
 		defer close(ch)
 		_ = os.MkdirAll(outDir, 0o755)
@@ -47,10 +47,6 @@ func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int6
 				return
 			case <-r.block:
 			}
-		}
-		select {
-		case <-ctx.Done():
-		case ch <- rip.RipProgress{Status: "complete", Percent: 100}:
 		}
 	}()
 	return ch
@@ -139,8 +135,8 @@ type recordingRipper struct {
 func (r *recordingRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, error) {
 	return rip.DiscInfo{}, nil
 }
-func (r *recordingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan rip.RipProgress {
-	ch := make(chan rip.RipProgress)
+func (r *recordingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan rip.Event {
+	ch := make(chan rip.Event)
 	close(ch)
 	return ch
 }

@@ -20,7 +20,7 @@ type ripTracker struct {
 	estTotal int64 // effective byte total; 0 disables the byte ladder
 
 	currentPhase string
-	rippingPhase string
+	rippingPhase RipPhase
 
 	prgvFrac        float64
 	havePRGV        bool
@@ -49,50 +49,50 @@ type ripTracker struct {
 func newTracker(estTotal int64) *ripTracker {
 	return &ripTracker{
 		estTotal:     estTotal,
-		rippingPhase: "scanning",
+		rippingPhase: RipScanning,
 	}
 }
 
 // onEvent ingests one parsed robot event and reports whether an emit is
 // due right after it. Unrecognized statuses are never an emit.
-func (t *ripTracker) onEvent(p *RipProgress) bool {
-	switch p.Status {
+func (t *ripTracker) onEvent(p *robotEvent) bool {
+	switch p.status {
 	case "phase":
-		t.currentPhase = p.Phase
+		t.currentPhase = p.phase
 		logger.Info("MakeMKV phase", "phase", t.currentPhase)
 		return true
 	case "subphase":
-		if p.Phase == "" {
+		if p.phase == "" {
 			return false
 		}
-		t.currentPhase = p.Phase
+		t.currentPhase = p.phase
 		return true
 	case "prgv":
-		t.prgvFrac = p.Percent / 100
+		t.prgvFrac = p.percent / 100
 		t.havePRGV = true
 		if !t.prgvLogged {
-			logger.Info("MakeMKV progress stream", "current", p.Current, "max", p.Max, "percent", int(p.Percent))
+			logger.Info("MakeMKV progress stream", "current", p.current, "max", p.max, "percent", int(p.percent))
 			t.prgvLogged = true
 		}
 		return true
 	case "saving":
-		t.totalTitles = p.Title
-		t.announcedTitles = p.Title
-		t.rippingPhase = "saving"
+		t.totalTitles = p.title
+		t.announcedTitles = p.title
+		t.rippingPhase = RipSaving
 		logger.Info("Saving titles", "count", t.totalTitles)
 		return true
 	case "save_result":
-		t.savedTitles, t.failedTitles = p.Saved, p.Failed
+		t.savedTitles, t.failedTitles = p.saved, p.failed
 		logger.Info("Save result", "saved", t.savedTitles, "failed", t.failedTitles)
 		return true
 	case "title_saved":
-		if p.TitleIndex > 0 {
-			t.savedIdx = p.TitleIndex
+		if p.titleIndex > 0 {
+			t.savedIdx = p.titleIndex
 		} else {
 			t.savedIdx++
 		}
-		if p.TitleTotal > 0 {
-			t.savedTotal = p.TitleTotal
+		if p.titleTotal > 0 {
+			t.savedTotal = p.titleTotal
 		} else if t.totalTitles > 0 {
 			t.savedTotal = t.totalTitles
 		}
@@ -113,7 +113,7 @@ func (t *ripTracker) saveResult() (saved, failed int) {
 // percent is byte-driven when an estimate exists, then falls back through
 // the PRGV ladder — never above 99, never below the previously emitted
 // percent (progress never regresses).
-func (t *ripTracker) sample(now time.Time, count int, bytes int64) RipProgress {
+func (t *ripTracker) sample(now time.Time, count int, bytes int64) Progress {
 	var pct float64
 	if t.estTotal > 0 {
 		pct = 100.0 * float64(bytes) / float64(t.estTotal)
@@ -162,16 +162,15 @@ func (t *ripTracker) sample(now time.Time, count int, bytes int64) RipProgress {
 	}
 
 	logger.Debug("emit", "bytes", bytes, "est_total", t.estTotal, "pct", pct, "speed", speed)
-	return RipProgress{
-		Status:         "ripping",
+	return Progress{
 		Title:          count,
 		Percent:        pct,
 		SpeedMBPS:      speed,
 		TotalBytes:     bytes,
 		EstimatedTotal: t.estTotal,
 		Phase:          t.currentPhase,
+		RipPhase:       t.rippingPhase,
 		TitleIndex:     t.savedIdx,
 		TitleTotal:     t.savedTotal,
-		RipPhase:       t.rippingPhase,
 	}
 }

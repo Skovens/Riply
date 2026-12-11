@@ -16,7 +16,7 @@ type noRipper struct{}
 func (r *noRipper) GetDiscInfo(context.Context, string) (rip.DiscInfo, error) {
 	return rip.DiscInfo{}, nil
 }
-func (r *noRipper) Rip(context.Context, string, string, int64) <-chan rip.RipProgress {
+func (r *noRipper) Rip(context.Context, string, string, int64) <-chan rip.Event {
 	return nil
 }
 func (r *noRipper) Eject(context.Context, string) error { return nil }
