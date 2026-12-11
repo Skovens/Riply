@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"riply/internal/config"
 	"riply/internal/drive"
@@ -16,8 +17,15 @@ import (
 	"riply/internal/metrics"
 	"riply/internal/naming"
 	"riply/internal/placement"
+	"riply/internal/scan"
 	"riply/internal/sse"
 )
+
+// scanEngineFor wires a real engine over the test store. run==nil selects
+// the store adapter; pass a stub for lifecycle tests.
+func scanEngineFor(st *library.Store, sseMgr *sse.Manager) *scan.Engine {
+	return scan.New(context.Background(), st, sseMgr, nil)
+}
 
 func newLibServer(t *testing.T) (*Server, *library.Store) {
 	t.Helper()
@@ -29,7 +37,8 @@ func newLibServer(t *testing.T) (*Server, *library.Store) {
 	cfg := config.Default()
 	cfg.MoviesDir = t.TempDir()
 	cfg.TempDir = filepath.Join(t.TempDir(), "riply")
-	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), nil, nil, nil, sse.New(), &metrics.Metrics{}, st)
+	sseMgr := sse.New()
+	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), nil, nil, nil, sseMgr, &metrics.Metrics{}, st, scanEngineFor(st, sseMgr))
 	return s, st
 }
 
@@ -66,10 +75,15 @@ func TestFillAgainstLibrary(t *testing.T) {
 
 func newServerWithLib(t *testing.T, lib *library.Store, moviesDir string) *Server {
 	t.Helper()
+	return newServerWithEngine(t, lib, moviesDir, scanEngineFor(lib, sse.New()))
+}
+
+func newServerWithEngine(t *testing.T, lib *library.Store, moviesDir string, eng *scan.Engine) *Server {
+	t.Helper()
 	cfg := config.Default()
 	cfg.MoviesDir = moviesDir
 	cfg.TempDir = filepath.Join(t.TempDir(), "riply")
-	return New(cfg, filepath.Join(t.TempDir(), "config.toml"), nil, nil, nil, sse.New(), &metrics.Metrics{}, lib)
+	return New(cfg, filepath.Join(t.TempDir(), "config.toml"), nil, nil, nil, sse.New(), &metrics.Metrics{}, lib, eng)
 }
 
 func post(t *testing.T, s *Server, path string) *httptest.ResponseRecorder {
@@ -125,26 +139,42 @@ func TestLibraryConflictsWithRunningScan(t *testing.T) {
 	}
 	defer st.Close()
 
-	s := newServerWithLib(t, st, t.TempDir())
+	// A scan blocked inside its run simulates an in-flight scan
+	// deterministically: Start schedules it, the stub waits for release.
+	release := make(chan struct{})
+	eng := scan.New(context.Background(), st, sse.New(), func(moviesDir, tvDir string) (library.ScanResult, error) {
+		<-release
+		return library.ScanResult{}, nil
+	})
+	s := newServerWithEngine(t, st, t.TempDir(), eng)
+	c := s.cfg()
+	if err := eng.Start(c.MoviesDir, c.TVDir()); err != nil {
+		t.Fatalf("starting the blocked scan: %v", err)
+	}
 
-	// Hold the scan lock to simulate an in-flight scan deterministically.
-	s.scanMu.Lock()
 	if rec := post(t, s, "/api/library/scan"); rec.Code != http.StatusConflict {
 		t.Errorf("second scan while one runs = %d, want 409", rec.Code)
 	}
 	if rec := post(t, s, "/api/library/reset"); rec.Code != http.StatusConflict {
 		t.Errorf("reset during a scan = %d, want 409", rec.Code)
 	}
-	s.scanMu.Unlock()
+	close(release)
 
-	// With the lock free, reset succeeds and clears the index.
+	// With the scan finished, reset succeeds and clears the index.
 	if err := st.Add(context.Background(), library.Entry{
 		Title: "Heat", MediaType: "movie", OutputPath: "/lib/Heat.mkv",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if rec := post(t, s, "/api/library/reset"); rec.Code != http.StatusOK {
-		t.Fatalf("reset with free lock = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if rec := post(t, s, "/api/library/reset"); rec.Code == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("reset never succeeded after the scan finished")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	snap, err := st.Snapshot(context.Background())
 	if err != nil {
@@ -170,7 +200,7 @@ func newSeqServer(t *testing.T) (*Server, *library.Store, *drive.Scanner, *sse.M
 	scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DiscInserted, Path: "/dev/sr9"})
 	scanner.UpdateState("/dev/sr9", drive.StateReady, "KLOVN")
 	sseMgr := sse.New()
-	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), scanner, nil, nil, sseMgr, &metrics.Metrics{}, st)
+	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), scanner, nil, nil, sseMgr, &metrics.Metrics{}, st, scanEngineFor(st, sseMgr))
 	return s, st, scanner, sseMgr
 }
 
