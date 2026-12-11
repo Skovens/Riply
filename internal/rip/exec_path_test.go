@@ -11,44 +11,6 @@ import (
 
 // --- makemkvcon execution-path tests (#103) ---
 
-// Arg construction: --minlength present only when configured, robot mode and
-// output dir always present.
-func TestRipArgumentConstruction(t *testing.T) {
-	argLog := filepath.Join(t.TempDir(), "args.log")
-	script := writeFakeMakemkv(t, "echo \"ARGS:$*\" >> "+argLog+"; echo 'MSG:5011,0,0,\"Operation successfully completed\"' >> "+argLog)
-	m := NewMakeMKV(script)
-
-	// With minlength set: the flag must appear.
-	m.SetMinTitleLength(120)
-	for range m.Rip(context.Background(), "/dev/sr0", t.TempDir(), 0) {
-	}
-	data, err := os.ReadFile(argLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "--minlength=120") || !strings.Contains(string(data), "-r mkv disc:0 all") {
-		t.Errorf("args wrong with minlength: %s", data)
-	}
-
-	// With minlength cleared: the flag must be omitted (MakeMKV default).
-	m.SetMinTitleLength(0)
-	os.Remove(argLog)
-	for range m.Rip(context.Background(), "/dev/sr0", t.TempDir(), 0) {
-	}
-	data, err = os.ReadFile(argLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "--minlength") {
-		t.Errorf("args contain --minlength although disabled: %s", data)
-	}
-	if !strings.Contains(string(data), "-r mkv disc:0 all") {
-		t.Errorf("args missing robot-mode mkv invocation: %s", data)
-	}
-}
-
-// Cancelling the context must close the progress channel promptly (well
-// under a second) without invoking the real binary.
 func TestRipCancellationClosesChannel(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'; exec sleep 30`)
 	m := NewMakeMKV(script)
@@ -71,20 +33,19 @@ func TestRipCancellationClosesChannel(t *testing.T) {
 	}
 }
 
-// Non-zero exit code must surface as an error progress event, not a silent
-// success.
+// Non-zero exit code must surface as a Failed event, not a silent success.
 func TestRipNonZeroExitIsError(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'PRGV:0,1,1'; exit 7`)
 	m := NewMakeMKV(script)
 
 	var sawError bool
-	for p := range m.Rip(context.Background(), "/dev/sr0", t.TempDir(), 0) {
-		if p.Status == "error" {
+	for ev := range m.Rip(context.Background(), "/dev/sr0", t.TempDir(), 0) {
+		if _, ok := ev.(Failed); ok {
 			sawError = true
 		}
 	}
 	if !sawError {
-		t.Error("non-zero exit did not produce an error progress event")
+		t.Error("non-zero exit did not produce a Failed event")
 	}
 }
 

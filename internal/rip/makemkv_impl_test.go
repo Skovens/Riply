@@ -103,20 +103,20 @@ func TestParseProgress(t *testing.T) {
 				t.Errorf("parseProgress(%q) = nil, want status %q", tt.input, tt.wantStatus)
 				return
 			}
-			if p.Status != tt.wantStatus {
-				t.Errorf("parseProgress(%q) status = %q, want %q", tt.input, p.Status, tt.wantStatus)
+			if p.status != tt.wantStatus {
+				t.Errorf("parseProgress(%q) status = %q, want %q", tt.input, p.status, tt.wantStatus)
 			}
-			if p.Title != tt.wantTitle {
-				t.Errorf("parseProgress(%q) title = %d, want %d", tt.input, p.Title, tt.wantTitle)
+			if p.title != tt.wantTitle {
+				t.Errorf("parseProgress(%q) title = %d, want %d", tt.input, p.title, tt.wantTitle)
 			}
-			if p.Phase != tt.wantPhase {
-				t.Errorf("parseProgress(%q) phase = %q, want %q", tt.input, p.Phase, tt.wantPhase)
+			if p.phase != tt.wantPhase {
+				t.Errorf("parseProgress(%q) phase = %q, want %q", tt.input, p.phase, tt.wantPhase)
 			}
-			if p.Saved != tt.wantSaved {
-				t.Errorf("parseProgress(%q) saved = %d, want %d", tt.input, p.Saved, tt.wantSaved)
+			if p.saved != tt.wantSaved {
+				t.Errorf("parseProgress(%q) saved = %d, want %d", tt.input, p.saved, tt.wantSaved)
 			}
-			if p.Failed != tt.wantFailed {
-				t.Errorf("parseProgress(%q) failed = %d, want %d", tt.input, p.Failed, tt.wantFailed)
+			if p.failed != tt.wantFailed {
+				t.Errorf("parseProgress(%q) failed = %d, want %d", tt.input, p.failed, tt.wantFailed)
 			}
 		})
 	}
@@ -156,14 +156,14 @@ func TestParseProgressTitleSaved(t *testing.T) {
 			if p == nil {
 				t.Fatalf("parseProgress(%q) = nil, want status %q", tt.input, tt.wantStatus)
 			}
-			if p.Status != tt.wantStatus {
-				t.Errorf("status = %q, want %q", p.Status, tt.wantStatus)
+			if p.status != tt.wantStatus {
+				t.Errorf("status = %q, want %q", p.status, tt.wantStatus)
 			}
-			if p.TitleIndex != tt.wantIdx {
-				t.Errorf("TitleIndex = %d, want %d", p.TitleIndex, tt.wantIdx)
+			if p.titleIndex != tt.wantIdx {
+				t.Errorf("titleIndex = %d, want %d", p.titleIndex, tt.wantIdx)
 			}
-			if p.TitleTotal != tt.wantTotal {
-				t.Errorf("TitleTotal = %d, want %d", p.TitleTotal, tt.wantTotal)
+			if p.titleTotal != tt.wantTotal {
+				t.Errorf("titleTotal = %d, want %d", p.titleTotal, tt.wantTotal)
 			}
 		})
 	}
@@ -216,22 +216,21 @@ head -c 500 /dev/zero > "$out/title_t01.mkv"
 echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'`)
 	m := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
-	var last RipProgress
+	var last Event
 	sawMid, sawPhase := false, false
-	for p := range m.Rip(context.Background(), "/dev/sr99", outDir, 0) {
-		last = p
-		if p.Status == "ripping" && p.Percent > 20 && p.Percent < 80 {
-			sawMid = true
-		}
-		if p.Phase == "Saving all titles to MKV files" {
-			sawPhase = true
+	for ev := range m.Rip(context.Background(), "/dev/sr99", outDir, 0) {
+		last = ev
+		if p, ok := ev.(Progress); ok {
+			if p.Percent > 20 && p.Percent < 80 {
+				sawMid = true
+			}
+			if p.Phase == "Saving all titles to MKV files" {
+				sawPhase = true
+			}
 		}
 	}
-	if last.Status != "complete" {
-		t.Fatalf("last status = %q, want complete", last.Status)
-	}
-	if last.Percent != 100 {
-		t.Errorf("final percent = %v, want 100", last.Percent)
+	if f, failed := last.(Failed); failed {
+		t.Fatalf("rip failed: %s", f.Message)
 	}
 	if !sawMid {
 		t.Error("expected intermediate percent between 20 and 80")
@@ -241,8 +240,8 @@ echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'`)
 	}
 }
 
-// The consumer must tag early progress events with RipPhase "scanning" and
-// switch to "saving" once MSG:5014 arrives; the final event is "complete".
+// The consumer must tag early progress events with RipPhase RipScanning and
+// switch to RipSaving once MSG:5014 arrives; a clean close ends the rip.
 func TestRipPipelineRipPhase(t *testing.T) {
 	script := writeFakeMakemkv(t, `out="$6"
 echo 'PRGT:3120,0,"Scanning contents"'
@@ -256,15 +255,14 @@ echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
 	m := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
 	var sawScanning, sawSaving bool
-	for p := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
-		if p.Status == "ripping" && p.RipPhase == "scanning" {
-			sawScanning = true
-		}
-		if p.Status == "ripping" && p.RipPhase == "saving" {
-			sawSaving = true
-		}
-		if p.Status == "complete" && p.RipPhase != "complete" {
-			t.Errorf("complete event RipPhase = %q, want complete", p.RipPhase)
+	for ev := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
+		if p, ok := ev.(Progress); ok {
+			if p.RipPhase == RipScanning {
+				sawScanning = true
+			}
+			if p.RipPhase == RipSaving {
+				sawSaving = true
+			}
 		}
 	}
 	if !sawScanning {
@@ -278,12 +276,14 @@ echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
 func TestRipPipelineAllFailed(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'MSG:5004,0,5,"0 titles saved, 5 failed"'`)
 	m := NewMakeMKV(script)
-	var last RipProgress
-	for p := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
-		last = p
+	var last Event
+	for ev := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
+		last = ev
 	}
-	if last.Status != "error" {
-		t.Fatalf("last status = %q, want error", last.Status)
+	if f, ok := last.(Failed); !ok {
+		t.Fatalf("last event = %T, want Failed", last)
+	} else if !strings.Contains(f.Message, "No titles saved") {
+		t.Errorf("message = %q, want no titles saved", f.Message)
 	}
 }
 
@@ -292,15 +292,16 @@ func TestRipPipelineZeroFiles(t *testing.T) {
 	// and never emits MSG:5004.
 	script := writeFakeMakemkv(t, `echo 'MSG:5014,0,2,"Saving 1 titles into directory x"'`)
 	m := NewMakeMKV(script)
-	var last RipProgress
-	for p := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
-		last = p
+	var last Event
+	for ev := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
+		last = ev
 	}
-	if last.Status != "error" {
-		t.Fatalf("last status = %q, want error", last.Status)
+	f, ok := last.(Failed)
+	if !ok {
+		t.Fatalf("last event = %T, want Failed", last)
 	}
-	if !strings.Contains(last.Message, "No files produced") {
-		t.Errorf("message = %q, want mention of no files", last.Message)
+	if !strings.Contains(f.Message, "No files produced") {
+		t.Errorf("message = %q, want mention of no files", f.Message)
 	}
 }
 
@@ -308,12 +309,12 @@ func TestRipPipelineZeroFilesZeroFailed(t *testing.T) {
 	// Explicit "0 titles saved, 0 failed" with no files written.
 	script := writeFakeMakemkv(t, `echo 'MSG:5004,0,2,"0 titles saved, 0 failed"'`)
 	m := NewMakeMKV(script)
-	var last RipProgress
-	for p := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
-		last = p
+	var last Event
+	for ev := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
+		last = ev
 	}
-	if last.Status != "error" {
-		t.Fatalf("last status = %q, want error", last.Status)
+	if _, ok := last.(Failed); !ok {
+		t.Fatalf("last event = %T, want Failed", last)
 	}
 }
 
@@ -326,18 +327,19 @@ echo 'PRGT:5018,0,"Scanning CD-ROM devices"'
 echo 'MSG:5010,0,0,"Failed to open disc"'
 exit 11`)
 	m := NewMakeMKV(script)
-	var last RipProgress
-	for p := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
-		last = p
+	var last Event
+	for ev := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
+		last = ev
 	}
-	if last.Status != "error" {
-		t.Fatalf("last status = %q, want error", last.Status)
+	f, ok := last.(Failed)
+	if !ok {
+		t.Fatalf("last event = %T, want Failed", last)
 	}
-	if !strings.Contains(last.Message, "exit status 11") {
-		t.Errorf("message = %q, want exit status", last.Message)
+	if !strings.Contains(f.Message, "exit status 11") {
+		t.Errorf("message = %q, want exit status", f.Message)
 	}
-	if !strings.Contains(last.Message, "Failed to open disc") {
-		t.Errorf("message = %q, want MakeMKV's own reason appended", last.Message)
+	if !strings.Contains(f.Message, "Failed to open disc") {
+		t.Errorf("message = %q, want MakeMKV's own reason appended", f.Message)
 	}
 }
 
@@ -353,10 +355,7 @@ echo 'MSG:5004,1,0,"1 titles saved, 0 failed"'`)
 
 	m := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
-	for p := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
-		if p.Status == "complete" {
-			break
-		}
+	for range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
 	}
 
 	data, err := os.ReadFile(capturePath)
@@ -392,29 +391,19 @@ echo 'MSG:5004,2,0,"2 titles saved, 0 failed"'`)
 
 	m := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
-	var sawMid, sawComplete bool
-	var last RipProgress
-	for p := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
-		last = p
-		if p.Status == "complete" {
-			sawComplete = true
-			break
-		}
-		if p.Status == "ripping" && p.Percent > 0 && p.Percent < 100 {
+	var sawMid bool
+	var last Event
+	for ev := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
+		last = ev
+		if p, ok := ev.(Progress); ok && p.Percent > 0 && p.Percent < 100 {
 			sawMid = true
 		}
 	}
 	if !sawMid {
 		t.Error("expected intermediate progress event with 0 < Percent < 100")
 	}
-	if !sawComplete {
-		t.Fatal("expected final complete event")
-	}
-	if last.Status != "complete" {
-		t.Fatalf("last status = %q, want complete", last.Status)
-	}
-	if last.Percent != 100 {
-		t.Errorf("final percent = %v, want 100", last.Percent)
+	if f, failed := last.(Failed); failed {
+		t.Fatalf("rip failed: %s", f.Message)
 	}
 }
 
@@ -477,16 +466,16 @@ echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
 `)
 	m := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
-	var last RipProgress
+	var last Event
 	sawAfterGarbage := false
-	for p := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
-		last = p
-		if p.Status == "ripping" {
+	for ev := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
+		last = ev
+		if _, ok := ev.(Progress); ok {
 			sawAfterGarbage = true
 		}
 	}
-	if last.Status != "complete" {
-		t.Fatalf("last status = %q, want complete (garbage line must not wedge the parser)", last.Status)
+	if f, failed := last.(Failed); failed {
+		t.Fatalf("rip failed: %s (garbage line must not wedge the parser)", f.Message)
 	}
 	if !sawAfterGarbage {
 		t.Error("no ripping progress seen; parse loop likely stopped at the oversized line")
@@ -587,10 +576,7 @@ exit 0
 	m := NewMakeMKV(script)
 
 	outDir := filepath.Join(dir, "out")
-	for p := range m.Rip(context.Background(), "/dev/sr5", outDir, 0) {
-		if p.Status == "complete" {
-			break
-		}
+	for range m.Rip(context.Background(), "/dev/sr5", outDir, 0) {
 	}
 
 	data, err := os.ReadFile(record)
@@ -638,64 +624,6 @@ exit 0
 	}
 }
 
-// N2: SetMinTitleLength(n) must add --minlength=n to the mkv argv; a value
-// of 0 (the ripper default) must omit the flag entirely so MakeMKV rips
-// every title.
-func TestRipPassesMinLengthFlag(t *testing.T) {
-	dir := t.TempDir()
-	record := filepath.Join(dir, "argv.txt")
-	script := filepath.Join(dir, "fake-makemkvcon")
-	body := `#!/bin/sh
-if [ "$3" = "disc:9999" ]; then
-  echo 'DRV:0,2,999,1,"Fake","X","/dev/sr0"'
-  exit 0
-fi
-# rip invocation: record the full argv, then emit completion
-echo "$@" >> ` + record + `
-echo 'MSG:5004,0,2,"1 titles saved, 0 failed"'
-exit 0
-`
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// 1. With min length set, the flag appears.
-	m := NewMakeMKV(script)
-	setter, ok := interface{}(m).(MinLengthSetter)
-	if !ok {
-		t.Fatal("makeMKV does not implement MinLengthSetter")
-	}
-	setter.SetMinTitleLength(120)
-	for p := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(dir, "out1"), 0) {
-		if p.Status == "complete" {
-			break
-		}
-	}
-	data, err := os.ReadFile(record)
-	if err != nil {
-		t.Fatalf("rip never executed: %v", err)
-	}
-	if !strings.Contains(string(data), "--minlength=120") {
-		t.Errorf("--minlength=120 missing from argv: %q", data)
-	}
-
-	// 2. With min length 0, the flag is omitted.
-	os.Remove(record)
-	setter.SetMinTitleLength(0)
-	for p := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(dir, "out2"), 0) {
-		if p.Status == "complete" {
-			break
-		}
-	}
-	data, err = os.ReadFile(record)
-	if err != nil {
-		t.Fatalf("second rip never executed: %v", err)
-	}
-	if strings.Contains(string(data), "--minlength") {
-		t.Errorf("--minlength present with 0 setting: %q", data)
-	}
-}
-
 // N3: MSG:5017 lines must surface the per-title index/total on the
 // "ripping" progress the Rip loop emits (and thus on the rip_progress SSE
 // event), while completion stays exit-code + file-count based.
@@ -711,14 +639,14 @@ echo 'MSG:5011,0,0,"Operation successfully completed"'
 	m := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
 
-	var sawTitle1, sawTitle2, completed bool
+	var sawTitle1, sawTitle2 bool
 	maxIdx := 0
-	for p := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
-		if p.Status == "complete" {
-			completed = true
-			break
+	for ev := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
+		p, ok := ev.(Progress)
+		if !ok {
+			continue
 		}
-		if p.Status == "ripping" && p.TitleTotal == 2 {
+		if p.TitleTotal == 2 {
 			if p.TitleIndex > maxIdx {
 				maxIdx = p.TitleIndex
 			}
@@ -730,8 +658,8 @@ echo 'MSG:5011,0,0,"Operation successfully completed"'
 			}
 		}
 	}
-	if !completed {
-		t.Fatal("rip never completed")
+	if maxIdx == 0 {
+		t.Fatal("rip never emitted a per-title progress event")
 	}
 	if !sawTitle1 || !sawTitle2 {
 		t.Errorf("ripping events never carried title 1/2 (max seen %d): saw1=%v saw2=%v", maxIdx, sawTitle1, sawTitle2)
@@ -754,11 +682,9 @@ echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
 	outDir := filepath.Join(t.TempDir(), "out")
 	var sawBytes int64
 	var sawSpeed float64
-	for p := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
-		if p.Status == "complete" {
-			break
-		}
-		if p.Status != "ripping" {
+	for ev := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
+		p, ok := ev.(Progress)
+		if !ok {
 			continue
 		}
 		if p.TotalBytes > sawBytes {
@@ -801,15 +727,12 @@ echo 'MSG:5004,1,0,"1 title saved, 0 failed"'`)
 	// the 1s ticker fires emit — giving predictable byte-driven samples.
 	const mediaBytes = int64(12 << 20)
 
-	var rippingEvents []RipProgress
-	var last RipProgress
-	for p := range m.Rip(context.Background(), "/dev/sr0", outDir, mediaBytes) {
-		last = p
-		if p.Status == "ripping" {
+	var rippingEvents []Progress
+	var last Event
+	for ev := range m.Rip(context.Background(), "/dev/sr0", outDir, mediaBytes) {
+		last = ev
+		if p, ok := ev.(Progress); ok {
 			rippingEvents = append(rippingEvents, p)
-		}
-		if p.Status == "complete" {
-			break
 		}
 	}
 
@@ -855,12 +778,9 @@ echo 'MSG:5004,1,0,"1 title saved, 0 failed"'`)
 		t.Errorf("EstimatedTotal = %d, want > 0", first.EstimatedTotal)
 	}
 
-	// Final complete event must have Percent == 100.
-	if last.Status != "complete" {
-		t.Fatalf("last status = %q, want complete", last.Status)
-	}
-	if last.Percent != 100 {
-		t.Errorf("final percent = %v, want 100", last.Percent)
+	// A clean close (no Failed) means the rip ended successfully.
+	if f, failed := last.(Failed); failed {
+		t.Fatalf("rip failed: %s", f.Message)
 	}
 }
 

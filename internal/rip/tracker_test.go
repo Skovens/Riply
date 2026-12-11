@@ -23,8 +23,8 @@ func TestSamplePercentLadder(t *testing.T) {
 
 	t.Run("PRGV and titles fallback", func(t *testing.T) {
 		tr := newTracker(0)
-		tr.onEvent(&RipProgress{Status: "prgv", Percent: 50}) // half through title 2 of 5
-		tr.onEvent(&RipProgress{Status: "saving", Title: 5})
+		tr.onEvent(&robotEvent{status: "prgv", percent: 50}) // half through title 2 of 5
+		tr.onEvent(&robotEvent{status: "saving", title: 5})
 		p := tr.sample(time.Now(), 1, 0)
 		// The partial title counts as zero (int(frac) truncates) — the
 		// ladder never credits a half-written file.
@@ -35,7 +35,7 @@ func TestSamplePercentLadder(t *testing.T) {
 
 	t.Run("PRGV without announced titles", func(t *testing.T) {
 		tr := newTracker(0)
-		tr.onEvent(&RipProgress{Status: "prgv", Percent: 40})
+		tr.onEvent(&robotEvent{status: "prgv", percent: 40})
 		if p := tr.sample(time.Now(), 0, 0); p.Percent != 99*0.4 {
 			t.Errorf("percent = %.2f, want %.2f", p.Percent, 99*0.4)
 		}
@@ -43,7 +43,7 @@ func TestSamplePercentLadder(t *testing.T) {
 
 	t.Run("title count only", func(t *testing.T) {
 		tr := newTracker(0)
-		tr.onEvent(&RipProgress{Status: "saving", Title: 4})
+		tr.onEvent(&robotEvent{status: "saving", title: 4})
 		if p := tr.sample(time.Now(), 2, 0); p.Percent != 99*2.0/4 {
 			t.Errorf("percent = %.2f, want %.2f", p.Percent, 99*2.0/4)
 		}
@@ -119,47 +119,47 @@ func TestSampleSpeedWindow(t *testing.T) {
 func TestOnEventEmitsAndState(t *testing.T) {
 	t.Run("phases and prgv emit; titles do not", func(t *testing.T) {
 		tr := newTracker(0)
-		for _, p := range []*RipProgress{
-			{Status: "phase", Phase: "scanning"},
-			{Status: "subphase", Phase: "reading"},
-			{Status: "prgv", Percent: 10},
-			{Status: "saving", Title: 3},
-			{Status: "save_result", Saved: 3, Failed: 0},
-			{Status: "title_saved", TitleIndex: 1, TitleTotal: 3},
+		for _, p := range []*robotEvent{
+			{status: "phase", phase: "scanning"},
+			{status: "subphase", phase: "reading"},
+			{status: "prgv", percent: 10},
+			{status: "saving", title: 3},
+			{status: "save_result", saved: 3, failed: 0},
+			{status: "title_saved", titleIndex: 1, titleTotal: 3},
 		} {
 			if !tr.onEvent(p) {
-				t.Errorf("onEvent(%s) = false, want emit due", p.Status)
+				t.Errorf("onEvent(%s) = false, want emit due", p.status)
 			}
 		}
-		if tr.onEvent(&RipProgress{Status: "title_added", Title: 4}) {
+		if tr.onEvent(&robotEvent{status: "title_added", title: 4}) {
 			t.Error("title_added must not emit")
 		}
-		if tr.onEvent(&RipProgress{Status: "subphase", Phase: ""}) {
+		if tr.onEvent(&robotEvent{status: "subphase", phase: ""}) {
 			t.Error("empty subphase must not emit")
 		}
 	})
 
 	t.Run("rippingPhase flips on saving", func(t *testing.T) {
 		tr := newTracker(0)
-		if p := tr.sample(time.Now(), 0, 0); p.RipPhase != "scanning" {
-			t.Errorf("RipPhase = %q, want scanning", p.RipPhase)
+		if p := tr.sample(time.Now(), 0, 0); p.RipPhase != RipScanning {
+			t.Errorf("RipPhase = %q, want %q", p.RipPhase, RipScanning)
 		}
-		tr.onEvent(&RipProgress{Status: "saving", Title: 2})
-		if p := tr.sample(time.Now(), 0, 0); p.RipPhase != "saving" {
-			t.Errorf("RipPhase = %q, want saving", p.RipPhase)
+		tr.onEvent(&robotEvent{status: "saving", title: 2})
+		if p := tr.sample(time.Now(), 0, 0); p.RipPhase != RipSaving {
+			t.Errorf("RipPhase = %q, want %q", p.RipPhase, RipSaving)
 		}
 	})
 
 	t.Run("save position from explicit index then fallback", func(t *testing.T) {
 		tr := newTracker(0)
-		tr.onEvent(&RipProgress{Status: "saving", Title: 5})
-		tr.onEvent(&RipProgress{Status: "title_saved", TitleIndex: 2, TitleTotal: 5})
+		tr.onEvent(&robotEvent{status: "saving", title: 5})
+		tr.onEvent(&robotEvent{status: "title_saved", titleIndex: 2, titleTotal: 5})
 		if p := tr.sample(time.Now(), 0, 0); p.TitleIndex != 2 || p.TitleTotal != 5 {
 			t.Errorf("position = %d of %d, want 2 of 5", p.TitleIndex, p.TitleTotal)
 		}
 		// A 5017 line without trailing numbers: index counts up, total
 		// comes from the announced count.
-		tr.onEvent(&RipProgress{Status: "title_saved"})
+		tr.onEvent(&robotEvent{status: "title_saved"})
 		if p := tr.sample(time.Now(), 0, 0); p.TitleIndex != 3 || p.TitleTotal != 5 {
 			t.Errorf("position = %d of %d, want 3 of 5", p.TitleIndex, p.TitleTotal)
 		}
@@ -167,7 +167,7 @@ func TestOnEventEmitsAndState(t *testing.T) {
 
 	t.Run("saveResult getter", func(t *testing.T) {
 		tr := newTracker(0)
-		tr.onEvent(&RipProgress{Status: "save_result", Saved: 4, Failed: 1})
+		tr.onEvent(&robotEvent{status: "save_result", saved: 4, failed: 1})
 		if saved, failed := tr.saveResult(); saved != 4 || failed != 1 {
 			t.Errorf("saveResult = %d/%d, want 4/1", saved, failed)
 		}

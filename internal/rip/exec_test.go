@@ -1,0 +1,181 @@
+package rip
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// fakeRunner is the test adapter for the process seam: it scripts output
+// lines and an exit status (or a start error), recording every argv so tests
+// assert argument construction in Go instead of through shell scripts.
+type fakeRunner struct {
+	mu       sync.Mutex
+	calls    [][]string
+	lines    []string
+	exit     error
+	startErr error
+}
+
+func (f *fakeRunner) run(ctx context.Context, args []string) (<-chan string, func() error, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, args)
+	f.mu.Unlock()
+	if f.startErr != nil {
+		return nil, nil, f.startErr
+	}
+	ch := make(chan string, len(f.lines)+1)
+	for _, l := range f.lines {
+		ch <- l
+	}
+	close(ch)
+	return ch, func() error { return f.exit }, nil
+}
+
+// mkvCall returns the argv of the latest rip invocation — the one carrying
+// "mkv" (the enumeration calls carry "disc:9999" instead).
+func (f *fakeRunner) mkvCall() []string {
+	for i := len(f.calls) - 1; i >= 0; i-- {
+		for _, a := range f.calls[i] {
+			if a == "mkv" {
+				return f.calls[i]
+			}
+		}
+	}
+	return nil
+}
+
+// Rip must invoke makemkvcon with exactly the documented argv: robot-mode
+// progress on stdout, --minlength only when configured, then the mkv job.
+func TestRipArgumentConstruction(t *testing.T) {
+	fr := &fakeRunner{}
+	m := newMakeMKVWithRunner("", fr)
+	if _, ok := interface{}(m).(MinLengthSetter); !ok {
+		t.Fatal("makeMKV does not implement MinLengthSetter")
+	}
+
+	m.SetMinTitleLength(120)
+	outDir := t.TempDir()
+	for range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
+	}
+	args := fr.mkvCall()
+	if args == nil {
+		t.Fatal("rip never ran")
+	}
+	want := []string{"--progress=-stdout", "--minlength=120", "-r", "mkv", "disc:0", "all", outDir}
+	if !slices.Equal(args, want) {
+		t.Errorf("argv = %q, want %q", args, want)
+	}
+
+	// With minlength cleared the flag is omitted (MakeMKV's rip-everything
+	// default).
+	m.SetMinTitleLength(0)
+	outDir2 := t.TempDir()
+	for range m.Rip(context.Background(), "/dev/sr0", outDir2, 0) {
+	}
+	args = fr.mkvCall()
+	want = []string{"--progress=-stdout", "-r", "mkv", "disc:0", "all", outDir2}
+	if !slices.Equal(args, want) {
+		t.Errorf("argv without minlength = %q, want %q", args, want)
+	}
+}
+
+// A start failure (binary missing, exec error) must surface as a Failed
+// event, not a silent or wedged rip.
+func TestRipStartFailureIsFailedEvent(t *testing.T) {
+	fr := &fakeRunner{startErr: errors.New("exec: not found")}
+	m := newMakeMKVWithRunner("", fr)
+
+	var last Event
+	for ev := range m.Rip(context.Background(), "/dev/sr0", t.TempDir(), 0) {
+		last = ev
+	}
+	f, ok := last.(Failed)
+	if !ok {
+		t.Fatalf("last event = %T, want Failed", last)
+	}
+	if !strings.Contains(f.Message, "start") {
+		t.Errorf("message = %q, want start failure", f.Message)
+	}
+}
+
+// The real exec adapter: lines arrive through the channel and the exit
+// status surfaces through wait.
+func TestExecRunnerLinesAndExit(t *testing.T) {
+	script := writeFakeMakemkv(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'
+exit 0`)
+	r := &execRunner{path: script}
+	lines, wait, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
+	if err != nil {
+		t.Fatalf("run = %v", err)
+	}
+	var got []string
+	for l := range lines {
+		got = append(got, l)
+	}
+	if err := wait(); err != nil {
+		t.Fatalf("wait = %v, want nil", err)
+	}
+	if len(got) != 1 || !strings.Contains(got[0], "MSG:1005") {
+		t.Errorf("lines = %q, want the banner line", got)
+	}
+}
+
+// The real exec adapter: a non-zero exit reaches wait(), not the caller's
+// imagination.
+func TestExecRunnerSurfacesExitCode(t *testing.T) {
+	script := writeFakeMakemkv(t, `echo 'PRGV:0,1,1'; exit 7`)
+	r := &execRunner{path: script}
+	lines, wait, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
+	if err != nil {
+		t.Fatalf("run = %v", err)
+	}
+	for range lines {
+	}
+	if err := wait(); err == nil {
+		t.Fatal("wait = nil, want the non-zero exit status")
+	}
+}
+
+// Keep a real-process smoke proof that the seam's lines channel survives a
+// canceled context: the channel closes promptly.
+func TestExecRunnerCancelClosesLines(t *testing.T) {
+	script := writeFakeMakemkv(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'; exec sleep 30`)
+	r := &execRunner{path: script}
+	ctx, cancel := context.WithCancel(context.Background())
+	lines, _, err := r.run(ctx, []string{"-r", "info", "disc:0"})
+	if err != nil {
+		t.Fatalf("run = %v", err)
+	}
+	cancel()
+	for range lines {
+	}
+}
+
+// Guard against regressions in the oversized-line guard the seam now owns.
+func TestExecRunnerOversizedLineDrains(t *testing.T) {
+	dir := t.TempDir()
+	big := strings.Repeat("x", robotMaxLine+10)
+	f := filepath.Join(dir, "fake")
+	body := "printf '%s\\n' '" + big + "'\necho 'MSG:1005,0,0,\"MakeMKV v2.0.0\"'\n"
+	if err := os.WriteFile(f, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &execRunner{path: f}
+	lines, _, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
+	if err != nil {
+		t.Fatalf("run = %v", err)
+	}
+	var got []string
+	for l := range lines {
+		got = append(got, l)
+	}
+	if len(got) != 1 || !strings.Contains(got[0], "MSG:1005") {
+		t.Errorf("lines = %d, want exactly the banner (oversized line discarded)", len(got))
+	}
+}

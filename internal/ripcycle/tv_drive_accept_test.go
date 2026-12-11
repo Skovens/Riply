@@ -21,18 +21,14 @@ func (r *tvRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, error
 	return rip.DiscInfo{Title: "KLOVN"}, nil
 }
 
-func (r *tvRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.RipProgress {
-	ch := make(chan rip.RipProgress, 4)
+func (r *tvRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
+	ch := make(chan rip.Event, 4)
 	go func() {
 		defer close(ch)
 		_ = os.MkdirAll(outDir, 0o755)
 		// title_t01 is the biggest file → becomes episode 1.
 		_ = os.WriteFile(filepath.Join(outDir, "title_t01.mkv"), make([]byte, 1<<20), 0o644)
 		_ = os.WriteFile(filepath.Join(outDir, "title_t00.mkv"), make([]byte, 512), 0o644)
-		select {
-		case <-ctx.Done():
-		case ch <- rip.RipProgress{Status: "complete", Percent: 100}:
-		}
 	}()
 	return ch
 }

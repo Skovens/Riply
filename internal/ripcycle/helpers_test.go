@@ -29,8 +29,8 @@ func (r *instantRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, 
 	return rip.DiscInfo{Title: "Inception"}, nil
 }
 
-func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.RipProgress {
-	ch := make(chan rip.RipProgress, 4)
+func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
+	ch := make(chan rip.Event, 4)
 	go func() {
 		defer close(ch)
 		_ = os.MkdirAll(outDir, 0o755)
@@ -41,10 +41,6 @@ func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int6
 				return
 			case <-r.block:
 			}
-		}
-		select {
-		case <-ctx.Done():
-		case ch <- rip.RipProgress{Status: "complete", Percent: 100}:
 		}
 	}()
 	return ch
@@ -64,13 +60,13 @@ func (r *blockingRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo,
 	return rip.DiscInfo{Title: "Inception"}, nil
 }
 
-func (r *blockingRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.RipProgress {
-	ch := make(chan rip.RipProgress, 4)
+func (r *blockingRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
+	ch := make(chan rip.Event, 4)
 	go func() {
 		defer close(ch)
 		_ = os.MkdirAll(outDir, 0o755)
 		_ = os.WriteFile(filepath.Join(outDir, r.outName), []byte("mkv"), 0o644)
-		ch <- rip.RipProgress{Status: "ripping", Percent: 10}
+		ch <- rip.Progress{Percent: 10}
 		select {
 		case <-ctx.Done():
 		case <-r.release:
@@ -91,12 +87,12 @@ func (failingRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, err
 	return rip.DiscInfo{Title: "Broken"}, nil
 }
 
-func (failingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan rip.RipProgress {
-	ch := make(chan rip.RipProgress, 2)
+func (failingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan rip.Event {
+	ch := make(chan rip.Event, 2)
 	go func() {
 		defer close(ch)
-		ch <- rip.RipProgress{Status: "ripping", Percent: 10}
-		ch <- rip.RipProgress{Status: "error", Message: "disc read error"}
+		ch <- rip.Progress{Percent: 10}
+		ch <- rip.Failed{Message: "disc read error"}
 	}()
 	return ch
 }
