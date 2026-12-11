@@ -15,23 +15,21 @@ import (
 	"riply/internal/ripressession"
 )
 
-// seedCompletedRip registers a completed session directly on the cycle and
-// returns its id. Ripcycle tests may touch internals; HTTP-shaped tests of
-// the same flows stay in internal/api.
+// seedCompletedRip stages a completed session through the test fixture and
+// returns its id. Ripcycle tests arrange state via the cycle's own package;
+// HTTP-shaped tests of the same flows stay in internal/api.
 func seedCompletedRip(t *testing.T, tc *testCycle, discName, outDir string, titles []*ripressession.Title) int {
 	t.Helper()
 	tc.cycle.mu.Lock()
-	defer tc.cycle.mu.Unlock()
-	tc.cycle.ripCount++
-	id := tc.cycle.ripCount
-	sess := ripressession.New(id, "/dev/sr0", discName, "", outDir, 0, nil, make(chan struct{}))
-	sess.MarkComplete()
-	if titles != nil {
-		sess.SetDecision(placement.Decision{Kind: placement.Movie}, titles)
-	}
-	close(sess.Done)
-	tc.cycle.rips[id] = sess
-	return id
+	id := tc.cycle.ripCount + 1
+	tc.cycle.mu.Unlock()
+	return tc.seedSession(t, id, "/dev/sr0", discName, outDir, func(sess *ripressession.Session) {
+		sess.MarkComplete()
+		if titles != nil {
+			sess.SetDecision(placement.Decision{Kind: placement.Movie}, titles)
+		}
+		close(sess.Done)
+	})
 }
 
 // Accept-title must act on the clicked row's index, not on whichever pending

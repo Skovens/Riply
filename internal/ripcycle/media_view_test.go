@@ -21,10 +21,8 @@ func TestDriveResponseExposesMediaType(t *testing.T) {
 	// Seed one movie and one TV match; the second drive stays unmatched.
 	tc.scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DriveDiscovered, Path: "/dev/sr1"})
 	tc.scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DiscInserted, Path: "/dev/sr1"})
-	tc.cycle.mu.Lock()
-	tc.cycle.providerMatches["/dev/sr0"] = naming.Result{ID: 1, Title: "Inception", Year: 2010, IsTV: false}
-	tc.cycle.providerMatches["/dev/sr1"] = naming.Result{ID: 2, Title: "KLOVN", Year: 2010, IsTV: true}
-	tc.cycle.mu.Unlock()
+	tc.cycle.positions.SetMatch("/dev/sr0", naming.Result{ID: 1, Title: "Inception", Year: 2010, IsTV: false})
+	tc.cycle.positions.SetMatch("/dev/sr1", naming.Result{ID: 2, Title: "KLOVN", Year: 2010, IsTV: true})
 
 	out, err := json.Marshal(tc.cycle.View(context.Background()).Drives)
 	if err != nil {
@@ -65,9 +63,7 @@ func TestDriveResponseExposesMediaType(t *testing.T) {
 func TestRipRowCarriesResolvedMediaType(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "title_t01.mkv"})
 	// A movie match is stored as the auto-naming result before the rip starts.
-	tc.cycle.mu.Lock()
-	tc.cycle.providerMatches["/dev/sr0"] = naming.Result{ID: 7, Title: "The Mask", Year: 1994, IsTV: false}
-	tc.cycle.mu.Unlock()
+	tc.cycle.positions.SetMatch("/dev/sr0", naming.Result{ID: 7, Title: "The Mask", Year: 1994, IsTV: false})
 
 	id := startRip(t, tc)
 	if err := waitState(tc.cycle, id, func(st string) bool { return st == "complete" || st == "error" }, 5*time.Second); err != nil {
@@ -110,17 +106,15 @@ func TestDriveRowCarriesActiveRip(t *testing.T) {
 		tc.scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DriveDiscovered, Path: p})
 	}
 	seed := func(id int, drivePath, title string, state ripressession.State) {
-		sess := ripressession.New(id, drivePath, "DISC "+title, "", t.TempDir(), 0, nil, make(chan struct{}))
-		sess.SetMatch(&naming.Result{ID: id, Title: title, Year: 2020, Provider: "tmdb", ExtID: "123"})
-		switch state {
-		case ripressession.StateComplete:
-			sess.MarkComplete()
-		case ripressession.StateAccepted:
-			sess.MarkAccepted("/tmp/moved")
-		}
-		tc.cycle.mu.Lock()
-		tc.cycle.rips[id] = sess
-		tc.cycle.mu.Unlock()
+		tc.seedSession(t, id, drivePath, "DISC "+title, t.TempDir(), func(sess *ripressession.Session) {
+			sess.SetMatch(&naming.Result{ID: id, Title: title, Year: 2020, Provider: "tmdb", ExtID: "123"})
+			switch state {
+			case ripressession.StateComplete:
+				sess.MarkComplete()
+			case ripressession.StateAccepted:
+				sess.MarkAccepted("/tmp/moved")
+			}
+		})
 	}
 	seed(1, "/dev/sr0", "Ripping Rip", ripressession.StateRipping)
 	seed(2, "/dev/sr1", "Complete Rip", ripressession.StateComplete)
