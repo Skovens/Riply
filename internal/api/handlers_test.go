@@ -86,32 +86,6 @@ func TestSetNameEmptyBody400(t *testing.T) {
 	}
 }
 
-// Bounds validation on the drive-accept and accept-title endpoints happens
-// in the handler (HTTP 400 is an HTTP-shaped answer), before any session
-// lookup — so no rip is needed to pin the mapping.
-func TestAcceptPositionBoundsRejectedOverHTTP(t *testing.T) {
-	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-
-	rec := doJSON(t, s, http.MethodPost, "/api/drives/0/accept", map[string]any{
-		"title": "KLOVN", "is_tv": true, "tv_season": 99999, "tv_episode": 1,
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("out-of-bounds drive accept = %d, want 400", rec.Code)
-	}
-	rec = doJSON(t, s, http.MethodPost, "/api/drives/0/accept", map[string]any{
-		"title": "KLOVN", "is_tv": true, "tv_season": -1,
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("negative season drive accept = %d, want 400", rec.Code)
-	}
-	rec = doJSON(t, s, http.MethodPost, "/api/rips/1/accept-title", map[string]any{
-		"title_name": "ep.mkv", "index": 0, "tv_season": -1, "tv_episode": 1,
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("negative season accept-title = %d, want 400", rec.Code)
-	}
-}
-
 // Unknown rip ids map to 404 before any state is touched, and garbage ids
 // to 400 — pure HTTP-shaped mapping, no session needed.
 func TestInvalidRipIDRequests(t *testing.T) {

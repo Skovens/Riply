@@ -2,7 +2,6 @@ package ripcycle
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -129,17 +128,39 @@ func (c *Cycle) setName(drivePath string, match naming.Result) (Reply, error) {
 	return Done{}, nil
 }
 
+// acceptOutcome is the one home where a Coordinator outcome becomes a
+// Reply: both accept verbs (acceptRip, acceptTitle) map through it, so the
+// outcome vocabulary is read in one place (ADR-0009). The error decides
+// first — any non-nil error crosses classify untouched, including a
+// refused move whose CollisionError classifies to the closed KindCollision
+// with the held paths (one collision body, respondError's). Only a
+// nil-error outcome reaches the switch; a completed move carries the
+// result of whichever verb produced it.
+func acceptOutcome(outcome accept.Outcome, res any, err error) (Reply, error) {
+	if err != nil {
+		return nil, err
+	}
+	switch outcome {
+	case accept.OutcomeQueued:
+		return Queued{Updated: false}, nil
+	case accept.OutcomeUpdated:
+		return Queued{Updated: true}, nil
+	case accept.OutcomeExecuted:
+		switch r := res.(type) {
+		case *move.MoveResult:
+			return Moved{Result: r}, nil
+		case *move.MoveTitlesResult:
+			return Moved{Dest: r.Dest}, nil
+		}
+	}
+	return nil, fmt.Errorf("accept: outcome %d arrived with no error and no result", outcome)
+}
+
 // acceptDrive accepts a naming suggestion for a drive before or without a
 // rip. 409 while a rip runs on that drive (the rip's own accept endpoint is
 // the right surface); 400 when neither the request nor the stored match
-// names anything.
+// names anything. The command validated itself at Apply (ADR-0009).
 func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error) {
-	// Defensive position check in front of the HTTP shell's own validation:
-	// garbage season/episode never reaches the store or the move layer.
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-
 	c.mu.Lock()
 
 	// 409 if a rip is already running for this drive
@@ -193,70 +214,29 @@ func (c *Cycle) undoDriveAccept(drivePath string) (Reply, error) {
 
 // acceptRip accepts a rip's naming suggestion and moves to the library;
 // while the rip runs it queues instead of moving files under the ripper.
+// A refused move leaves the Override question held on the rip row; the
+// error crosses classify to the one collision body (ADR-0009).
 func (c *Cycle) acceptRip(id int, req accept.Request) (Reply, error) {
-	// Defensive position check (the HTTP shell validates first; non-HTTP
-	// callers get the same guard).
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-
 	session, ok := c.session(id)
 	if !ok {
 		return nil, ErrNotFound
 	}
 
 	outcome, result, err := c.accepts.Handle(session, req, c.dirs())
-	// The outcome decides; the error only carries detail (ADR-0005). The
-	// one errors.As here extracts the held paths' payload, not the
-	// taxonomy.
-	switch outcome {
-	case accept.OutcomeCollision:
-		var ce move.CollisionError
-		if errors.As(err, &ce) {
-			// The rip row now holds the Override question; the frontend
-			// re-renders it from the session's collision field.
-			return Collided{Paths: ce.Paths}, nil
-		}
-		return nil, err
-	case accept.OutcomeQueued:
-		return Queued{Updated: false}, nil
-	case accept.OutcomeUpdated:
-		return Queued{Updated: true}, nil
-	default:
-		if err != nil {
-			return nil, err
-		}
-		return Moved{Result: result}, nil
-	}
+	return acceptOutcome(outcome, result, err)
 }
 
-// acceptTitle accepts a single title from a multi-title rip.
+// acceptTitle accepts a single title from a multi-title rip. A held title
+// collision parks on the session and the question renders on the title's
+// row; the error crosses classify to the one collision body (ADR-0009).
 func (c *Cycle) acceptTitle(id int, req accept.TitleRequest) (Reply, error) {
-	// Defensive position check (the HTTP shell validates first; non-HTTP
-	// callers get the same guard).
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-
 	session, ok := c.session(id)
 	if !ok {
 		return nil, ErrNotFound
 	}
 
 	outcome, result, err := c.accepts.ExecuteTitle(session, req, c.dirs())
-	// The outcome decides; the error only carries detail (ADR-0005). A held
-	// title collision arrives as OutcomeCollision with the CollisionError
-	// as detail: the shell answers 409 + collision body and the question
-	// renders on the title's row (the hold is parked on the session).
-	switch outcome {
-	case accept.OutcomeCollision:
-		return nil, err
-	default:
-		if err != nil {
-			return nil, err
-		}
-		return Moved{Dest: result.Dest}, nil
-	}
+	return acceptOutcome(outcome, result, err)
 }
 
 // undoAccept cancels a queued accept for a rip that is still in progress.

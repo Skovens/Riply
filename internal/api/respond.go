@@ -28,11 +28,13 @@ func respond(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Reply, er
 }
 
 // respondError maps one classified Apply error to its HTTP response: 404
-// for unknown rip/title, 400 for naming-suggestion gaps, 409 for state
+// for unknown rip/title, 400 for naming-suggestion gaps and for a command
+// whose own validation refused the request (ADR-0009), 409 for state
 // conflicts, the 409 + {collision, message} body for a refused move (the
-// frontend's Override question), 507 when a fill limit blocked the move,
-// and 500 for anything else (KindInternal, or the unreachable case of an
-// unclassified error reaching the mapper).
+// frontend's Override question — the one collision body, for both accept
+// verbs), 507 when a fill limit blocked the move, and 500 for anything
+// else (KindInternal, or the unreachable case of an unclassified error
+// reaching the mapper).
 func respondError(w http.ResponseWriter, err error) {
 	var te *ripcycle.Error
 	if !errors.As(err, &te) {
@@ -47,6 +49,11 @@ func respondError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusConflict)
 
 	case ripcycle.KindNoSuggestion:
+		http.Error(w, err.Error(), http.StatusBadRequest)
+
+	case ripcycle.KindBadRequest:
+		// The command's own validation refused the request (validated at
+		// the Apply seam, ADR-0009).
 		http.Error(w, err.Error(), http.StatusBadRequest)
 
 	case ripcycle.KindCollision:
@@ -66,10 +73,10 @@ func respondError(w http.ResponseWriter, err error) {
 }
 
 // respondReply renders the success body for the command that was applied.
-// Bodies are byte-compatible with the pre-mapper handlers: app.js reads
-// {status}, {rip_id}, {destination}, {canonical_name}, {collision} and the
-// raw MoveResult without any status-code branching beyond the 409-with-
-// collision contract above.
+// Bodies are byte-compatible with the pre-mapper handlers: the frontend
+// reads {status}, {rip_id}, {destination}, {canonical_name} and the raw
+// MoveResult; {collision} lives on the error side, in respondError's one
+// collision body.
 func respondReply(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Reply) {
 	switch cmd := cmd.(type) {
 	case ripcycle.StartRip:
@@ -91,15 +98,10 @@ func respondReply(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Repl
 		writeJSON(w, map[string]string{"status": "ok", "message": "Accept cancelled"})
 
 	case ripcycle.Accept:
+		// A refused move no longer reaches the success side: the collision
+		// error crosses classify and respondError renders the one 409 +
+		// {collision, message} body (ADR-0009).
 		switch rep := rep.(type) {
-		case ripcycle.Collided:
-			// The rip row now holds the Override question; the frontend
-			// re-renders it from the session's collision field.
-			w.WriteHeader(http.StatusConflict)
-			writeJSON(w, map[string]any{
-				"collision": rep.Paths,
-				"message":   "Destination file(s) already exist — override?",
-			})
 		case ripcycle.Queued:
 			w.WriteHeader(http.StatusAccepted)
 			msg := "Accept queued, will execute when rip completes"

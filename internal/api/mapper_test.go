@@ -28,6 +28,7 @@ func TestRespondErrorTaxonomy(t *testing.T) {
 		{"not found", &ripcycle.Error{Kind: ripcycle.KindNotFound, Err: errors.New("gone")}, http.StatusNotFound},
 		{"conflict", &ripcycle.Error{Kind: ripcycle.KindConflict, Err: errors.New("state")}, http.StatusConflict},
 		{"no suggestion", &ripcycle.Error{Kind: ripcycle.KindNoSuggestion, Err: errors.New("nameless")}, http.StatusBadRequest},
+		{"bad request", &ripcycle.Error{Kind: ripcycle.KindBadRequest, Err: errors.New("season")}, http.StatusBadRequest},
 		{"fill limit", &ripcycle.Error{Kind: ripcycle.KindFillLimit, Err: errors.New("disk full")}, http.StatusInsufficientStorage},
 		{"internal failure", &ripcycle.Error{Kind: ripcycle.KindInternal, Err: errors.New("boom")}, http.StatusInternalServerError},
 		{"unclassified fallback", errors.New("raw"), http.StatusInternalServerError},
@@ -46,7 +47,8 @@ func TestRespondErrorTaxonomy(t *testing.T) {
 }
 
 // TestRespondCollisionBody pins the 409 + {collision, message} shape the
-// frontend's isCollisionErr branches on.
+// frontend's isCollisionErr branches on — the one collision body both
+// accept verbs cross (ADR-0009), so the message is pinned verbatim.
 func TestRespondCollisionBody(t *testing.T) {
 	w := httptest.NewRecorder()
 	err := fmt.Errorf("move: %w", &ripcycle.Error{
@@ -69,8 +71,8 @@ func TestRespondCollisionBody(t *testing.T) {
 	if len(body.Collision) != 2 || body.Collision[0] != "/lib/a.mkv" {
 		t.Errorf("collision paths = %v, want the two held paths", body.Collision)
 	}
-	if body.Message == "" {
-		t.Error("collision message missing")
+	if body.Message != "Destination file already exists — override?" {
+		t.Errorf("message = %q, want the unified collision question", body.Message)
 	}
 }
 
@@ -102,7 +104,6 @@ func TestRespondSuccessBodies(t *testing.T) {
 		{"accept queue updated", ripcycle.Accept{Rip: 7}, ripcycle.Queued{Updated: true}, 202,
 			map[string]any{"status": "queued", "message": "Accept updated, will execute when rip completes"}},
 		{"accept moved", ripcycle.Accept{Rip: 7}, ripcycle.Moved{Result: result}, 200, nil},
-		{"accept collided", ripcycle.Accept{Rip: 7}, ripcycle.Collided{Paths: []string{"/lib/x"}}, 409, nil},
 		{"accept title", ripcycle.AcceptTitle{Rip: 7}, ripcycle.Moved{Dest: "/lib/x"}, 200,
 			map[string]any{"status": "ok", "destination": "/lib/x"}},
 		{"undo accept", ripcycle.UndoAccept{Rip: 7}, ripcycle.Done{}, 200,
@@ -136,11 +137,18 @@ func TestRespondSuccessBodies(t *testing.T) {
 	}
 }
 
-// TestRespondAcceptCollidedBody pins the plural Accept collision message —
-// distinct from the singular one the error path renders for AcceptTitle.
-func TestRespondAcceptCollidedBody(t *testing.T) {
+// TestRespondAcceptCollisionBody pins the whole-rip accept crossing the one
+// collision body (ADR-0009): the collision arrives as an error, classify
+// folds it to KindCollision, and respondError renders the same
+// 409 + {collision, message} shape the per-title path already used.
+func TestRespondAcceptCollisionBody(t *testing.T) {
 	w := httptest.NewRecorder()
-	respond(w, ripcycle.Accept{Rip: 7}, ripcycle.Collided{Paths: []string{"/lib/x"}}, nil)
+	err := fmt.Errorf("move: %w", &ripcycle.Error{
+		Kind:  ripcycle.KindCollision,
+		Err:   errors.New("destination file(s) already exist"),
+		Paths: []string{"/lib/x"},
+	})
+	respond(w, ripcycle.Accept{Rip: 7}, nil, err)
 
 	if w.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409", w.Code)
@@ -154,7 +162,7 @@ func TestRespondAcceptCollidedBody(t *testing.T) {
 		t.Errorf("collision = %v, want [/lib/x]", body["collision"])
 	}
 	msg, _ := body["message"].(string)
-	if msg != "Destination file(s) already exist — override?" {
-		t.Errorf("message = %q, want the Accept collision question", msg)
+	if msg != "Destination file already exists — override?" {
+		t.Errorf("message = %q, want the unified collision question", msg)
 	}
 }

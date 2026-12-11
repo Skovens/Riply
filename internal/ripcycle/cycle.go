@@ -167,8 +167,15 @@ var (
 )
 
 // Command is one rip-touching user action — one per HTTP verb today; a CLI
-// or tray front-end enters through the same sealed set.
-type Command interface{ isCommand() }
+// or tray front-end enters through the same sealed set. Validate is part of
+// the interface (validated by construction, ADR-0009): the sealed set
+// carries its own request rules, and apply refuses an invalid command
+// before any verb runs — a caller cannot forget the bounds the move layer
+// needs.
+type Command interface {
+	isCommand()
+	Validate() error
+}
 
 type (
 	// StartRip starts a manual rip; it sets the autorip gate (manualRipStarted).
@@ -235,6 +242,23 @@ func (ResolveCollision) isCommand() {}
 func (CancelTransfer) isCommand()   {}
 func (ToggleDrivePlan) isCommand()  {}
 
+// Validate carries each command's request rules. Only the accept commands
+// have any (the season/episode bounds the move layer needs); commands
+// without request rules validate to nil — declaring "no rule" explicitly
+// is part of adding a command.
+func (StartRip) Validate() error         { return nil }
+func (CancelRip) Validate() error        { return nil }
+func (Eject) Validate() error            { return nil }
+func (SetName) Validate() error          { return nil }
+func (c AcceptDrive) Validate() error    { return c.Req.Validate() }
+func (UndoDriveAccept) Validate() error  { return nil }
+func (c Accept) Validate() error         { return c.Req.Validate() }
+func (c AcceptTitle) Validate() error    { return c.Req.Validate() }
+func (UndoAccept) Validate() error       { return nil }
+func (ResolveCollision) Validate() error { return nil }
+func (CancelTransfer) Validate() error   { return nil }
+func (ToggleDrivePlan) Validate() error  { return nil }
+
 // Reply is a closed union — exactly one variant per command outcome class.
 type Reply interface{ isReply() }
 
@@ -251,9 +275,6 @@ type (
 		Result *move.MoveResult
 		Dest   string
 	}
-	// Collided reports an Accept whose move was refused by existing
-	// destination files; the Override question is now held on the rip row.
-	Collided struct{ Paths []string }
 	// Accepted carries the resolved drive-accept title (AcceptDrive).
 	Accepted struct{ Title string }
 	// Done reports a completed cancel / undo / eject / transfer-cancel.
@@ -263,12 +284,12 @@ type (
 func (Started) isReply()  {}
 func (Queued) isReply()   {}
 func (Moved) isReply()    {}
-func (Collided) isReply() {}
 func (Accepted) isReply() {}
 func (Done) isReply()     {}
 
 // Apply is the command seam: the sealed set of rip-touching user actions
-// (ADR-0002). Every error crosses it through classify — the closed
+// (ADR-0002). The commands validate themselves at the seam (Validate on
+// the interface); every other error crosses classify — the closed
 // taxonomy is part of the seam's interface (ADR-0007). ctx bounds only
 // this call (Eject waits ≤15s for the rip goroutine); long pipelines run
 // under ripcycle's own bookkeeping, never the caller's.
@@ -279,6 +300,13 @@ func (c *Cycle) Apply(ctx context.Context, cmd Command) (Reply, error) {
 
 // apply dispatches one command to its verb; the unclassified face.
 func (c *Cycle) apply(ctx context.Context, cmd Command) (Reply, error) {
+	// The command validates itself at the seam (Validate on the Command
+	// interface, ADR-0009): a bad request is refused before any verb runs,
+	// pre-classified so the mapper answers 400 without learning the
+	// command's rules.
+	if err := cmd.Validate(); err != nil {
+		return nil, &Error{Kind: KindBadRequest, Err: err}
+	}
 	switch cmd := cmd.(type) {
 	case StartRip:
 		return c.startRip(cmd.DrivePath)

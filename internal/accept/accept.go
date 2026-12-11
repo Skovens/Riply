@@ -79,8 +79,10 @@ func NewCoordinator(ctx context.Context, lib *library.Store, sseMgr *sse.Manager
 // Handle processes an accept request against a session: a request naming a
 // title replaces the stored match; while the rip runs the request is
 // queued or (if already queued) replaces the queued request; on a complete
-// rip it executes immediately. The HTTP shell maps Outcome to status codes
-// and the sentinel errors to 400/409.
+// rip it executes immediately. The contract is "err decides": a non-nil
+// error is the answer and the outcome is ignored; with err == nil the
+// outcome (Queued/Updated/Executed) and the result are the whole answer,
+// mapped to a Reply in one place (ripcycle's acceptOutcome, ADR-0009).
 func (c *Coordinator) Handle(sess *ripressession.Session, req Request, dirs Dirs) (Outcome, *move.MoveResult, error) {
 	if req.Title != "" {
 		m := req.Result()
