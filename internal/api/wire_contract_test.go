@@ -63,7 +63,10 @@ func TestWireContract(t *testing.T) {
 		Suggest:      &ripcycle.SuggestInfo{Season: 2, Episode: 1},
 		ActiveRip:    &active,
 		MediaType:    "tv",
-		NeedsInput:   true,
+		DiscInfo: &ripcycle.DiscInfo{
+			Kind: "named", Title: "Show", Year: 2020, Raw: "SHOW",
+			Action: "undo_accept", Poster: "http://p/1.jpg",
+		},
 	}
 	title := &ripressession.Title{
 		SourceFile: "SHOW_t03.mkv", SizeMB: 4200.5, IsMainFile: true,

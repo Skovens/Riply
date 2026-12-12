@@ -27,35 +27,47 @@ function driveCard(st, d, index) {
   const stateClass = `state-${esc(d.state)}`;
   const isLoading = d.state === 'loading';
   const stateLabel = esc(isLoading ? 'loading disc' : d.state.replace('_', ' '));
-  const isRipping = d.state === 'ripping';
   const isReady = d.state === 'ready';
   const isComplete = d.state === 'complete';
+  const isRipping = d.state === 'ripping';
   const activeRip = d.active_rip || null;
-  const displayTitle = esc(d.canonical_name || activeRip?.title || '');
-  const displayYear = esc(d.canonical_year || (activeRip?.year || ''));
-  const poster = d.poster || activeRip?.poster || '';
-  const hasName = !!(d.disc_name && displayTitle);
-  const showNamingInput = d.disc_name && !d.canonical_name && isReady;
 
+  // The card's title line: the server decided (View's DiscInfo disposition —
+  // kind, display strings, action). This renderer prints the decision and
+  // owns only the copy for the placeholder kinds.
+  const info = d.disc_info || { kind: 'empty' };
+  const rawPart = info.raw
+    ? `<span class="raw-name">${esc(info.raw)}</span> <span class="arrow">→</span> `
+    : '';
+  const nameAction =
+    info.action === 'undo_rip' && activeRip
+      ? `<button class="btn btn-warning btn-small" data-cmd="rip.undo" data-rip="${activeRip.id}" ${busy(st, 'rip.undo', { rip: activeRip.id }) ? 'disabled' : ''}>Undo</button>`
+      : info.action === 'undo_accept'
+      ? `<button class="btn btn-warning btn-small" data-cmd="drive.undoAccept" data-drive-index="${index}" ${busy(st, 'drive.undoAccept', { driveIndex: index }) ? 'disabled' : ''}>Undo</button>`
+      : info.action === 'accept'
+      ? `<button class="btn btn-success btn-small" data-cmd="drive.accept" data-drive-index="${index}" ${busy(st, 'drive.accept', { driveIndex: index }) ? 'disabled' : ''}>Accept</button>`
+      : '';
   let discInfoHtml = '';
-  if (hasName) {
-    const nameAction =
-      activeRip && activeRip.state === 'queued'
-        ? `<button class="btn btn-warning btn-small" data-cmd="rip.undo" data-rip="${activeRip.id}" ${busy(st, 'rip.undo', { rip: activeRip.id }) ? 'disabled' : ''}>Undo</button>`
-        : d.accepted_name
-        ? `<button class="btn btn-warning btn-small" data-cmd="drive.undoAccept" data-drive-index="${index}" ${busy(st, 'drive.undoAccept', { driveIndex: index }) ? 'disabled' : ''}>Undo</button>`
-        : `<button class="btn btn-success btn-small" data-cmd="drive.accept" data-drive-index="${index}" ${busy(st, 'drive.accept', { driveIndex: index }) ? 'disabled' : ''}>Accept</button>`;
-    discInfoHtml = `<div class="disc-info"><span class="raw-name">${esc(d.disc_name)}</span> <span class="arrow">→</span> <span class="canonical-name">${displayTitle}</span><span class="year"> (${displayYear})</span>${nameAction}</div>`;
-  } else if (showNamingInput) {
-    discInfoHtml = `
-      <div class="disc-info">
-        <span class="raw-name">${esc(d.disc_name)}</span>
-        <span class="arrow">→</span>
-        <input type="text" class="name-input" id="name-input-${index}" placeholder="Enter name..." value="">
-        <button class="btn btn-small" data-cmd="drive.setName" data-drive-index="${index}" data-name-input="name-input-${index}" ${busy(st, 'drive.setName', { driveIndex: index }) ? 'disabled' : ''}>Save</button>
-      </div>`;
-  } else {
-    discInfoHtml = `<div class="disc-info">${!d.has_disc ? 'No disc' : (esc(d.disc_name) || (isLoading ? 'Reading disc...' : 'Disc present'))}</div>`;
+  switch (info.kind) {
+    case 'named':
+      discInfoHtml = `<div class="disc-info">${rawPart}<span class="canonical-name">${esc(info.title)}</span>${info.year ? `<span class="year"> (${esc(String(info.year))})</span>` : ''}${nameAction}</div>`;
+      break;
+    case 'ask_name':
+      discInfoHtml = `
+        <div class="disc-info">
+          ${rawPart}
+          <input type="text" class="name-input" id="name-input-${index}" placeholder="Enter name..." value="">
+          <button class="btn btn-small" data-cmd="drive.setName" data-drive-index="${index}" data-name-input="name-input-${index}" ${busy(st, 'drive.setName', { driveIndex: index }) ? 'disabled' : ''}>Save</button>
+        </div>`;
+      break;
+    case 'reading':
+      discInfoHtml = `<div class="disc-info">Reading disc...</div>`;
+      break;
+    case 'plain':
+      discInfoHtml = `<div class="disc-info">Disc present</div>`;
+      break;
+    default:
+      discInfoHtml = `<div class="disc-info">No disc</div>`;
   }
 
   let nextUpHtml = '';
@@ -77,11 +89,11 @@ function driveCard(st, d, index) {
     suggestHtml = `<div class="next-up">Suggested for this disc: S${String(d.suggest.season).padStart(2, '0')}E${String(d.suggest.episode).padStart(2, '0')}</div>`;
   }
 
-  // Needs your input: a disc sits in the drive and Riply could match neither
-  // a title nor any suggestion for it. Hidden mid-rip — the card already has
-  // a job there. (One rule, one home: this template.)
+  // Needs your input: the server decided (View's ShowNeedsInput — naming was
+  // tried on a ready drive and produced nothing, and the card has no input
+  // affordance). This template only prints the cue.
   let needsInputHtml = '';
-  if (d.needs_input && d.state !== 'ripping') {
+  if (d.show_needs_input) {
     needsInputHtml = `<div class="needs-input" role="status">⚠ Needs your input — no title match, nothing to suggest</div>`;
   }
 
@@ -104,7 +116,7 @@ function driveCard(st, d, index) {
   return `
     <div class="drive-card" data-drive="${esc(d.path)}">
       <div class="drive-thumbnail clickable" role="button" aria-label="Search metadata" data-cmd="search.open" data-mode="drive" data-drive-index="${index}">
-        ${poster ? `<img src="${esc(poster)}" class="poster" alt="">` : '<div class="poster placeholder"></div>'}
+        ${info.poster ? `<img src="${esc(info.poster)}" class="poster" alt="">` : '<div class="poster placeholder"></div>'}
       </div>
       <div class="header">
         <span class="name">${esc(d.name)}</span>
