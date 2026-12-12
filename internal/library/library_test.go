@@ -163,17 +163,54 @@ func TestNextUp(t *testing.T) {
 	}
 	add("KLOVN", 2, 1)
 
-	if season, episode, ok := st.NextUp(ctx, "KLOVN", "", "", 2); !ok || season != 2 || episode != 2 {
-		t.Errorf("NextUp hint 2 = (%d,%d,%v), want (2,2,true)", season, episode, ok)
+	if season, episode, ok, err := st.NextUp(ctx, "KLOVN", "", "", 2); err != nil || !ok || season != 2 || episode != 2 {
+		t.Errorf("NextUp hint 2 = (%d,%d,%v,%v), want (2,2,true,nil)", season, episode, ok, err)
 	}
-	if season, episode, ok := st.NextUp(ctx, "KLOVN", "", "", 0); !ok || season != 2 || episode != 2 {
-		t.Errorf("NextUp hint 0 = (%d,%d,%v), want (2,2,true)", season, episode, ok)
+	if season, episode, ok, err := st.NextUp(ctx, "KLOVN", "", "", 0); err != nil || !ok || season != 2 || episode != 2 {
+		t.Errorf("NextUp hint 0 = (%d,%d,%v,%v), want (2,2,true,nil)", season, episode, ok, err)
 	}
-	if season, episode, ok := st.NextUp(ctx, "Unknown", "", "", 3); !ok || season != 3 || episode != 1 {
-		t.Errorf("NextUp unknown hint 3 = (%d,%d,%v), want (3,1,true)", season, episode, ok)
+	if season, episode, ok, err := st.NextUp(ctx, "Unknown", "", "", 3); err != nil || !ok || season != 3 || episode != 1 {
+		t.Errorf("NextUp unknown hint 3 = (%d,%d,%v,%v), want (3,1,true,nil)", season, episode, ok, err)
 	}
-	if _, _, ok := st.NextUp(ctx, "Unknown", "", "", 0); ok {
-		t.Error("NextUp unknown hint 0 ok = true, want false")
+	if _, _, ok, err := st.NextUp(ctx, "Unknown", "", "", 0); err != nil || ok {
+		t.Errorf("NextUp unknown hint 0 = ok %v err %v, want false/nil", ok, err)
+	}
+}
+
+// A title containing LIKE wildcards must match literally, and a row without
+// a provider id must still match by title even when the caller has one
+// (ADR-0012's prefilter must not narrow away candidates).
+func TestNextUpPrefilterEdges(t *testing.T) {
+	dir := t.TempDir()
+	st := openStore(t, filepath.Join(dir, "library.db"))
+	ctx := context.Background()
+
+	add := func(title, provider, providerID string) {
+		t.Helper()
+		err := st.Add(ctx, Entry{
+			Title: title, MediaType: "tv", Season: 1, Episode: 1,
+			Provider: provider, ProviderID: providerID,
+			OutputPath: filepath.Join(dir, title+".mkv"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("100%_", "tmdb", "101") // wildcards literal, provider id set
+	add("Heat", "", "")         // no provider id on the row
+
+	// The caller's provider id (102) doesn't match the row's; the row has
+	// its own id, so the title path must not rescue it.
+	if _, _, ok, err := st.NextUp(ctx, "100%_", "tmdb", "999", 0); err != nil || ok {
+		t.Errorf("NextUp mismatched provider id = ok %v err %v, want false/nil", ok, err)
+	}
+	if season, episode, ok, err := st.NextUp(ctx, "100%_", "tmdb", "101", 0); err != nil || !ok || season != 1 || episode != 2 {
+		t.Errorf("NextUp wildcard title = (%d,%d,%v,%v), want (1,2,true,nil)", season, episode, ok, err)
+	}
+	// A row without a provider id matches by title even though the caller
+	// carries one.
+	if season, episode, ok, err := st.NextUp(ctx, "Heat", "tmdb", "555", 0); err != nil || !ok || season != 1 || episode != 2 {
+		t.Errorf("NextUp title row with caller provider id = (%d,%d,%v,%v), want (1,2,true,nil)", season, episode, ok, err)
 	}
 }
 
@@ -293,8 +330,8 @@ func TestLastRip(t *testing.T) {
 	st := openStore(t, filepath.Join(dir, "library.db"))
 	ctx := context.Background()
 
-	if _, ok := st.LastRip(ctx); ok {
-		t.Fatal("LastRip on empty store returned ok")
+	if _, ok, err := st.LastRip(ctx); err != nil || ok {
+		t.Fatalf("LastRip on empty store = ok %v err %v, want false/nil", ok, err)
 	}
 
 	// Entries share moved_at; created_at DESC must still return exactly one row.
@@ -317,9 +354,9 @@ func TestLastRip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	lr, ok := st.LastRip(ctx)
-	if !ok {
-		t.Fatal("LastRip returned !ok with entries present")
+	lr, ok, err := st.LastRip(ctx)
+	if err != nil || !ok {
+		t.Fatalf("LastRip = ok %v err %v with entries present, want true/nil", ok, err)
 	}
 	if lr.Title != "Inception" || lr.MediaType != "movie" {
 		t.Errorf("LastRip = %+v, want Inception/movie (newest moved_at)", lr)
@@ -696,16 +733,16 @@ func TestNextUpWithProviderID(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Match by provider id.
-	if season, episode, ok := st.NextUp(ctx, "", "tmdb", "42", 0); !ok || season != 2 || episode != 4 {
-		t.Errorf("NextUp by id = (%d,%d,%v), want (2,4,true)", season, episode, ok)
+	if season, episode, ok, err := st.NextUp(ctx, "", "tmdb", "42", 0); err != nil || !ok || season != 2 || episode != 4 {
+		t.Errorf("NextUp by id = (%d,%d,%v,%v), want (2,4,true,nil)", season, episode, ok, err)
 	}
 	// A different provider id does not match the same numeric value.
-	if _, _, ok := st.NextUp(ctx, "KLOVN", "omdb", "42", 0); ok {
-		t.Error("NextUp matched across providers with different provider values")
+	if _, _, ok, err := st.NextUp(ctx, "KLOVN", "omdb", "42", 0); err != nil || ok {
+		t.Errorf("NextUp matched across providers with different provider values (err %v)", err)
 	}
 	// Title fallback still works without any match id.
-	if season, episode, ok := st.NextUp(ctx, "KLOVN", "", "", 0); !ok || season != 2 || episode != 4 {
-		t.Errorf("NextUp by title = (%d,%d,%v), want (2,4,true)", season, episode, ok)
+	if season, episode, ok, err := st.NextUp(ctx, "KLOVN", "", "", 0); err != nil || !ok || season != 2 || episode != 4 {
+		t.Errorf("NextUp by title = (%d,%d,%v,%v), want (2,4,true,nil)", season, episode, ok, err)
 	}
 }
 

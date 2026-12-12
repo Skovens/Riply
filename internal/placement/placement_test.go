@@ -2,6 +2,7 @@ package placement
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,18 +22,18 @@ type seriesHistory struct {
 	seasons map[int][]int // season → stored episodes
 }
 
-func (f *fakeFiller) NextUp(_ context.Context, series, _, _ string, seasonHint int) (int, int, bool) {
+func (f *fakeFiller) NextUp(_ context.Context, series, _, _ string, seasonHint int) (int, int, bool, error) {
 	h, ok := f.history[series]
 	if !ok {
-		return 0, 0, false
+		return 0, 0, false, nil
 	}
 	if seasonHint > 0 {
 		eps, ok := h.seasons[seasonHint]
 		if !ok {
-			return seasonHint, 1, true
+			return seasonHint, 1, true, nil
 		}
 		highest := eps[len(eps)-1]
-		return seasonHint, highest + 1, true
+		return seasonHint, highest + 1, true, nil
 	}
 	// Hint 0: highest season with history, next after its highest episode.
 	highestSeason := 0
@@ -42,10 +43,10 @@ func (f *fakeFiller) NextUp(_ context.Context, series, _, _ string, seasonHint i
 		}
 	}
 	if highestSeason == 0 {
-		return 0, 0, false
+		return 0, 0, false, nil
 	}
 	eps := h.seasons[highestSeason]
-	return highestSeason, eps[len(eps)-1] + 1, true
+	return highestSeason, eps[len(eps)-1] + 1, true, nil
 }
 
 func newFakeFiller() *fakeFiller {
@@ -278,5 +279,32 @@ func TestGuessMediaType(t *testing.T) {
 	}
 	if _, ok := (GuessUnknown).MediaType(); ok {
 		t.Error("GuessUnknown.MediaType() = ok, want not-ok (routes through SearchAuto)")
+	}
+}
+
+// errFiller reports the infrastructure-failure shape: a query error, not
+// "no history" (ADR-0012).
+type errFiller struct{}
+
+func (errFiller) NextUp(context.Context, string, string, string, int) (int, int, bool, error) {
+	return 0, 0, false, errors.New("db down")
+}
+
+// A broken library must never stall the queue (ADR-0001): fill floors at
+// S1E1, the suggestion shapes report not-ok — the same answers an empty
+// history would give, only logged at the store.
+func TestLibraryErrorFloorsNeverStalls(t *testing.T) {
+	ctx := context.Background()
+	lib := errFiller{}
+	tvMatch := &naming.Result{Title: "Brand New Show", IsTV: true}
+
+	if d := fill(ctx, lib, "Brand New Show", tvMatch, true); d != (Position{Season: 1, Episode: 1}) {
+		t.Errorf("fill on library error = %+v, want S1E1", d)
+	}
+	if _, ok := Suggest(ctx, lib, "Brand New Show", tvMatch); ok {
+		t.Error("Suggest on library error = ok, want not-ok")
+	}
+	if _, ok := NextUp(ctx, lib, "Brand New Show", tvMatch); ok {
+		t.Error("NextUp on library error = ok, want not-ok")
 	}
 }

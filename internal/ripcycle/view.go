@@ -126,7 +126,7 @@ func (c *Cycle) View(ctx context.Context) View {
 
 	var lastRip *LastRipInfo
 	if snap.AutoSequence && c.lib != nil {
-		if lr, ok := c.lib.LastRip(ctx); ok {
+		if lr, ok, err := c.lib.LastRip(ctx); err == nil && ok {
 			lastRip = &LastRipInfo{Title: lr.Title, Year: lr.Year, MediaType: lr.MediaType, Season: lr.Season, Episode: lr.Episode, Provider: lr.Provider, MatchID: matchIDOrLegacy(lr)}
 		}
 	}
