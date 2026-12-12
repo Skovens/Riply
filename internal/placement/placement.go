@@ -203,8 +203,12 @@ type Position struct {
 // Filler is the library history placement consults: the next unseen episode
 // of a series. A seasonHint of 0 means "highest season with history" (the
 // library's own semantics). library.Store satisfies this; tests use a fake.
+//
+// A non-nil err is an infrastructure failure, not "no history" (ADR-0012):
+// every consumer treats it exactly as ok=false — the queue never stalls
+// (ADR-0001) — the difference is only that the store logged the fault.
 type Filler interface {
-	NextUp(ctx context.Context, series, provider, providerID string, seasonHint int) (season, episode int, ok bool)
+	NextUp(ctx context.Context, series, provider, providerID string, seasonHint int) (season, episode int, ok bool, err error)
 }
 
 // SeriesName derives the series title for library lookups: the naming
@@ -228,7 +232,7 @@ func fill(ctx context.Context, lib Filler, discName string, match *naming.Result
 
 	libSeason, libEpisode := 0, 0
 	if lib != nil {
-		if season, episode, ok := lib.NextUp(ctx, SeriesName(discName, match), matchProvider(match), matchID(match), seasonHint); ok && naming.Searchable(SeriesName(discName, match)) {
+		if season, episode, ok, err := lib.NextUp(ctx, SeriesName(discName, match), matchProvider(match), matchID(match), seasonHint); err == nil && ok && naming.Searchable(SeriesName(discName, match)) {
 			libSeason, libEpisode = season, episode
 		}
 	}
@@ -269,8 +273,8 @@ func Suggest(ctx context.Context, lib Filler, discName string, match *naming.Res
 	if !naming.Searchable(series) {
 		return Position{}, false
 	}
-	season, episode, ok := lib.NextUp(ctx, series, matchProvider(match), matchID(match), seasonHint)
-	return Position{Season: season, Episode: episode}, ok
+	season, episode, ok, err := lib.NextUp(ctx, series, matchProvider(match), matchID(match), seasonHint)
+	return Position{Season: season, Episode: episode}, err == nil && ok
 }
 
 // NextUp resolves the drive-card "up next" line: pure library continuation
@@ -285,8 +289,8 @@ func NextUp(ctx context.Context, lib Filler, discName string, match *naming.Resu
 		return Position{}, false
 	}
 	hint, _ := naming.ParseSeasonEpisode(discName)
-	season, episode, ok := lib.NextUp(ctx, series, matchProvider(match), matchID(match), hint)
-	return Position{Season: season, Episode: episode}, ok
+	season, episode, ok, err := lib.NextUp(ctx, series, matchProvider(match), matchID(match), hint)
+	return Position{Season: season, Episode: episode}, err == nil && ok
 }
 
 func matchProvider(match *naming.Result) string {

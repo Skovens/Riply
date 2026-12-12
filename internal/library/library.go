@@ -7,6 +7,7 @@ package library
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -470,13 +471,26 @@ func buildSeries(entries []Entry) []Series {
 // id; rows match on provider+provider_id when both sides know one, else by
 // title. The position itself comes from seriesNext — the same derivation
 // the /api/library series rows use.
-func (s *Store) NextUp(ctx context.Context, title, provider, providerID string, seasonHint int) (season, episode int, ok bool) {
-	rows, err := s.queryEntries(ctx, `WHERE media_type = 'tv' AND missing = 0`)
+//
+// A non-nil err is an infrastructure failure (the query failed), not "no
+// history": callers floor or skip on it exactly as on ok=false — the accept
+// queue never stalls (ADR-0001) — but the fault is observable, not silent
+// (ADR-0012). The store logs it; callers stay silent.
+//
+// The SQL is a prefilter only: it narrows to the candidate rows (by
+// provider id, or by title as an escaped LIKE substring), and the exact
+// match decision stays in Go below — EqualFold's Unicode case folding is
+// preserved, and no call loads the whole TV table.
+func (s *Store) NextUp(ctx context.Context, title, provider, providerID string, seasonHint int) (season, episode int, ok bool, err error) {
+	want := strings.TrimSpace(title)
+	rows, err := s.queryEntries(ctx,
+		`WHERE media_type = 'tv' AND missing = 0 AND ((? != '' AND provider_id = ? AND (? = '' OR provider = '' OR provider = ?)) OR (? != '' AND title LIKE ? ESCAPE '\'))`,
+		providerID, providerID, provider, provider, want, "%"+likeEscape(want)+"%")
 	if err != nil {
-		return 0, 0, false
+		logger.Warn("Next-up query failed", "error", err)
+		return 0, 0, false, err
 	}
 
-	want := strings.TrimSpace(title)
 	var filtered []Entry
 	for _, r := range rows {
 		if providerID != "" && r.ProviderID != "" {
@@ -489,7 +503,14 @@ func (s *Store) NextUp(ctx context.Context, title, provider, providerID string, 
 			filtered = append(filtered, r)
 		}
 	}
-	return seriesNext(filtered, seasonHint)
+	season, episode, ok = seriesNext(filtered, seasonHint)
+	return season, episode, ok, nil
+}
+
+// likeEscape escapes the LIKE wildcards in a prefilter pattern; the
+// backslash is the pattern's ESCAPE character.
+func likeEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
 // LastRip is the most recently moved/recorded library entry.
@@ -505,14 +526,20 @@ type LastRip struct {
 }
 
 // LastRip returns the most recently recorded library entry (by moved_at, then
-// created_at). ok is false when the index holds no entries.
-func (s *Store) LastRip(ctx context.Context) (LastRip, bool) {
+// created_at). ok is false when the index holds no entries (err nil) or the
+// query failed (err non-nil, logged — an infrastructure failure, not an
+// empty index; ADR-0012).
+func (s *Store) LastRip(ctx context.Context) (LastRip, bool, error) {
 	var lr LastRip
 	row := s.db.QueryRowContext(ctx, `SELECT title, year, media_type, season, episode, tmdb_id, provider, provider_id FROM library ORDER BY moved_at DESC, created_at DESC LIMIT 1`)
 	if err := row.Scan(&lr.Title, &lr.Year, &lr.MediaType, &lr.Season, &lr.Episode, &lr.TMDBID, &lr.Provider, &lr.ProviderID); err != nil {
-		return LastRip{}, false
+		if errors.Is(err, sql.ErrNoRows) {
+			return LastRip{}, false, nil
+		}
+		logger.Warn("Last-rip query failed", "error", err)
+		return LastRip{}, false, err
 	}
-	return lr, true
+	return lr, true, nil
 }
 
 // RipMatches reports library entries whose disc_name matches name
