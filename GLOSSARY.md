@@ -54,6 +54,10 @@ The one answer to "is this a movie or a TV show, and at which season/episode doe
 
 The drive card's movie/TV label for the disc's current naming match: `placement.KindFor` answers it directly from the match — the one-question seam. The full **Placement decision** (request signal, library history, floors) is not invoked for a preview; a preview asks "what does the match imply", the decision asks "where does the rip land". Contrast the **Placement decision** (per rip, stored on the session) and the **Naming position** (where the match lives).
 
+## Disc-info disposition
+
+The drive card's title line, decided once in the View's read projection: a **kind** (`named` / `ask_name` / `reading` / `plain` / `empty`), the display strings (title, year, raw disc name, poster), and the offered **action** (`accept` / `undo_accept` / `undo_rip`) — everything the card prints about the disc's name, and nothing derived downstream. The renderer owns only copy for the placeholder kinds ("Reading disc…", "Disc present", "No disc"); it never re-derives the canonical-or-active-rip fallback or re-branches on raw state. Contrast the **Naming position** (the server-side state the disposition reads) and the **Media-type preview** (the badge beside it).
+
 ## Naming position
 
 A drive's answer to "what is the disc in this drive called, and has its name been accepted?" — the best naming match (from auto-naming or a manual rename) and any pre-rip drive-level accept. Lives in `internal/ripcycle`'s `positions` store; one lock, one clearing rule (every disc notice — discovered/inserted/gone — drops the whole position), and the `View` reads it in one snapshot. A drive-level accept only fixes the naming position; the Accept itself happens on a finished rip (see Accept (a rip)). When the rip starts, the session adopts the position's match and consumes any pre-rip accept (it wins over the auto-match). Contrast the **Placement decision** (movie/TV + season/episode, per rip) and the **Rip session (record)** (per-rip state).

@@ -14,16 +14,34 @@ import (
 // View reads both per drive row. The store locks itself; callers never hold
 // the cycle mutex to touch it, and it never calls back into the cycle.
 type positions struct {
-	mu     sync.Mutex
-	match  map[string]naming.Result // drivePath → best naming match
-	accept map[string]driveAccept   // drivePath → pre-rip accept
+	mu      sync.Mutex
+	match   map[string]naming.Result // drivePath → best naming match
+	accept  map[string]driveAccept   // drivePath → pre-rip accept
+	pending map[string]bool          // drivePath → naming search in flight
 }
 
 func newPositions() positions {
 	return positions{
-		match:  make(map[string]naming.Result),
-		accept: make(map[string]driveAccept),
+		match:   make(map[string]naming.Result),
+		accept:  make(map[string]driveAccept),
+		pending: make(map[string]bool),
 	}
+}
+
+// SetPending marks the drive's auto-naming search as in flight; ClearPending
+// records its landing (match or failure). The View uses the pair to keep the
+// needs-input cue quiet while a search is running — the cue only ever means
+// "naming was tried and produced nothing".
+func (p *positions) SetPending(drivePath string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pending[drivePath] = true
+}
+
+func (p *positions) ClearPending(drivePath string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.pending, drivePath)
 }
 
 // SetMatch stores the drive's naming match, overwriting any previous one
@@ -78,11 +96,13 @@ func (p *positions) Clear(drivePath string) {
 	defer p.mu.Unlock()
 	delete(p.match, drivePath)
 	delete(p.accept, drivePath)
+	delete(p.pending, drivePath)
 }
 
-// Rows snapshots both maps as fresh copies, so the View renders the whole
+// Rows snapshots the store as fresh copies (matches, accepts, pendings), so
+// the View renders the whole
 // naming-position state from one read without holding the store's lock.
-func (p *positions) Rows() (matches map[string]naming.Result, accepts map[string]driveAccept) {
+func (p *positions) Rows() (matches map[string]naming.Result, accepts map[string]driveAccept, pendings map[string]bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	matches = make(map[string]naming.Result, len(p.match))
@@ -93,5 +113,9 @@ func (p *positions) Rows() (matches map[string]naming.Result, accepts map[string
 	for path, a := range p.accept {
 		accepts[path] = a
 	}
-	return matches, accepts
+	pendings = make(map[string]bool, len(p.pending))
+	for path := range p.pending {
+		pendings[path] = true
+	}
+	return matches, accepts, pendings
 }

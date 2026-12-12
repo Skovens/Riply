@@ -109,14 +109,20 @@ test('duplicate accept while in flight produces no second send', async () => {
   assert.deepEqual(await second, { status: 'moved' });
 });
 
-// bug 3: the needs-input cue is hidden mid-rip (one rule, one home: the renderer)
-test('needs-input cue absent from a ripping drive card', () => {
-  const html = renderDrives({
-    drives: [{ ...driveRipping, needs_input: true }],
+// the needs-input cue is a server decision (View's ShowNeedsInput): the
+// renderer prints it when the flag says so and never otherwise
+test('needs-input cue prints exactly when the server says show it', () => {
+  const quiet = renderDrives({
+    drives: [{ ...driveRipping }],
     progress: {}, transfers: {}, inFlight: {},
   });
-  assert.ok(!html.includes('needs-input'), 'cue must not render while ripping');
-  assert.ok(html.includes('data-drive="/dev/sr0"'));
+  assert.ok(!quiet.includes('needs-input'), 'no cue without the flag');
+  const asking = renderDrives({
+    drives: [{ ...driveRipping, show_needs_input: true }],
+    progress: {}, transfers: {}, inFlight: {},
+  });
+  assert.ok(asking.includes('needs-input'), 'cue prints when the server decided');
+  assert.ok(asking.includes('data-drive="/dev/sr0"'));
 });
 
 // --- core display policy (as data) -------------------------------------------

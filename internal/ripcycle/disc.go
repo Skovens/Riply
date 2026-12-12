@@ -40,6 +40,7 @@ func (c *Cycle) discReady(n drive.DiscNotice) {
 			cleanName := naming.ParseTitle(n.DiscName)
 			if naming.Searchable(cleanName) {
 				logger.Info("Auto-naming started", "drive", n.Drive, "query", cleanName)
+				c.positions.SetPending(n.Drive)
 				c.sse.Publish(sse.Event{
 					Type:    "naming_started",
 					Drive:   n.Drive,
@@ -68,6 +69,7 @@ func (c *Cycle) discReady(n drive.DiscNotice) {
 // drive and adopts it into any active session on that drive that is still
 // unnamed — a manual name or drive accept that landed meanwhile wins.
 func (c *Cycle) autoNamingSearch(drivePath, discName, cleanName string) {
+	defer c.positions.ClearPending(drivePath)
 	results, err := c.namer.SearchAuto(c.baseCtx, cleanName)
 	if err != nil {
 		c.sse.Publish(sse.Event{

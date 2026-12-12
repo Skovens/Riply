@@ -84,7 +84,14 @@
           "ext_id": "27205"
         },
         "media_type": "tv",
-        "needs_input": true
+        "disc_info": {
+          "kind": "named",
+          "title": "Show",
+          "year": 2020,
+          "raw": "SHOW",
+          "action": "undo_accept",
+          "poster": "http://p/1.jpg"
+        }
       }
     ],
     "rips": [

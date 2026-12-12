@@ -1,6 +1,7 @@
 // Render tests — pure state → HTML string assertions.
-// The Collision hold question, queued-accept Undo, needs-input visibility and
-// transfer slots are all derived here from state; these tests pin those rules.
+// The Collision hold question, the DiscInfo disposition branches, the action
+// buttons and transfer slots are printed here from state; these tests pin
+// the kind → branch mapping.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderDrives, renderRips, renderLibrarySeries } from '../render.js';
@@ -17,20 +18,60 @@ test('queued accept renders the rip-level Undo on the drive card', () => {
   const html = renderDrives({
     ...base,
     drives: [drive({
-      state: 'complete', accepted_name: 'Movie (2019)', canonical_name: 'Movie',
+      state: 'complete',
+      disc_info: { kind: 'named', title: 'Movie', year: 2019, raw: 'MOVIE', action: 'undo_rip', poster: 'http://p/1.jpg' },
       active_rip: { id: 7, state: 'queued', title: 'Movie' },
     })],
   });
   assert.ok(html.includes('data-cmd="rip.undo"'), 'queued accept → rip undo');
   assert.ok(html.includes('data-rip="7"'));
+  assert.ok(html.includes('data-cmd="drive.accept"') === false, 'no plain accept alongside the undo');
 });
 
 test('drive-level accepted name renders the drive undo', () => {
   const html = renderDrives({
     ...base,
-    drives: [drive({ state: 'complete', accepted_name: 'Movie (2019)', canonical_name: 'Movie' })],
+    drives: [drive({
+      state: 'complete',
+      disc_info: { kind: 'named', title: 'Movie', year: 2019, raw: 'MOVIE', action: 'undo_accept' },
+    })],
   });
   assert.ok(html.includes('data-cmd="drive.undoAccept"'));
+  assert.ok(html.includes('Movie'));
+  assert.ok(html.includes('(2019)'));
+});
+
+test('the five disposition kinds print their branch', () => {
+  const named = renderDrives({
+    ...base,
+    drives: [drive({ disc_info: { kind: 'named', title: 'Movie', year: 2019, raw: 'MOVIE', action: 'accept' } })],
+  });
+  assert.ok(named.includes('raw-name') && named.includes('canonical-name'));
+  assert.ok(named.includes('data-cmd="drive.accept"'));
+
+  const ask = renderDrives({
+    ...base,
+    drives: [drive({ disc_info: { kind: 'ask_name', raw: 'MOVIE' } })],
+  });
+  assert.ok(ask.includes('name-input'), 'ask_name renders the name input');
+
+  const reading = renderDrives({
+    ...base,
+    drives: [drive({ state: 'loading', disc_info: { kind: 'reading' } })],
+  });
+  assert.ok(reading.includes('Reading disc...'));
+
+  const plain = renderDrives({
+    ...base,
+    drives: [drive({ disc_info: { kind: 'plain' } })],
+  });
+  assert.ok(plain.includes('Disc present'));
+
+  const empty = renderDrives({
+    ...base,
+    drives: [drive({ state: 'no_disc', has_disc: false, disc_info: { kind: 'empty' } })],
+  });
+  assert.ok(empty.includes('No disc'));
 });
 
 test('collision hold renders the Override question on the title row', () => {

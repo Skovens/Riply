@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"strconv"
+	"strings"
 
 	"riply/internal/drive"
 	"riply/internal/library"
@@ -68,9 +69,25 @@ type DriveRow struct {
 	NextUp            *NextUpInfo  `json:"next_up,omitempty"`
 	LastRip           *LastRipInfo `json:"last_rip,omitempty"`
 	Suggest           *SuggestInfo `json:"suggest,omitempty"`
-	ActiveRip         *ActiveRip   `json:"active_rip,omitempty"`  // the rip occupying this drive, if any
-	MediaType         string       `json:"media_type,omitempty"`  // "movie" or "tv" from the naming match
-	NeedsInput        bool         `json:"needs_input,omitempty"` // name resolved, but no match and no usable suggestion
+	ActiveRip         *ActiveRip   `json:"active_rip,omitempty"`       // the rip occupying this drive, if any
+	MediaType         string       `json:"media_type,omitempty"`       // "movie" or "tv" from the naming match
+	DiscInfo          *DiscInfo    `json:"disc_info,omitempty"`        // the card's title line, decided here
+	ShowNeedsInput    bool         `json:"show_needs_input,omitempty"` // naming tried, nothing derivable, no input affordance
+}
+
+// DiscInfo is the drive card's title line: one display decision made once in
+// the read projection. The kind selects the card's branch (the named card
+// offers the action), the display strings are what the card prints, and the
+// raw disc name rides along so the frontend never re-derives the
+// canonical-or-active-rip fallback. Copy ("Reading disc…", "Disc present",
+// "No disc") stays in the renderer — kinds cross the wire, sentences don't.
+type DiscInfo struct {
+	Kind   string `json:"kind"`             // named | ask_name | reading | plain | empty
+	Title  string `json:"title,omitempty"`  // display title: the naming match or the active rip's
+	Year   int    `json:"year,omitempty"`   // display year
+	Raw    string `json:"raw,omitempty"`    // the raw disc name, when one resolved
+	Action string `json:"action,omitempty"` // accept | undo_accept | undo_rip (named cards only)
+	Poster string `json:"poster,omitempty"` // the decided poster for the card thumbnail
 }
 
 // View is the read projection: the enriched drive cards and the rip rows
@@ -95,8 +112,9 @@ func matchIDOrLegacy(lr library.LastRip) string {
 
 // View renders everything the UI draws from ripcycle-owned state. The whole
 // enrichment the /api/drives handler does today lives here: canonical match
-// fields, accepted name, media-type preview, NextUp, Suggest, NeedsInput and
-// the LastRip merge for auto-sequence.
+// fields, accepted name, media-type preview, NextUp, Suggest, the DiscInfo
+// disposition (kind, display strings, action) and the LastRip merge for
+// auto-sequence.
 func (c *Cycle) View(ctx context.Context) View {
 	drives := c.scanner.All()
 
@@ -108,7 +126,7 @@ func (c *Cycle) View(ctx context.Context) View {
 	outMediaTypes := make([]string, len(drives))
 	canon := make([]naming.Result, len(drives))   // per-drive naming match
 	accepts := make([]naming.Result, len(drives)) // per-drive drive-level accept
-	matches, storedAccepts := c.positions.Rows()
+	matches, storedAccepts, pendings := c.positions.Rows()
 	for i := range drives {
 		if match, ok := matches[drives[i].Path]; ok {
 			canon[i] = match
@@ -168,6 +186,39 @@ func (c *Cycle) View(ctx context.Context) View {
 			AcceptedName:      accepts[i].Title,
 			AcceptedYear:      accepts[i].Year,
 		}
+
+		// The card's title line, decided once: kind, display strings, action.
+		// The display title prefers the naming match and falls back to the
+		// Active (rip)'s match — the fallback the renderer used to re-derive.
+		title, year, poster := canon[i].Title, canon[i].Year, canon[i].Poster
+		if a := active[d.Path]; a != nil && title == "" {
+			title, year, poster = a.Title, a.Year, a.Poster
+		}
+		raw := strings.TrimSpace(d.DiscName)
+		kind := "plain"
+		switch {
+		case !d.HasDisc:
+			kind = "empty"
+		case d.State == drive.StateLoading:
+			kind = "reading"
+		case title != "":
+			kind = "named"
+		case raw != "":
+			kind = "ask_name"
+		}
+		info := &DiscInfo{Kind: kind, Title: title, Year: year, Raw: raw}
+		if kind == "named" {
+			info.Poster = poster
+			switch {
+			case active[d.Path] != nil && active[d.Path].State == string(ripressession.StateQueued):
+				info.Action = "undo_rip"
+			case resp.AcceptedName != "":
+				info.Action = "undo_accept"
+			default:
+				info.Action = "accept"
+			}
+		}
+		resp.DiscInfo = info
 		if outMediaTypes[i] != "" {
 			resp.MediaType = outMediaTypes[i]
 		}
@@ -197,12 +248,13 @@ func (c *Cycle) View(ctx context.Context) View {
 				}
 			}
 		}
-		// Needs your input: the disc's name is resolved (state ready — the
-		// naming position was attempted) and Riply could produce neither a
-		// title match nor any usable suggestion — nothing to auto-place
-		// with, nothing to show. A drive still resolving its disc name
-		// (loading) has attempted nothing yet, so it never asks.
-		resp.NeedsInput = d.HasDisc && d.State == drive.StateReady &&
+		// Needs your input: the naming position was attempted and landed
+		// without a match (pending cleared, state ready), Riply could
+		// produce neither a match-derived suggestion nor next-up, and the
+		// card offers no input affordance either (ask_name already asks).
+		// A drive still resolving its name or mid-search never asks.
+		resp.ShowNeedsInput = d.HasDisc && d.State == drive.StateReady &&
+			!pendings[d.Path] && kind != "ask_name" &&
 			resp.MediaType == "" && resp.Suggest == nil && resp.NextUp == nil
 		out[i] = resp
 	}
