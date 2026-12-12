@@ -126,42 +126,6 @@ type FillLimitError struct{ Err error }
 func (e FillLimitError) Error() string { return e.Err.Error() }
 func (e FillLimitError) Unwrap() error { return e.Err }
 
-// Outcome reports how a Handle/ExecuteTitle call resolved. It is
-// meaningful only when err == nil: a non-nil error is the answer — the
-// caller maps it through its own taxonomy (a CollisionError arrives as the
-// closed KindCollision with the held paths) — and the outcome carries no
-// information on that path. The one Outcome → Reply mapping is ripcycle's
-// acceptOutcome (ADR-0009). ExecuteQueued is the exception: its
-// completion-side caller reads outcome and error together for bookkeeping
-// (ADR-0005).
-type Outcome int
-
-const (
-	// OutcomeExecuted: the accept ran; result carries the move result when
-	// err is nil.
-	OutcomeExecuted Outcome = iota
-	// OutcomeQueued: the rip is still running; the accept was queued (202).
-	OutcomeQueued
-	// OutcomeUpdated: the rip was already queued; the queued request was
-	// replaced (202).
-	OutcomeUpdated
-	// OutcomeCollision: destination files already exist and nothing moved;
-	// the request is held on the session with the colliding paths until
-	// ResolveCollision answers the Override question (409 in the shell).
-	OutcomeCollision
-	// OutcomeNotQueued: nothing was queued on the session (ExecuteQueued
-	// only) — completion bookkeeping proceeds as if no accept was asked.
-	OutcomeNotQueued
-	// OutcomeBlocked: the fill-limit check refused the move and the
-	// session errored inside ExecuteQueued (the queue never stalls on it);
-	// the caller skips its completion bookkeeping.
-	OutcomeBlocked
-	// OutcomeFailed: the move failed for another reason (canceled transfer,
-	// move error) with no state change; the queued request was dropped and
-	// completion bookkeeping proceeds as if no accept had existed.
-	OutcomeFailed
-)
-
 // Error sentinels; the sentinel → HTTP status mapping lives in one place,
 // respond in internal/api (ADR-0006).
 var (

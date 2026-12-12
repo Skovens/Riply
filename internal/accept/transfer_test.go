@@ -44,10 +44,13 @@ func TestExecuteCollisionHolds(t *testing.T) {
 	}
 
 	sess, _ := newTransferSession(t, moviesDir, ripDir)
-	_, _, err := c.Handle(sess, Request{}, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()})
+	held, ok := c.Handle(sess, Request{}, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}).(Held)
+	if !ok {
+		t.Fatal("Execute, want Held")
+	}
 	var ce move.CollisionError
-	if !errors.As(err, &ce) {
-		t.Fatalf("Execute err = %v, want CollisionError", err)
+	if !errors.As(held.Err, &ce) {
+		t.Fatalf("Execute err = %v, want CollisionError", held.Err)
 	}
 
 	// The library file is untouched, the rip file still in place.
@@ -88,7 +91,7 @@ func TestResolveCollisionOverride(t *testing.T) {
 	}
 
 	sess, _ := newTransferSession(t, moviesDir, ripDir)
-	if _, _, err := c.Handle(sess, Request{}, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}); err == nil {
+	if _, ok := c.Handle(sess, Request{}, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}).(Held); !ok {
 		t.Fatal("Handle with existing destination, want collision")
 	}
 
@@ -133,7 +136,7 @@ func TestResolveCollisionDecline(t *testing.T) {
 	}
 
 	sess, _ := newTransferSession(t, moviesDir, ripDir)
-	if _, _, err := c.Handle(sess, Request{}, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}); err == nil {
+	if _, ok := c.Handle(sess, Request{}, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}).(Held); !ok {
 		t.Fatal("Handle with existing destination, want collision")
 	}
 

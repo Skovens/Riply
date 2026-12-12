@@ -265,23 +265,22 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 
 		// Auto-execute a queued accept if one is pending. The coordinator owns
 		// the move, the Ripped-entry recording and the rip_accepted event; the
-		// typed outcome carries the decision (ADR-0005) and the pipeline
-		// switches on it once:
-		//   NotQueued / Executed — completion bookkeeping proceeds.
-		//   Collision — a held Transfer keeps the Override question on the rip
+		// typed Result carries the decision (ADR-0005, ADR-0013) and the
+		// pipeline switches on it once:
+		//   NotQueued / Moved — completion bookkeeping proceeds.
+		//   Held — a held Transfer keeps the Override question on the rip
 		//     row; the drive still frees up (eject now, not on accept success
 		//     — the rip itself is complete and its files are safely on disk).
 		//   Blocked — the session errored inside ExecuteQueued; skip the
 		//     completion bookkeeping below.
 		//   Failed — no state change; completion bookkeeping proceeds.
-		outcome, _, qerr := c.accepts.ExecuteQueued(session, dirs)
-		switch outcome {
-		case accept.OutcomeBlocked:
+		switch res := c.accepts.ExecuteQueued(session, dirs).(type) {
+		case accept.Blocked:
 			return
-		case accept.OutcomeCollision:
+		case accept.Held:
 			c.maybeAutoEject(drivePath, discName)
-		case accept.OutcomeFailed:
-			logger.Warn("Queued accept failed; keeping completion bookkeeping", "id", session.ID, "error", qerr)
+		case accept.Failed:
+			logger.Warn("Queued accept failed; keeping completion bookkeeping", "id", session.ID, "error", res.Err)
 		}
 
 		// Update drive state

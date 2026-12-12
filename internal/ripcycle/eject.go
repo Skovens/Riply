@@ -8,7 +8,6 @@ import (
 	"riply/internal/accept"
 	"riply/internal/drive"
 	"riply/internal/logger"
-	"riply/internal/move"
 	"riply/internal/naming"
 	"riply/internal/sse"
 )
@@ -128,32 +127,28 @@ func (c *Cycle) setName(drivePath string, match naming.Result) (Reply, error) {
 	return Done{}, nil
 }
 
-// acceptOutcome is the one home where a Coordinator outcome becomes a
+// acceptOutcome is the one home where a coordinator Result becomes a
 // Reply: both accept verbs (acceptRip, acceptTitle) map through it, so the
-// outcome vocabulary is read in one place (ADR-0009). The error decides
-// first — any non-nil error crosses classify untouched, including a
-// refused move whose CollisionError classifies to the closed KindCollision
-// with the held paths (one collision body, respondError's). Only a
-// nil-error outcome reaches the switch; a completed move carries the
-// result of whichever verb produced it.
-func acceptOutcome(outcome accept.Outcome, res any, err error) (Reply, error) {
-	if err != nil {
-		return nil, err
+// sum is read in one place (ADR-0009, ADR-0013). The success-shaped
+// variants map directly; every failure variant's Err crosses classify
+// untouched — including a Held move whose CollisionError classifies to
+// the closed KindCollision with the held paths (one collision body,
+// respondError's). NotQueued never crosses the reply seam; reaching it
+// here is a caller bug, not a representable reply.
+func acceptOutcome(res accept.Result) (Reply, error) {
+	switch r := res.(type) {
+	case accept.Queued:
+		return Queued{Updated: r.Updated}, nil
+	case accept.Moved:
+		return Moved{Result: r.Result}, nil
+	case accept.MovedTitles:
+		return Moved{Dest: r.Result.Dest}, nil
 	}
-	switch outcome {
-	case accept.OutcomeQueued:
-		return Queued{Updated: false}, nil
-	case accept.OutcomeUpdated:
-		return Queued{Updated: true}, nil
-	case accept.OutcomeExecuted:
-		switch r := res.(type) {
-		case *move.MoveResult:
-			return Moved{Result: r}, nil
-		case *move.MoveTitlesResult:
-			return Moved{Dest: r.Dest}, nil
-		}
+	err, ok := accept.ErrOf(res)
+	if !ok {
+		return nil, fmt.Errorf("accept: result %T carries neither a reply nor an error", res)
 	}
-	return nil, fmt.Errorf("accept: outcome %d arrived with no error and no result", outcome)
+	return nil, err
 }
 
 // acceptDrive accepts a naming suggestion for a drive before or without a
@@ -222,8 +217,7 @@ func (c *Cycle) acceptRip(id int, req accept.Request) (Reply, error) {
 		return nil, ErrNotFound
 	}
 
-	outcome, result, err := c.accepts.Handle(session, req, c.dirs())
-	return acceptOutcome(outcome, result, err)
+	return acceptOutcome(c.accepts.Handle(session, req, c.dirs()))
 }
 
 // acceptTitle accepts a single title from a multi-title rip. A held title
@@ -235,8 +229,7 @@ func (c *Cycle) acceptTitle(id int, req accept.TitleRequest) (Reply, error) {
 		return nil, ErrNotFound
 	}
 
-	outcome, result, err := c.accepts.ExecuteTitle(session, req, c.dirs())
-	return acceptOutcome(outcome, result, err)
+	return acceptOutcome(c.accepts.ExecuteTitle(session, req, c.dirs()))
 }
 
 // undoAccept cancels a queued accept for a rip that is still in progress.
