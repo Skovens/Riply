@@ -70,7 +70,7 @@ type DriveRow struct {
 	Suggest           *SuggestInfo `json:"suggest,omitempty"`
 	ActiveRip         *ActiveRip   `json:"active_rip,omitempty"`  // the rip occupying this drive, if any
 	MediaType         string       `json:"media_type,omitempty"`  // "movie" or "tv" from the naming match
-	NeedsInput        bool         `json:"needs_input,omitempty"` // disc present, but no match and no usable suggestion
+	NeedsInput        bool         `json:"needs_input,omitempty"` // name resolved, but no match and no usable suggestion
 }
 
 // View is the read projection: the enriched drive cards and the rip rows
@@ -197,11 +197,13 @@ func (c *Cycle) View(ctx context.Context) View {
 				}
 			}
 		}
-		// Needs your input: a disc is sitting in the drive and Riply could
-		// produce neither a title match nor any usable suggestion — nothing
-		// to auto-place with, nothing to show. The frontend hides the cue
-		// while a rip is in progress on the drive.
-		resp.NeedsInput = d.HasDisc && resp.MediaType == "" && resp.Suggest == nil && resp.NextUp == nil
+		// Needs your input: the disc's name is resolved (state ready — the
+		// naming position was attempted) and Riply could produce neither a
+		// title match nor any usable suggestion — nothing to auto-place
+		// with, nothing to show. A drive still resolving its disc name
+		// (loading) has attempted nothing yet, so it never asks.
+		resp.NeedsInput = d.HasDisc && d.State == drive.StateReady &&
+			resp.MediaType == "" && resp.Suggest == nil && resp.NextUp == nil
 		out[i] = resp
 	}
 
