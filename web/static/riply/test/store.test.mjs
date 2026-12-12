@@ -193,6 +193,27 @@ test('command failure with a collision body toasts info and refetches main', () 
   assert.ok(lastFetch(effects, 'main'), 'collision refetches main');
 });
 
+// the undo commands publish no SSE event server-side; the reply itself must
+// own the refetch or the card/row keeps the cancelled accept forever
+test('undo-accept success refetches main so the card returns to Accept', () => {
+  const { store, effects } = setup();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', mainView([{ ...driveComplete, accepted_name: 'Movie (2019)' }]), f.seq);
+
+  store.dispatch('drive.undoAccept', { driveIndex: 0 });
+  const send = effects[effects.length - 1];
+  const base = effects.length;
+  store.commandResult(send.key, true, {});
+  assert.ok(lastFetchSince(effects, 'main', base), 'undo reply refetches main');
+
+  store.dispatch('rip.undo', { ripId: 12 });
+  const send2 = effects[effects.length - 1];
+  const base2 = effects.length;
+  store.commandResult(send2.key, true, {});
+  assert.ok(lastFetchSince(effects, 'main', base2), 'rip undo reply refetches main');
+});
+
 test('heartbeat refreshes the status view; makemkv flip toasts once', () => {
   const { store, effects, state } = setup();
   store.start();
