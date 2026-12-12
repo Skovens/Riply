@@ -54,6 +54,7 @@ export const COMMANDS = {
   'drive.undoAccept': {
     method: 'POST', url: (st, a) => driveURL(st, a, 'undo-accept'),
     success: () => 'Accept cancelled',
+    refetch: ['main'], // the server publishes no SSE event on undo; the card must return to Accept
   },
   'rip.cancel': {
     method: 'POST', url: (st, a) => ripURL(a, 'cancel'),
@@ -85,6 +86,7 @@ export const COMMANDS = {
   'rip.undo': {
     method: 'POST', url: (st, a) => ripURL(a, 'undo-accept'),
     success: () => 'Accept cancelled',
+    refetch: ['main'], // the server publishes no SSE event on undo; the row must return to pending
   },
   'rip.resolveCollision': {
     method: 'POST', url: (st, a) => ripURL(a, 'resolve-collision'),
