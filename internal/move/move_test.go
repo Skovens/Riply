@@ -21,7 +21,7 @@ func TestPreviewTitlesSequentialEpisodes(t *testing.T) {
 		}
 	}
 
-	results, err := PreviewTitles(ripDir, moviesDir, tvDir, "Series", 2020, "tv", 2, 5)
+	results, err := PreviewTitles(ripDir, Plan(moviesDir, tvDir, "Series", 2020, 2, 5))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestPreviewTitlesMovieUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	results, err := PreviewTitles(ripDir, moviesDir, tvDir, "Movie", 2020, "movie", 0, 0)
+	results, err := PreviewTitles(ripDir, Plan(moviesDir, tvDir, "Movie", 2020, 0, 0))
 	if err != nil {
 		t.Fatal(err)
 	}

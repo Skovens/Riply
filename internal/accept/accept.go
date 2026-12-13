@@ -260,19 +260,17 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 		sess.SetDecision(d, nil)
 	}
 
-	destRoot := dirs.MoviesDir
-	if d.Kind == placement.TV {
-		destRoot = dirs.TVDir
-	}
 	// The Transfer spine owns the shared choreography (fill limit,
 	// controls, triage, hold parking); this verb supplies its move call
 	// and the hold's request shape. On failure the verb owns the logging
 	// and its state — a failed whole-rip accept leaves the session
-	// untouched.
+	// untouched. The Target is the planned landing: the fill limit and
+	// the move read the same root, built once from the Placement decision.
+	target := move.Plan(dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode)
 	var result *move.MoveResult
-	if fail := c.runTransfer(sess, destRoot, func(progress func(done, total int64), canceled <-chan struct{}) error {
+	if fail := c.runTransfer(sess, target.Root, func(progress func(done, total int64), canceled <-chan struct{}) error {
 		var err error
-		result, err = move.Move(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode, move.Options{
+		result, err = move.Move(sess.OutputDir, target, move.Options{
 			Override: in.Override,
 			Progress: progress,
 			Canceled: canceled,
@@ -454,18 +452,15 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 	var res Result
 	sess.WithAcceptLock(func() {
 		// Move exactly the selected title's source file. The single signal
-		// here is the request's explicit season.
-		kind := placement.TitleKind(req.TvSeason)
-		destRoot := dirs.MoviesDir
-		if kind == placement.TV {
-			destRoot = dirs.TVDir
-		}
+		// here is the request's explicit season; Plan turns it into the
+		// planned landing the fill limit and the move read.
+		target := move.Plan(dirs.MoviesDir, dirs.TVDir, title.AcceptedName, year, req.TvSeason, req.TvEpisode)
 		// The Transfer spine owns the shared choreography; this verb
 		// supplies its move call and the hold's title reference. On failure
 		// the verb owns the logging and resets its title row.
-		if fail := c.runTransfer(sess, destRoot, func(progress func(done, total int64), canceled <-chan struct{}) error {
+		if fail := c.runTransfer(sess, target.Root, func(progress func(done, total int64), canceled <-chan struct{}) error {
 			var err error
-			result, err = move.MoveTitleFile(sess.OutputDir, dirs.MoviesDir, dirs.TVDir, title.AcceptedName, year, title.SourceFile, title.IsMainFile, req.TvSeason, req.TvEpisode, move.Options{
+			result, err = move.MoveTitleFile(sess.OutputDir, target, title.SourceFile, title.IsMainFile, move.Options{
 				Override: req.Override,
 				Progress: progress,
 				Canceled: canceled,
@@ -517,13 +512,16 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 		if recordTitle == "" {
 			recordTitle = req.TitleName
 		}
+		// The per-title media type is placement's one-question seam: the
+		// request's explicit season is the only signal there.
+		mediaType := string(placement.TitleKind(req.TvSeason))
 		c.recordEntry(library.Entry{
 			OutputPath: result.Dest,
 			DiscName:   sess.DiscName,
 			DiscHash:   sess.DiscHash,
 			Title:      recordTitle,
 			Year:       year,
-			MediaType:  string(kind),
+			MediaType:  mediaType,
 			Season:     req.TvSeason,
 			Episode:    req.TvEpisode,
 			Provider:   entryProvider,

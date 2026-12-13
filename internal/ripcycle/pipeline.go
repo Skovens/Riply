@@ -319,7 +319,7 @@ func populateTitles(ripDir, moviesDir, tvDir string, match *naming.Result, media
 	title := match.Title
 	year := match.Year
 
-	previews, err := move.PreviewTitles(ripDir, moviesDir, tvDir, title, year, mediaType, season, episode)
+	previews, err := move.PreviewTitles(ripDir, move.Plan(moviesDir, tvDir, title, year, season, episode))
 	if err != nil {
 		// Fallback: just list files, named after the naming match.
 		return listFilesAsTitles(ripDir, mediaType, season, episode, title, year, match)

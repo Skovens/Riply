@@ -30,10 +30,12 @@ func TestDestinationPlanner(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			root := destRoot(movies, tv, c.season)
-			if root != c.root {
-				t.Fatalf("destRoot(season=%d) = %q, want %q", c.season, root, c.root)
+			// Plan owns the season → root decode: Root and Season agree.
+			target := Plan(movies, tv, c.title, c.year, c.season, c.episode)
+			if target.Root != c.root {
+				t.Fatalf("Plan(season=%d).Root = %q, want %q", c.season, target.Root, c.root)
 			}
+			root := target.Root
 			var got string
 			if c.season > 0 {
 				got = episodeFile(root, c.title, c.year, c.season, c.episode, c.base)
@@ -44,6 +46,41 @@ func TestDestinationPlanner(t *testing.T) {
 			}
 			if got != c.want {
 				t.Errorf("path = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// The Plan seam is where the "which library root" decode lives; this table
+// pins it once, plus the sanitization Plan applies to the title.
+func TestPlanPicksRootAndSanitizes(t *testing.T) {
+	const (
+		movies = "/library/movies"
+		tv     = "/library/tv"
+	)
+	cases := []struct {
+		name      string
+		season    int
+		in        string
+		wantRoot  string
+		wantTitle string
+	}{
+		{"movie floors to movies root", 0, "The Mask", movies, "The Mask"},
+		{"season 1 picks tv root", 1, "KLOVN", tv, "KLOVN"},
+		{"double-digit season still tv", 12, "Show", tv, "Show"},
+		{"title is sanitized once", 0, "In<>ception", movies, "In-ception"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := Plan(movies, tv, c.in, 2010, c.season, 1)
+			if got.Root != c.wantRoot {
+				t.Errorf("Root = %q, want %q", got.Root, c.wantRoot)
+			}
+			if got.Title != c.wantTitle {
+				t.Errorf("Title = %q, want %q", got.Title, c.wantTitle)
+			}
+			if got.Season != c.season {
+				t.Errorf("Season = %d, want %d", got.Season, c.season)
 			}
 		})
 	}

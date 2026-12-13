@@ -13,19 +13,10 @@ import (
 //	movie: {Title} ({Year})/{Title} ({Year}).mkv, extras in Extras/
 //	TV:    {Show} ({Year})/Season {N}/{Show} - S{NN}E{NN} - {base}.mkv
 //
-// season > 0 selects the TV layout rooted at tvDir, season == 0 the movie
-// layout rooted at moviesDir — the verbs apply the same rule, so callers
-// pass both roots and never pre-pick one for path construction. The
-// verbs' own signatures stay the stable interface; the planner is their
-// internal seam. Titles arrive SanitizeName'd from the verbs.
-
-// destRoot returns the library root a title of the given season lands in.
-func destRoot(moviesDir, tvDir string, season int) string {
-	if season > 0 {
-		return tvDir
-	}
-	return moviesDir
-}
+// Plan (see move.go) turns the caller's two library roots plus the
+// placement position into a Target, so callers pass both roots and never
+// pre-pick one for path construction; the planner picks Root. The verbs
+// apply the same rule. Titles arrive SanitizeName'd from Plan.
 
 // yearStr renders the folder year; 0 means unknown and renders empty.
 func yearStr(year int) string {
