@@ -39,13 +39,12 @@ func seedTitleSession(t *testing.T, ripDir string, sources ...string) *ripresses
 	return sess
 }
 
-func acceptTitleIdx(c *Coordinator, sess *ripressession.Session, dirs Dirs, idx int) (Outcome, error) {
-	outcome, _, err := c.ExecuteTitle(sess, TitleRequest{
+func acceptTitleIdx(c *Coordinator, sess *ripressession.Session, dirs Dirs, idx int) Result {
+	return c.ExecuteTitle(sess, TitleRequest{
 		Index:     new(idx),
 		TitleName: sess.Snapshot().Titles[idx].SourceFile,
 		IsMain:    true,
 	}, dirs)
-	return outcome, err
 }
 
 // TestTitleCollisionParksHoldOnSession pins the title path joining the
@@ -60,17 +59,18 @@ func TestTitleCollisionParksHoldOnSession(t *testing.T) {
 	moviesDir := t.TempDir()
 	sess := seedTitleSession(t, ripDir, "t00.mkv", "t01.mkv")
 
-	if _, err := acceptTitleIdx(c, sess, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}, 0); err != nil {
-		t.Fatalf("first title: %v", err)
+	if _, ok := acceptTitleIdx(c, sess, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}, 0).(MovedTitles); !ok {
+		t.Fatal("first title: want MovedTitles")
 	}
 
-	outcome, err := acceptTitleIdx(c, sess, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}, 1)
-	var ce move.CollisionError
-	if !errors.As(err, &ce) {
-		t.Fatalf("second title: want CollisionError, got %v", err)
+	res := acceptTitleIdx(c, sess, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}, 1)
+	held, ok := res.(Held)
+	if !ok {
+		t.Fatalf("second title: want Held, got %T", res)
 	}
-	if outcome != OutcomeCollision {
-		t.Fatalf("outcome %v, want OutcomeCollision", outcome)
+	var ce move.CollisionError
+	if !errors.As(held.Err, &ce) {
+		t.Fatalf("second title: want CollisionError, got %v", held.Err)
 	}
 
 	snap := sess.Snapshot()
@@ -107,16 +107,16 @@ func TestSecondCollidingTitleRefused(t *testing.T) {
 	sess := seedTitleSession(t, ripDir, "t00.mkv", "t01.mkv", "t02.mkv")
 	dirs := Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}
 
-	if _, err := acceptTitleIdx(c, sess, dirs, 0); err != nil {
-		t.Fatal(err)
+	if _, ok := acceptTitleIdx(c, sess, dirs, 0).(MovedTitles); !ok {
+		t.Fatal("first title: want MovedTitles")
 	}
-	if _, err := acceptTitleIdx(c, sess, dirs, 1); err == nil {
+	if _, ok := acceptTitleIdx(c, sess, dirs, 1).(Held); !ok {
 		t.Fatal("second title accepted without override, want a collision")
 	}
 
-	_, err := acceptTitleIdx(c, sess, dirs, 2)
-	if !errors.Is(err, ripressession.ErrQuestionPending) {
-		t.Fatalf("third title: want ErrQuestionPending, got %v", err)
+	parked, ok := acceptTitleIdx(c, sess, dirs, 2).(Refused)
+	if !ok || !errors.Is(parked.Err, ripressession.ErrQuestionPending) {
+		t.Fatalf("third title: want ErrQuestionPending, got %v", parked.Err)
 	}
 
 	snap := sess.Snapshot()
@@ -141,10 +141,10 @@ func TestResolveTitleCollisionOverrideAndDecline(t *testing.T) {
 	sess := seedTitleSession(t, ripDir, "t00.mkv", "t01.mkv")
 	dirs := Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}
 
-	if _, err := acceptTitleIdx(c, sess, dirs, 0); err != nil {
-		t.Fatal(err)
+	if _, ok := acceptTitleIdx(c, sess, dirs, 0).(MovedTitles); !ok {
+		t.Fatal("first title: want MovedTitles")
 	}
-	if _, err := acceptTitleIdx(c, sess, dirs, 1); err == nil {
+	if _, ok := acceptTitleIdx(c, sess, dirs, 1).(Held); !ok {
 		t.Fatal("want a collision")
 	}
 
@@ -163,7 +163,7 @@ func TestResolveTitleCollisionOverrideAndDecline(t *testing.T) {
 
 	// Re-accept, answer Override: the colliding file is replaced and the
 	// entry recorded.
-	if _, err := acceptTitleIdx(c, sess, dirs, 1); err == nil {
+	if _, ok := acceptTitleIdx(c, sess, dirs, 1).(Held); !ok {
 		t.Fatal("want a collision again")
 	}
 	res, err = c.ResolveCollision(sess, true, dirs)
@@ -208,16 +208,19 @@ func TestFullRipAcceptRefusedWhileHoldParked(t *testing.T) {
 	dirs := Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}
 	sess.SetMatch(&naming.Result{Provider: "tmdb", Title: "Solo Movie", Year: 2021})
 
-	if _, err := acceptTitleIdx(c, sess, dirs, 0); err != nil {
-		t.Fatal(err)
+	if _, ok := acceptTitleIdx(c, sess, dirs, 0).(MovedTitles); !ok {
+		t.Fatal("first title: want MovedTitles")
 	}
-	if _, err := acceptTitleIdx(c, sess, dirs, 1); err == nil {
+	if _, ok := acceptTitleIdx(c, sess, dirs, 1).(Held); !ok {
 		t.Fatal("want a collision")
 	}
 
-	_, _, err := c.Handle(sess, Request{}, dirs)
-	if !errors.Is(err, ripressession.ErrQuestionPending) {
-		t.Fatalf("full-rip accept: want ErrQuestionPending, got %v", err)
+	refused, ok := c.Handle(sess, Request{}, dirs).(Refused)
+	if !ok {
+		t.Fatalf("full-rip accept: want Refused, got %T", refused)
+	}
+	if !errors.Is(refused.Err, ripressession.ErrQuestionPending) {
+		t.Fatalf("full-rip accept: want ErrQuestionPending, got %v", refused.Err)
 	}
 	snap := sess.Snapshot()
 	if snap.Collision == nil || !snap.Titles[1].Collision {

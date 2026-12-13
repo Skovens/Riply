@@ -88,11 +88,11 @@ func NewCoordinator(ctx context.Context, lib *library.Store, sseMgr *sse.Manager
 // Handle processes an accept request against a session: a request naming a
 // title replaces the stored match; while the rip runs the request is
 // queued or (if already queued) replaces the queued request; on a complete
-// rip it executes immediately. The contract is "err decides": a non-nil
-// error is the answer and the outcome is ignored; with err == nil the
-// outcome (Queued/Updated/Executed) and the result are the whole answer,
-// mapped to a Reply in one place (ripcycle's acceptOutcome, ADR-0009).
-func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) (Outcome, *move.MoveResult, error) {
+// rip it executes immediately. The typed Result is the whole answer
+// (ADR-0013): the success-shaped variants map to a Reply in one place
+// (ripcycle's acceptOutcome, ADR-0009), every failure variant's Err crosses
+// the classifier untouched.
+func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) Result {
 	if req.Title != "" {
 		m := req.Result()
 		sess.SetMatch(&m)
@@ -100,14 +100,14 @@ func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) (Outcome,
 
 	match := sess.CurrentMatch()
 	if match == nil {
-		return OutcomeExecuted, nil, ErrNoNamingSuggestion
+		return Refused{Err: ErrNoNamingSuggestion}
 	}
 
 	switch sess.Status() {
 	case rs.StateAccepted:
-		return OutcomeExecuted, nil, ErrAlreadyAccepted
+		return Refused{Err: ErrAlreadyAccepted}
 	case rs.StateError:
-		return OutcomeExecuted, nil, ErrRipFailed
+		return Refused{Err: ErrRipFailed}
 	case rs.StateQueued:
 		// A second accept while the rip is still running must update the
 		// queued request, not move files out from under the ripper.
@@ -118,14 +118,14 @@ func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) (Outcome,
 				Episode: req.TvEpisode,
 			})
 		}
-		return OutcomeUpdated, nil, nil
+		return Queued{Updated: true}
 	case rs.StateRipping:
 		sess.QueueRequest(&rs.QueuedRequest{
 			Match:   sess.CurrentMatch(),
 			Season:  req.TvSeason,
 			Episode: req.TvEpisode,
 		})
-		return OutcomeQueued, nil, nil
+		return Queued{Updated: false}
 	}
 
 	// session state is complete — execute immediately. One Override
@@ -134,7 +134,7 @@ func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) (Outcome,
 	// on its Override answer) outranks a fresh accept — refusing beats
 	// silently superseding it (see GLOSSARY.md, Collision hold).
 	if snap := sess.Snapshot(); snap.Collision != nil {
-		return OutcomeExecuted, nil, rs.ErrQuestionPending
+		return Refused{Err: rs.ErrQuestionPending}
 	}
 	// Clear any pending accept first: a queued request that raced the
 	// completion is superseded by this explicit accept. Execute reads
@@ -154,10 +154,11 @@ func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) (Outcome,
 		if errors.As(err, &ce) {
 			// Execute parked the hold and published the event; the rip row
 			// keeps the Override question until ResolveCollision answers it.
-			return OutcomeCollision, nil, ce
+			return Held{Err: ce}
 		}
+		return Failed{Err: err}
 	}
-	return OutcomeExecuted, result, err
+	return Moved{Result: result}
 }
 
 // transferFailureKind classifies a failed Transfer for the verb that owns
@@ -348,23 +349,22 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 // goroutine. The outcome carries the decision — the caller switches on it
 // once and never re-derives the error taxonomy (ADR-0005):
 //
-//	OutcomeNotQueued — nothing was queued; nil, nil, nil.
-//	OutcomeExecuted — the accept ran; result carries the move result.
-//	OutcomeCollision — held Transfer; the popped request re-parks as the
+//	Moved — the accept ran; the result carries the move result.
+//	Held — held Transfer; the popped request re-parks as the
 //	  Collision hold with the Override question on the rip row (err is the
 //	  move.CollisionError).
-//	OutcomeBlocked — the fill-limit check refused and the session errored
+//	Blocked — the fill-limit check refused and the session errored
 //	  inside ExecuteQueued; the caller skips its completion bookkeeping.
-//	OutcomeFailed — canceled transfer or a failed move with no state
+//	Failed — canceled transfer or a failed move with no state
 //	  change; the queued request was dropped and completion proceeds as
 //	  if no accept had existed.
-func (c *Coordinator) ExecuteQueued(sess *rs.Session, dirs Dirs) (Outcome, *move.MoveResult, error) {
+func (c *Coordinator) ExecuteQueued(sess *rs.Session, dirs Dirs) Result {
 	if snap := sess.Snapshot(); snap.Collision != nil {
 		// A parked Override question outranks auto-execution: the user owns
 		// the hold until they answer it. The queue never stalls on it — the
 		// question stays on the rip row and completion proceeds.
 		logger.Info("Queued accept deferred to a parked Override question", "id", sess.ID)
-		return OutcomeNotQueued, nil, nil
+		return NotQueued{}
 	}
 	// Take-first: popping the request before the move is the record's
 	// "queued request is authoritative at execution time" contract (the
@@ -376,7 +376,7 @@ func (c *Coordinator) ExecuteQueued(sess *rs.Session, dirs Dirs) (Outcome, *move
 		if dropped {
 			logger.Warn("Dropped queued accept with no stored match", "id", sess.ID)
 		}
-		return OutcomeNotQueued, nil, nil
+		return NotQueued{}
 	}
 	logger.Info("Auto-executing queued accept", "id", sess.ID, "title", pa.Match.Title, "year", pa.Match.Year)
 
@@ -390,17 +390,17 @@ func (c *Coordinator) ExecuteQueued(sess *rs.Session, dirs Dirs) (Outcome, *move
 		// re-parked from the record's match) with the Override question on
 		// the rip row, while the ripping queue moves on and the drive
 		// ejects (the caller's hook).
-		return OutcomeCollision, nil, ce
+		return Held{Err: ce}
 	}
 	if err != nil {
 		var fle FillLimitError
 		if errors.As(err, &fle) {
 			sess.Fail(fle.Error())
-			return OutcomeBlocked, result, err
+			return Blocked{Err: err}
 		}
-		return OutcomeFailed, result, err
+		return Failed{Err: err}
 	}
-	return OutcomeExecuted, result, nil
+	return Moved{Result: result}
 }
 
 // ExecuteTitle accepts a single title from a multi-title rip: fill limit,
@@ -408,18 +408,18 @@ func (c *Coordinator) ExecuteQueued(sess *rs.Session, dirs Dirs) (Outcome, *move
 // re-picks by name/size heuristics), record it as a Ripped (title) entry,
 // and auto-eject when this was the last pending title.
 //
-// The outcome decides (the typed outcome union, ADR-0005): OutcomeExecuted
-// on success, OutcomeCollision when the move was refused and the Collision
-// hold parked on the session — the Override question renders on the
-// title's row until ResolveCollision answers it. A fill-limit failure
-// leaves the title row marked "accepting" (the caller answers 507 and the
-// row is retried); a canceled transfer or a refused move returns the row
-// to pending; a failed move marks the row errored; the session is marked
-// accepted once every title has landed.
-func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs) (Outcome, *move.MoveTitlesResult, error) {
+// The typed Result decides (the sum, ADR-0013): MovedTitles on success,
+// Held when the move was refused and the Collision hold parked on the
+// session — the Override question renders on the title's row until
+// ResolveCollision answers it. A fill-limit failure leaves the title row
+// marked "accepting" (the caller answers 507 and the row is retried); a
+// canceled transfer or a refused move returns the row to pending; a
+// failed move marks the row errored; the session is marked accepted once
+// every title has landed.
+func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs) Result {
 	idx, title, err := sess.FindPendingTitle(req.Index, req.TitleName)
 	if err != nil {
-		return OutcomeFailed, nil, err
+		return Refused{Err: err}
 	}
 
 	year := req.Year
@@ -450,9 +450,8 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 	logger.Info("Accepting title", "title", req.TitleName, "rip_id", sess.ID)
 
 	// Serialise against concurrent accepts on this session (see Execute).
-	var outcome Outcome
 	var result *move.MoveTitlesResult
-	var execErr error
+	var res Result
 	sess.WithAcceptLock(func() {
 		// Move exactly the selected title's source file. The single signal
 		// here is the request's explicit season.
@@ -490,18 +489,24 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 		}); fail != nil {
 			switch fail.kind {
 			case fillLimited:
-				outcome, execErr = OutcomeFailed, fail.err
+				res = Failed{Err: fail.err}
 			case transferCanceled:
 				// Nothing landed: the title row stays pending, retriable.
 				sess.ResetTitle(idx)
-				outcome, execErr = OutcomeFailed, fail.err
+				res = Failed{Err: fail.err}
 			case transferCollision:
 				sess.ResetTitle(idx)
-				outcome, execErr = OutcomeCollision, fail.err
+				var ce move.CollisionError
+				if errors.As(fail.err, &ce) {
+					res = Held{Err: fail.err}
+				} else {
+					// the park was refused (the record's ErrQuestionPending)
+					res = Refused{Err: fail.err}
+				}
 			default: // moveFailed
 				logger.Error("Move failed", "title", req.TitleName, "error", fail.err)
 				sess.TitleFailed(idx, fail.err.Error())
-				outcome, execErr = OutcomeFailed, fail.err
+				res = Failed{Err: fail.err}
 			}
 			return
 		}
@@ -532,9 +537,9 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 			c.afterAccept(sess.DrivePath, sess.DiscName)
 		}
 
-		outcome = OutcomeExecuted
+		res = MovedTitles{Result: result}
 	})
-	return outcome, result, execErr
+	return res
 }
 
 // UndoQueued cancels a queued accept for a rip that is still in progress.
@@ -695,17 +700,17 @@ func (c *Coordinator) ResolveCollision(sess *rs.Session, override bool, dirs Dir
 		// stored position, replacing the colliding file. The held request
 		// was coherent when it parked, so no re-validation; the title hold
 		// moves with the title's own match, which may be unset.
-		_, result, err := c.ExecuteTitle(sess, TitleRequest{
+		mt, ok := c.ExecuteTitle(sess, TitleRequest{
 			Index:     new(h.TitleIndex),
 			TitleName: h.TitleName,
 			TvSeason:  h.Request.Season,
 			TvEpisode: h.Request.Episode,
 			Override:  true,
-		}, dirs)
-		if err != nil {
-			return nil, err
+		}, dirs).(MovedTitles)
+		if !ok {
+			return nil, fmt.Errorf("accept: title re-run answered %T, want MovedTitles", mt)
 		}
-		return &move.MoveResult{Destination: result.Dest, Success: true}, nil
+		return &move.MoveResult{Destination: mt.Result.Dest, Success: true}, nil
 	}
 	result, err := c.Execute(sess, Signals{Season: h.Request.Season, Episode: h.Request.Episode, Override: true}, dirs)
 	if err != nil {
