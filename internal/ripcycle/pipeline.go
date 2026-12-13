@@ -52,8 +52,8 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 	c.wg.Add(1)
 	c.ripMu.Unlock()
 
-	// Update drive state
-	c.scanner.UpdateState(drivePath, drive.StateRipping, discName)
+	// The scanner owns the transition: the drive card flips to ripping.
+	c.scanner.MarkRipping(drivePath, discName)
 
 	// Build the output directory: canonical_name if set (manual naming),
 	// otherwise the disc name (MakeMKV v2.0.0 refuses to overwrite existing
@@ -160,14 +160,14 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 
 		if failed {
 			logger.Warn("Rip failed", "drive", drivePath, "error", errMsg)
-			c.scanner.UpdateState(drivePath, drive.StateError, session.DiscName)
+			c.scanner.MarkRipEnded(drivePath, drive.RipFailed, session.DiscName)
 			c.sse.Publish(sse.Event{Type: "rip_failed", Drive: drivePath, Message: fmt.Sprintf("Rip failed: %s", errMsg)})
 			return
 		}
 
 		if cancelled {
 			logger.Info("Rip cancelled", "drive", drivePath)
-			c.scanner.UpdateState(drivePath, drive.StateReady, session.DiscName)
+			c.scanner.MarkRipEnded(drivePath, drive.RipCanceled, session.DiscName)
 			c.sse.Publish(sse.Event{Type: "rip_cancelled", Drive: drivePath, Message: "Rip cancelled"})
 			return
 		}
@@ -283,8 +283,8 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 			logger.Warn("Queued accept failed; keeping completion bookkeeping", "id", session.ID, "error", res.Err)
 		}
 
-		// Update drive state
-		c.scanner.UpdateState(drivePath, drive.StateComplete, discName)
+		// The scanner owns the transition (eject-during-rip drops it).
+		c.scanner.MarkRipEnded(drivePath, drive.RipComplete, discName)
 		ripCounter.Accepted()
 
 		c.sse.Publish(sse.Event{

@@ -134,24 +134,24 @@ func TestPollerPlainEjectInsertFlow(t *testing.T) {
 	}
 }
 
-// M5: the API eject path writes UpdateState(StateNoDisc) directly (handleEject)
-// before the poller's DiscEjected tick lands — the NoDisc write itself must
-// clear presence so the rip consumer's late Complete (the 15s cancel-wait
+// M5: the API eject path calls MarkEjected directly (ejectDrive) before the
+// poller's DiscEjected tick lands — the eject itself must
+// clear presence so the rip consumer's late end (the 15s cancel-wait
 // timeout makes this window real) is dropped.
-func TestUpdateStateNoDiscThenLateCompleteDropped(t *testing.T) {
+func TestMarkEjectedThenLateRipEndedDropped(t *testing.T) {
 	s := New()
 	s.ApplyEvent(DiscEvent{EventType: DriveDiscovered, Path: "/dev/sr0"})
 	s.ApplyEvent(DiscEvent{EventType: DiscInserted, Path: "/dev/sr0"})
-	s.UpdateState("/dev/sr0", StateRipping, "Disc")
+	s.MarkRipping("/dev/sr0", "Disc")
 
-	// handleEject's write, pre-poller.
-	s.UpdateState("/dev/sr0", StateNoDisc, "")
+	// ejectDrive's write, pre-poller.
+	s.MarkEjected("/dev/sr0")
 	d, _ := s.Snapshot("/dev/sr0")
 	if d.HasDisc {
-		t.Fatal("HasDisc still true after UpdateState(StateNoDisc)")
+		t.Fatal("HasDisc still true after MarkEjected")
 	}
 
-	s.UpdateState("/dev/sr0", StateComplete, "Ghost Disc")
+	s.MarkRipEnded("/dev/sr0", RipComplete, "Ghost Disc")
 	d, _ = s.Snapshot("/dev/sr0")
 	if d.State != StateNoDisc {
 		t.Errorf("state = %s, want no_disc (late complete dropped)", d.State)
@@ -164,7 +164,7 @@ func TestBeginLoadingRefusesWhileRipping(t *testing.T) {
 	s := New()
 	s.ApplyEvent(DiscEvent{EventType: DriveDiscovered, Path: "/dev/sr0"})
 	s.ApplyEvent(DiscEvent{EventType: DiscInserted, Path: "/dev/sr0"})
-	s.UpdateState("/dev/sr0", StateRipping, "Disc")
+	s.MarkRipping("/dev/sr0", "Disc")
 
 	if s.BeginLoading("/dev/sr0") {
 		t.Fatal("BeginLoading accepted while ripping, want refusal")
@@ -198,7 +198,9 @@ func TestHandleEventInsertWhileReadyClearsStaleName(t *testing.T) {
 	s := New()
 	s.ApplyEvent(DiscEvent{EventType: DriveDiscovered, Path: "/dev/sr0"})
 	s.ApplyEvent(DiscEvent{EventType: DiscInserted, Path: "/dev/sr0"})
-	s.UpdateState("/dev/sr0", StateReady, "Old Disc")
+	if !s.CommitReady("/dev/sr0", "Old Disc", s.InsertGeneration("/dev/sr0")) {
+		t.Fatal("CommitReady refused, want success")
+	}
 
 	// Hotswap insert arrives while still Ready with the old name.
 	s.ApplyEvent(DiscEvent{EventType: DiscInserted, Path: "/dev/sr0"})
@@ -220,7 +222,7 @@ func TestHandleEventInsertWhileRippingKeepsState(t *testing.T) {
 	s := New()
 	s.ApplyEvent(DiscEvent{EventType: DriveDiscovered, Path: "/dev/sr0"})
 	s.ApplyEvent(DiscEvent{EventType: DiscInserted, Path: "/dev/sr0"})
-	s.UpdateState("/dev/sr0", StateRipping, "Rip Disc")
+	s.MarkRipping("/dev/sr0", "Rip Disc")
 
 	s.ApplyEvent(DiscEvent{EventType: DiscInserted, Path: "/dev/sr0"})
 
@@ -230,20 +232,20 @@ func TestHandleEventInsertWhileRippingKeepsState(t *testing.T) {
 	}
 }
 
-// M5: the rip consumer's late Complete write onto a drive the poller already
+// M5: the rip consumer's late RipComplete onto a drive the poller already
 // flipped to no_disc (eject during rip) must be dropped, not resurrect a
 // phantom complete card.
-func TestUpdateStateCompleteDroppedWhenNoDisc(t *testing.T) {
+func TestMarkRipEndedCompleteDroppedWhenNoDisc(t *testing.T) {
 	s := New()
 	s.ApplyEvent(DiscEvent{EventType: DriveDiscovered, Path: "/dev/sr0"})
 	s.ApplyEvent(DiscEvent{EventType: DiscInserted, Path: "/dev/sr0"})
-	s.UpdateState("/dev/sr0", StateRipping, "Disc")
+	s.MarkRipping("/dev/sr0", "Disc")
 
 	// Poller ejects mid-rip.
 	s.ApplyEvent(DiscEvent{EventType: DiscEjected, Path: "/dev/sr0"})
 
 	// Rip consumer finishes and writes Complete — must be refused.
-	s.UpdateState("/dev/sr0", StateComplete, "Ghost Disc")
+	s.MarkRipEnded("/dev/sr0", RipComplete, "Ghost Disc")
 
 	d, _ := s.Snapshot("/dev/sr0")
 	if d.State != StateNoDisc {
@@ -255,12 +257,12 @@ func TestUpdateStateCompleteDroppedWhenNoDisc(t *testing.T) {
 }
 
 // Normal completion (disc still present) still lands.
-func TestUpdateStateCompleteLandsWithDiscPresent(t *testing.T) {
+func TestMarkRipEndedCompleteLandsWithDiscPresent(t *testing.T) {
 	s := New()
 	s.ApplyEvent(DiscEvent{EventType: DriveDiscovered, Path: "/dev/sr0"})
 	s.ApplyEvent(DiscEvent{EventType: DiscInserted, Path: "/dev/sr0"})
-	s.UpdateState("/dev/sr0", StateRipping, "Disc")
-	s.UpdateState("/dev/sr0", StateComplete, "Disc")
+	s.MarkRipping("/dev/sr0", "Disc")
+	s.MarkRipEnded("/dev/sr0", RipComplete, "Disc")
 
 	d, _ := s.Snapshot("/dev/sr0")
 	if d.State != StateComplete {

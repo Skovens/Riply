@@ -14,7 +14,7 @@ import (
 // TestEjectSuccess ejects a ready drive: scanner flips to no_disc.
 func TestEjectSuccess(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	if _, err := tc.cycle.Apply(context.Background(), Eject{DrivePath: "/dev/sr0"}); err != nil {
 		t.Fatalf("eject: %v", err)
@@ -30,7 +30,7 @@ func TestEjectCancelsActiveRip(t *testing.T) {
 	block := make(chan struct{})
 	defer close(block)
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv", block: block})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	id := startRip(t, tc)
 
@@ -49,7 +49,7 @@ func TestEjectCancelsActiveRip(t *testing.T) {
 func TestCancelRipLifecycle(t *testing.T) {
 	block := make(chan struct{})
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv", block: block})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	if _, err := tc.cycle.Apply(context.Background(), CancelRip{Rip: 99}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing id error = %v, want ErrNotFound", err)
@@ -81,7 +81,7 @@ func TestStartRipFailurePaths(t *testing.T) {
 	}
 
 	// newTestCycle leaves the drive Ready (disc inserted, no name).
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 	startRip(t, tc)
 	if _, err := tc.cycle.Apply(context.Background(), StartRip{DrivePath: "/dev/sr0"}); !errors.Is(err, ErrNoDiscReady) {
 		t.Fatalf("busy drive error = %v, want ErrNoDiscReady", err)
@@ -97,7 +97,7 @@ func TestStartRipFailurePaths(t *testing.T) {
 func TestListRipsShape(t *testing.T) {
 	block := make(chan struct{})
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv", block: block})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	id := startRip(t, tc)
 

@@ -78,7 +78,7 @@ func (c *Cycle) ejectDrive(ctx context.Context, drivePath string) error {
 		return err
 	}
 
-	c.scanner.UpdateState(drivePath, drive.StateNoDisc, "")
+	c.scanner.MarkEjected(drivePath)
 	c.sse.Publish(sse.Event{
 		Type:    "drive_ejected",
 		Drive:   drivePath,

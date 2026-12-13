@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"riply/internal/drive"
 )
 
 // unavailableRipper always reports unavailable (simulates missing MakeMKV).
@@ -47,7 +45,7 @@ func TestHandleStartRipUnknownDrive404(t *testing.T) {
 
 func TestHandleToggles(t *testing.T) {
 	s, scanner := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-	scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	scanner.CommitReady("/dev/sr0", "DISC", scanner.InsertGeneration("/dev/sr0"))
 
 	if rec := doJSON(t, s, http.MethodPut, "/api/drives/0/auto-naming", map[string]any{"enabled": false}); rec.Code != http.StatusOK {
 		t.Fatalf("auto-naming = %d %s", rec.Code, rec.Body.String())

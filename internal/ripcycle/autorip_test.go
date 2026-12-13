@@ -16,7 +16,7 @@ import (
 // the re-rip guard records the disc.
 func TestAutoEjectAfterQueuedAccept(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "Inception")
+	tc.scanner.CommitReady("/dev/sr0", "Inception", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	tc.cycle.positions.SetMatch("/dev/sr0", naming.Result{Title: "Inception", Year: 2010, IsTV: false})
 
@@ -46,7 +46,7 @@ func TestAutoEjectAfterQueuedAccept(t *testing.T) {
 // Autorip disabled: no auto-eject after accept.
 func TestAutoRipDisabledSkipsEject(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "Inception")
+	tc.scanner.CommitReady("/dev/sr0", "Inception", tc.scanner.InsertGeneration("/dev/sr0"))
 	tc.scanner.SetDrivePlan("/dev/sr0", drive.DrivePlan{AutoRip: new(false)})
 
 	tc.cycle.positions.SetMatch("/dev/sr0", naming.Result{Title: "Inception", Year: 2010, IsTV: false})
@@ -70,7 +70,7 @@ func TestAutoRipDisabledSkipsEject(t *testing.T) {
 // A ready drive with autorip enabled after the first manual rip auto-rips.
 func TestMaybeStartAutoRip(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 	tc.cycle.manualRipStarted.Store(true)
 
 	tc.cycle.maybeStartAutoRip("/dev/sr0", "DISC")
@@ -89,7 +89,7 @@ func TestMaybeStartAutoRip(t *testing.T) {
 // Autorip disabled per drive: no rip starts.
 func TestMaybeStartAutoRipDisabled(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 	tc.scanner.SetDrivePlan("/dev/sr0", drive.DrivePlan{AutoRip: new(false)})
 	tc.cycle.manualRipStarted.Store(true)
 
@@ -105,7 +105,7 @@ func TestMaybeStartAutoRipDisabled(t *testing.T) {
 // again, and the guard entry is consumed on the hit.
 func TestMaybeStartAutoRipSameDiscGuard(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	tc.cycle.mu.Lock()
 	tc.cycle.lastAutoEjectedDisc["/dev/sr0"] = "DISC"
@@ -140,7 +140,7 @@ func assertRipCount(c *Cycle, want int) error {
 // a disc that was already in the tray at startup.
 func TestMaybeStartAutoRipBlockedBeforeManualRip(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	// manualRipStarted is false (zero value) — autorip must not start.
 	tc.cycle.maybeStartAutoRip("/dev/sr0", "DISC")
@@ -154,14 +154,14 @@ func TestMaybeStartAutoRipBlockedBeforeManualRip(t *testing.T) {
 // The first manual rip enables autorip for later inserts.
 func TestManualRipEnablesAutorip(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	// First: manual rip.
 	id := startRip(t, tc)
 	waitDone(tc.cycle, id, 5*time.Second)
 
 	// Now: simulate a new disc insert with autorip enabled.
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC2")
+	tc.scanner.CommitReady("/dev/sr0", "DISC2", tc.scanner.InsertGeneration("/dev/sr0"))
 	tc.cycle.maybeStartAutoRip("/dev/sr0", "DISC2")
 
 	// The auto-started second rip completes in ~1 ms; wait for its goroutine
@@ -178,7 +178,7 @@ func TestManualRipEnablesAutorip(t *testing.T) {
 // explicit TV position into the queued accept (ADR-0001).
 func TestDriveAcceptConsumedAtRipStart(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	rep, err := tc.cycle.Apply(context.Background(), AcceptDrive{DrivePath: "/dev/sr0", Req: accept.Request{
 		Title: "KLOVN", IsTV: true, TvSeason: 2, TvEpisode: 5,
