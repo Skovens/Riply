@@ -83,6 +83,18 @@
           "provider": "tmdb",
           "ext_id": "27205"
         },
+        "search_seed": {
+          "title": "Show",
+          "results": [
+            {
+              "provider": "tmdb",
+              "ext_id": "7",
+              "title": "Show",
+              "year": 2020,
+              "poster": "http://p/1.jpg"
+            }
+          ]
+        },
         "media_type": "tv",
         "disc_info": {
           "kind": "named",
@@ -132,7 +144,19 @@
             "tv_episode": 1,
             "state": "pending"
           }
-        ]
+        ],
+        "search_seed": {
+          "title": "Inception",
+          "results": [
+            {
+              "provider": "tmdb",
+              "ext_id": "27205",
+              "title": "Inception",
+              "year": 2010,
+              "poster": "http://p/1.jpg"
+            }
+          ]
+        }
       }
     ],
     "status": {

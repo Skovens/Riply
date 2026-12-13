@@ -46,6 +46,29 @@ test('the wire event shape feeds the store without loss', () => {
   assert.equal(p.title_total, wire.event.progress.title_total);
 });
 
+test('the wire search seed feeds the store: no re-derived fallbacks', () => {
+  const store = createStore();
+  const effects = [];
+  store.subscribe((s, e) => effects.push(...e));
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', wire.view, f.seq);
+
+  // drive seed: the View's title and pre-selected result cross as-is
+  store.dispatchIntent('search.open', { mode: 'drive', driveIndex: 0 });
+  let search = store.state().search;
+  assert.equal(search.title, wire.view.drives[0].search_seed.title);
+  assert.deepEqual(search.results, wire.view.drives[0].search_seed.results);
+  store.dispatchIntent('search.close');
+
+  // rip seed: same, via the rip row
+  const ripRow = wire.view.rips[0];
+  store.dispatchIntent('search.open', { mode: 'rip', ripId: ripRow.id });
+  search = store.state().search;
+  assert.equal(search.title, ripRow.search_seed.title);
+  assert.deepEqual(search.results, ripRow.search_seed.results);
+});
+
 test('the wire view shape renders through the pure renderers', () => {
   // renderers imported lazily to fail with a clear message on drift
   const st = {

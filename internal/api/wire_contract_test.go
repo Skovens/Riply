@@ -9,7 +9,7 @@ import (
 	"riply/internal/drive"
 	"riply/internal/naming"
 	"riply/internal/ripcycle"
-	"riply/internal/ripressession"
+	rs "riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
@@ -67,8 +67,12 @@ func TestWireContract(t *testing.T) {
 			Kind: "named", Title: "Show", Year: 2020, Raw: "SHOW",
 			Action: "undo_accept", Poster: "http://p/1.jpg",
 		},
+		SearchSeed: &ripcycle.SearchSeed{
+			Title:   "Show",
+			Results: []ripcycle.SearchMatch{{Provider: "tmdb", ExtID: "7", Title: "Show", Year: 2020, Poster: "http://p/1.jpg"}},
+		},
 	}
-	title := &ripressession.Title{
+	title := &rs.Title{
 		SourceFile: "SHOW_t03.mkv", SizeMB: 4200.5, IsMainFile: true,
 		AcceptedName: "Show", Year: 2020, Match: &match,
 		ProposedDestination: "/lib/Show (2020)/Season 2/Show S02E01.mkv",
@@ -76,7 +80,10 @@ func TestWireContract(t *testing.T) {
 	}
 	view := viewResponse{
 		Drives: []ripcycle.DriveRow{driveRow},
-		Rips:   []ripcycle.RipRow{{ID: 12, DrivePath: "/dev/sr0", DiscName: "SHOW", State: "complete", MediaType: "tv", Match: &match, Titles: []*ripressession.Title{title}}},
+		Rips: []ripcycle.RipRow{{
+			Snapshot:   rs.Snapshot{ID: 12, DrivePath: "/dev/sr0", DiscName: "SHOW", State: "complete", MediaType: "tv", Match: &match, Titles: []*rs.Title{title}},
+			SearchSeed: &ripcycle.SearchSeed{Title: "Inception", Results: []ripcycle.SearchMatch{{Provider: "tmdb", ExtID: "27205", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg"}}},
+		}},
 		Status: statusResponse{Version: "0.0.1-dev", MakemkvAvailable: true, MakemkvVersion: "17.0"},
 	}
 
