@@ -298,37 +298,29 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 	sess.MarkAccepted(result.Destination)
 
 	// Record the moved files as Ripped (title) entries before the event so
-	// SSE consumers reading the library see the Accept complete.
-	movedAt := time.Now().UTC().Format(time.RFC3339)
+	// SSE consumers reading the library see the Accept complete. The base
+	// entry is the landing's identity; recordLanding turns it into one
+	// entry per landed file.
 	base := library.Entry{
-		DiscName:   sess.DiscName,
-		DiscHash:   sess.DiscHash,
 		Title:      match.Title,
 		Year:       match.Year,
 		Provider:   match.Provider,
 		ProviderID: match.MatchID(),
 		TMDBID:     match.ID,
-		MovedAt:    movedAt,
+		MediaType:  string(d.Kind),
+		Season:     tvSeason,
+		Episode:    tvEpisode,
 	}
+	files := []entryFile{{Path: result.MainFile, Episode: tvEpisode}}
 	if len(result.Episodes) > 0 {
 		// N1: a TV move landed one file per episode; record each so the
 		// series next-up advances over all of them.
+		files = files[:0]
 		for _, me := range result.Episodes {
-			e := base
-			e.OutputPath = me.Path
-			e.MediaType = "tv"
-			e.Season = tvSeason
-			e.Episode = me.Episode
-			c.recordEntry(e)
+			files = append(files, entryFile{Path: me.Path, Episode: me.Episode})
 		}
-	} else {
-		e := base
-		e.OutputPath = result.MainFile
-		e.MediaType = string(d.Kind)
-		e.Season = tvSeason
-		e.Episode = tvEpisode
-		c.recordEntry(e)
 	}
+	c.recordLanding(sess, base, files)
 
 	logger.Info("Moved to", "destination", result.Destination, "media_type", string(d.Kind), "season", tvSeason, "episode", tvEpisode)
 
@@ -515,10 +507,9 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 		// The per-title media type is placement's one-question seam: the
 		// request's explicit season is the only signal there.
 		mediaType := string(placement.TitleKind(req.TvSeason))
-		c.recordEntry(library.Entry{
-			OutputPath: result.Dest,
-			DiscName:   sess.DiscName,
-			DiscHash:   sess.DiscHash,
+		// The base entry is the landing's identity; recordLanding owns the
+		// record's disc facts and the per-file fields.
+		c.recordLanding(sess, library.Entry{
 			Title:      recordTitle,
 			Year:       year,
 			MediaType:  mediaType,
@@ -527,8 +518,7 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 			Provider:   entryProvider,
 			ProviderID: entryMatchID,
 			TMDBID:     entryTMDBID,
-			MovedAt:    time.Now().UTC().Format(time.RFC3339),
-		})
+		}, []entryFile{{Path: result.Dest, Episode: req.TvEpisode}})
 
 		logger.Info("Moved title to", "destination", result.Dest)
 		if allAccepted {
@@ -549,6 +539,33 @@ func (c *Coordinator) UndoQueued(sess *rs.Session) error {
 	}
 	logger.Info("Undo accept", "id", sess.ID, "message", "queued accept cancelled")
 	return nil
+}
+
+// entryFile is one landed file that becomes a library entry. Episode > 0
+// overrides the base entry's episode for that file (a whole-rip TV move
+// lands every episode with its own number).
+type entryFile struct {
+	Path    string
+	Episode int
+}
+
+// recordLanding turns a move's landed files into Ripped (title) entries —
+// one entry per file — from a base entry carrying the landing's identity.
+// It owns the record's disc facts and the shared fields both accept verbs
+// previously re-assembled per call; recordEntry enforces the hidden
+// invariants (source "rip", absolute path, CreatedAt).
+func (c *Coordinator) recordLanding(sess *rs.Session, e library.Entry, files []entryFile) {
+	e.DiscName = sess.DiscName
+	e.DiscHash = sess.DiscHash
+	e.MovedAt = time.Now().UTC().Format(time.RFC3339)
+	for _, f := range files {
+		landed := e
+		landed.OutputPath = f.Path
+		if f.Episode != 0 {
+			landed.Episode = f.Episode
+		}
+		c.recordEntry(landed)
+	}
 }
 
 // recordEntry persists one moved file. Recording failures are logged and
