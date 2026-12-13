@@ -198,7 +198,7 @@ func newSeqServer(t *testing.T) (*Server, *library.Store, *drive.Scanner, *sse.M
 	scanner := drive.New()
 	scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DriveDiscovered, Path: "/dev/sr9"})
 	scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DiscInserted, Path: "/dev/sr9"})
-	scanner.UpdateState("/dev/sr9", drive.StateReady, "KLOVN")
+	scanner.CommitReady("/dev/sr9", "KLOVN", scanner.InsertGeneration("/dev/sr9"))
 	sseMgr := sse.New()
 	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), scanner, nil, nil, sseMgr, &metrics.Metrics{}, st, scanEngineFor(st, sseMgr))
 	return s, st, scanner, sseMgr

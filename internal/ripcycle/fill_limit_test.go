@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"riply/internal/drive"
 	"riply/internal/move"
 )
 
@@ -43,7 +42,7 @@ func TestTempFillLimitBlocksRip(t *testing.T) {
 		return 1000, 100, nil // 90% used
 	}
 	tc.cfgSnap.TempFillLimit = 80
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	sub := tc.cycle.sse.Subscribe()
 	defer tc.cycle.sse.Unsubscribe(sub)
@@ -78,7 +77,7 @@ func TestTempFillLimitZeroDisables(t *testing.T) {
 		return 1000, 1, nil // 99.9% used
 	}
 	tc.cfgSnap.TempFillLimit = 0
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	if _, err := tc.cycle.startRipForPath("/dev/sr0"); err != nil {
 		t.Fatalf("rip blocked despite disabled check: %v", err)
@@ -113,7 +112,7 @@ func TestFillLimitUnknownUsageProceeds(t *testing.T) {
 		return 0, 0, fmt.Errorf("statfs unavailable")
 	}
 	tc.cfgSnap.TempFillLimit = 80
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	if _, err := tc.cycle.startRipForPath("/dev/sr0"); err != nil {
 		t.Fatalf("rip blocked on unknown usage: %v", err)
@@ -131,7 +130,7 @@ func TestBlockedRipNeverRegistersWithShutdown(t *testing.T) {
 		return 1000, 100, nil // 90% used
 	}
 	tc.cfgSnap.TempFillLimit = 80
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "DISC")
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	if _, err := tc.cycle.startRipForPath("/dev/sr0"); err == nil {
 		t.Fatal("expected fill-limit block")

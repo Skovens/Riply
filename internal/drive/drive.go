@@ -178,11 +178,56 @@ func (s *Scanner) Snapshot(path string) (Drive, bool) {
 	return *d, true
 }
 
-// UpdateState updates the state of a drive.
-// M5 guard: a drive whose disc is gone (poller DiscEjected, or API eject via
-// UpdateState(StateNoDisc)) must not be written Complete/Ready by the late
-// rip consumer — the disc is gone; the name would be fiction.
-func (s *Scanner) UpdateState(path string, state State, discName string) {
+// RipOutcome is the closed set of ways a rip can end. The scanner owns the
+// outcome → state mapping and the eject-during-rip drop rule; ripcycle
+// never writes a raw state.
+type RipOutcome string
+
+const (
+	RipFailed   RipOutcome = "failed"
+	RipCanceled RipOutcome = "canceled"
+	RipComplete RipOutcome = "complete"
+)
+
+// MarkRipping transitions the drive into StateRipping: the rip pipeline's
+// start write. The intent-named face of the rip lifecycle's transitions.
+func (s *Scanner) MarkRipping(path, discName string) {
+	s.updateState(path, StateRipping, discName)
+}
+
+// MarkRipEnded applies a rip's outcome to the drive. RipFailed lands
+// StateError, RipCanceled returns the drive to StateReady, RipComplete
+// lands StateComplete — all three dropped when the disc is gone (M5: the
+// late rip consumer must not write a ghost card after the poller or an
+// API eject cleared the drive).
+func (s *Scanner) MarkRipEnded(path string, outcome RipOutcome, discName string) {
+	var state State
+	switch outcome {
+	case RipFailed:
+		state = StateError
+	case RipCanceled:
+		state = StateReady
+	case RipComplete:
+		state = StateComplete
+	default:
+		logger.Error("MarkRipEnded: unknown outcome", "path", path, "outcome", outcome)
+		return
+	}
+	s.updateState(path, state, discName)
+}
+
+// MarkEjected clears the drive after a physical eject (the Eject command
+// and the auto-eject path): StateNoDisc, presence and name wiped, mirroring
+// the poller's DiscEjected handling before its next tick lands.
+func (s *Scanner) MarkEjected(path string) {
+	s.updateState(path, StateNoDisc, "")
+}
+
+// updateState is the transitions' single write; unexported so no caller can
+// set an arbitrary state. M5 guard: a drive whose disc is gone must not be
+// written Complete/Ready by the late rip consumer — the disc is gone; the
+// name would be fiction.
+func (s *Scanner) updateState(path string, state State, discName string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, ok := s.drives[path]
@@ -195,7 +240,7 @@ func (s *Scanner) UpdateState(path string, state State, discName string) {
 			"path", path, "attempted_state", state)
 		return
 	}
-	logger.Info("UpdateState", "path", path, "state", state, "disc_name", discName, "previous_state", d.State)
+	logger.Info("Drive state updated", "path", path, "state", state, "disc_name", discName, "previous_state", d.State)
 	if state == StateNoDisc {
 		d.State = state
 		d.HasDisc = false

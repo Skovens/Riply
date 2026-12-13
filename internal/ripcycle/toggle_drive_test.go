@@ -12,7 +12,7 @@ import (
 // theirs, and the reply is Done.
 func TestToggleDrivePlanLandsOnScanner(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "Inception")
+	tc.scanner.CommitReady("/dev/sr0", "Inception", tc.scanner.InsertGeneration("/dev/sr0"))
 	before := findDrive(t, tc, "/dev/sr0")
 
 	rep, err := tc.cycle.Apply(context.Background(), ToggleDrivePlan{
@@ -43,7 +43,7 @@ func TestToggleDrivePlanLandsOnScanner(t *testing.T) {
 // nil plan changes nothing.
 func TestToggleDrivePlanNilOnlyIsNoOp(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
-	tc.scanner.UpdateState("/dev/sr0", drive.StateReady, "Inception")
+	tc.scanner.CommitReady("/dev/sr0", "Inception", tc.scanner.InsertGeneration("/dev/sr0"))
 	before := findDrive(t, tc, "/dev/sr0")
 
 	if _, err := tc.cycle.Apply(context.Background(), ToggleDrivePlan{DrivePath: "/dev/sr0"}); err != nil {
