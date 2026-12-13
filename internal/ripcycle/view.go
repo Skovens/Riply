@@ -10,11 +10,38 @@ import (
 	"riply/internal/library"
 	"riply/internal/naming"
 	"riply/internal/placement"
-	"riply/internal/ripressession"
+	rs "riply/internal/ripressession"
 )
 
-// RipRow is one /api/rips entry — the session snapshot is the wire shape.
-type RipRow = ripressession.Snapshot
+// RipRow is one /api/rips entry: the session snapshot inlines unchanged,
+// plus the row's SearchSeed — a computed display field the record itself
+// does not carry (the last-rip fallback is a View fact). The rs alias is
+// deliberate: under the local dev jail the bare package name fails to
+// bind in rewritten files (PR #151 notes).
+type RipRow struct {
+	rs.Snapshot
+	SearchSeed *SearchSeed `json:"search_seed,omitempty"`
+}
+
+// SearchMatch is the single pre-selected result a seed can carry: the
+// identity the seed's fallback resolved to.
+type SearchMatch struct {
+	Provider string `json:"provider"`
+	ExtID    string `json:"ext_id"`
+	Title    string `json:"title"`
+	Year     int    `json:"year,omitempty"`
+	Poster   string `json:"poster,omitempty"`
+}
+
+// SearchSeed answers "what should the search box say" for one row: the
+// display title and, when a match backs it, the pre-selected result. The
+// fallback order is decided here, once — active rip's match → canonical
+// match → disc name → last rip → "Movie" — so the frontend reads the seed
+// instead of re-deriving the canonical-or-active-rip fallback.
+type SearchSeed struct {
+	Title   string        `json:"title"`
+	Results []SearchMatch `json:"results,omitempty"`
+}
 
 // NextUpInfo is the inline next-up suggestion on a drive card.
 type NextUpInfo struct {
@@ -70,6 +97,7 @@ type DriveRow struct {
 	LastRip           *LastRipInfo `json:"last_rip,omitempty"`
 	Suggest           *SuggestInfo `json:"suggest,omitempty"`
 	ActiveRip         *ActiveRip   `json:"active_rip,omitempty"`       // the rip occupying this drive, if any
+	SearchSeed        *SearchSeed  `json:"search_seed,omitempty"`      // what the search box says for this card
 	MediaType         string       `json:"media_type,omitempty"`       // "movie" or "tv" from the naming match
 	DiscInfo          *DiscInfo    `json:"disc_info,omitempty"`        // the card's title line, decided here
 	ShowNeedsInput    bool         `json:"show_needs_input,omitempty"` // naming tried, nothing derivable, no input affordance
@@ -96,6 +124,60 @@ type DiscInfo struct {
 type View struct {
 	Drives []DriveRow
 	Rips   []RipRow
+}
+
+// seedTitle applies the search seed's fallback order: the first non-empty
+// string, ending at the "Movie" placeholder.
+func seedTitle(parts ...string) string {
+	for _, p := range parts {
+		if p != "" {
+			return p
+		}
+	}
+	return "Movie"
+}
+
+// driveSearchSeed seeds a drive card's search. With an active rip the
+// card's match is the active rip's match; otherwise the canonical naming
+// match — and only a match produces a pre-selected result, mirroring the
+// fallback the frontend used to re-derive.
+func driveSearchSeed(a *ActiveRip, canon naming.Result, d drive.Drive, last *LastRipInfo) *SearchSeed {
+	if a != nil {
+		seed := &SearchSeed{Title: seedTitle(a.Title, canon.Title, d.DiscName)}
+		if a.Title != "" {
+			seed.Results = []SearchMatch{{Provider: a.Provider, ExtID: a.ExtID, Title: a.Title, Year: a.Year, Poster: a.Poster}}
+		}
+		return seed
+	}
+	seed := &SearchSeed{Title: seedTitle(canon.Title, d.DiscName, lastTitle(last))}
+	if canon.Title != "" {
+		seed.Results = []SearchMatch{{Provider: canon.Provider, ExtID: canon.MatchID(), Title: canon.Title, Year: canon.Year, Poster: canon.Poster}}
+	}
+	return seed
+}
+
+// ripSearchSeed seeds a rip row's search: the row's match, falling back to
+// the parsed title, the disc name, and the library's last rip.
+func ripSearchSeed(row rs.Snapshot, last *LastRipInfo) *SearchSeed {
+	title := ""
+	if row.Match != nil {
+		title = row.Match.Title
+	}
+	seed := &SearchSeed{Title: seedTitle(title, row.ParsedTitle, row.DiscName, lastTitle(last))}
+	if row.Match != nil {
+		m := *row.Match
+		seed.Results = []SearchMatch{{Provider: m.Provider, ExtID: m.ExtID, Title: m.Title, Year: m.Year, Poster: m.Poster}}
+	}
+	return seed
+}
+
+// lastTitle is the seed's library fallback: empty without AutoSequence or
+// a library — no suggestion from nothing.
+func lastTitle(last *LastRipInfo) string {
+	if last == nil {
+		return ""
+	}
+	return last.Title
 }
 
 // matchIDOrLegacy returns lr.ProviderID, falling back to the legacy numeric
@@ -157,7 +239,7 @@ func (c *Cycle) View(ctx context.Context) View {
 	c.mu.Lock()
 	for _, s := range c.rips {
 		st := s.Status()
-		if st != ripressession.StateRipping && st != ripressession.StateQueued && st != ripressession.StateComplete {
+		if st != rs.StateRipping && st != rs.StateQueued && st != rs.StateComplete {
 			continue
 		}
 		snap := s.Snapshot()
@@ -210,7 +292,7 @@ func (c *Cycle) View(ctx context.Context) View {
 		if kind == "named" {
 			info.Poster = poster
 			switch {
-			case active[d.Path] != nil && active[d.Path].State == string(ripressession.StateQueued):
+			case active[d.Path] != nil && active[d.Path].State == string(rs.StateQueued):
 				info.Action = "undo_rip"
 			case resp.AcceptedName != "":
 				info.Action = "undo_accept"
@@ -256,18 +338,22 @@ func (c *Cycle) View(ctx context.Context) View {
 		resp.ShowNeedsInput = d.HasDisc && d.State == drive.StateReady &&
 			!pendings[d.Path] && kind != "ask_name" &&
 			resp.MediaType == "" && resp.Suggest == nil && resp.NextUp == nil
+		// The search seed: what the search box says for this card, decided
+		// once with the same facts the projection already holds.
+		resp.SearchSeed = driveSearchSeed(active[d.Path], canon[i], d, lastRip)
 		out[i] = resp
 	}
 
-	// Rip rows, newest first, accepted rows hidden from the list.
+	// Rip rows, newest first, accepted rows hidden from the list; each row
+	// carries its search seed, computed from the same snapshot.
 	c.mu.Lock()
 	rips := make([]RipRow, 0, len(c.rips))
 	for _, rip := range c.rips {
 		row := rip.Snapshot()
-		if row.State == ripressession.StateAccepted {
+		if row.State == rs.StateAccepted {
 			continue
 		}
-		rips = append(rips, row)
+		rips = append(rips, RipRow{Snapshot: row, SearchSeed: ripSearchSeed(row, lastRip)})
 	}
 	c.mu.Unlock()
 	sort.Slice(rips, func(i, j int) bool { return rips[i].ID > rips[j].ID })

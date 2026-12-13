@@ -54,6 +54,10 @@ The one answer to "is this a movie or a TV show, and at which season/episode doe
 
 The drive card's movie/TV label for the disc's current naming match: `placement.KindFor` answers it directly from the match — the one-question seam. The full **Placement decision** (request signal, library history, floors) is not invoked for a preview; a preview asks "what does the match imply", the decision asks "where does the rip land". Contrast the **Placement decision** (per rip, stored on the session) and the **Naming position** (where the match lives).
 
+## Search seed
+
+The search modal's initial state for one row: the display title and, when a match backs it, the pre-selected result. Decided once in the `View`'s read projection — active rip's match → canonical match → disc name → last rip → "Movie" — and served as `search_seed` on both drive cards and rip rows; the frontend reads the seed and never re-derives the canonical-or-active-rip fallback. What the frontend still owns is only the command routing (which row was clicked). Contrast the **Disc-info disposition** (the card's title line, the other display decision the View owns).
+
 ## Disc-info disposition
 
 The drive card's title line, decided once in the View's read projection: a **kind** (`named` / `ask_name` / `reading` / `plain` / `empty`), the display strings (title, year, raw disc name, poster), and the offered **action** (`accept` / `undo_accept` / `undo_rip`) — everything the card prints about the disc's name, and nothing derived downstream. The renderer owns only copy for the placeholder kinds ("Reading disc…", "Disc present", "No disc"); it never re-derives the canonical-or-active-rip fallback or re-branches on raw state. Contrast the **Naming position** (the server-side state the disposition reads) and the **Media-type preview** (the badge beside it).

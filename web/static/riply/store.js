@@ -289,30 +289,23 @@ export function createStore() {
   };
 }
 
-// seedSearch computes the search modal's initial state from current server
-// state — the same seeding openDriveSearch/openSearch did, now as data.
+// seedSearch reads the search modal's initial state from the server's
+// SearchSeed — the View decides the fallback order (match → canonical →
+// disc name → last rip → "Movie"); this only routes the command to the
+// row the user clicked.
 function seedSearch(s, args) {
   if (args.mode === 'drive') {
     const d = s.drives[args.driveIndex];
-    if (!d) return null;
+    if (!d || !d.search_seed) return null;
     const active = d.active_rip;
     if (active) {
-      const title = active.title || d.canonical_name || d.disc_name || 'Movie';
-      const results = active.title ? [{ provider: active.provider || '', ext_id: active.ext_id || '', title: active.title, year: active.year || 0, poster: active.poster || '' }] : null;
-      return { mode: 'rip', ripId: active.id, title, results };
+      return { mode: 'rip', ripId: active.id, title: d.search_seed.title, results: d.search_seed.results || null };
     }
-    const last = d.last_rip;
-    const title = d.canonical_name || d.disc_name || (last && last.title) || 'Movie';
-    const results = d.canonical_name
-      ? [{ provider: d.canonical_provider || '', ext_id: d.canonical_ext_id || '', title: d.canonical_name, year: d.canonical_year || 0, poster: d.poster || '' }]
-      : null;
-    return { mode: 'drive', driveIndex: args.driveIndex, title, results };
+    return { mode: 'drive', driveIndex: args.driveIndex, title: d.search_seed.title, results: d.search_seed.results || null };
   }
   const rip = s.rips.find(r => r.id === args.ripId);
-  if (!rip) return null;
-  const last = s.drives.find(x => x.path === rip.drive_path)?.last_rip;
-  const title = rip.match?.title || rip.parsed_title || rip.disc_name || (last && last.title) || 'Movie';
-  return { mode: 'rip', ripId: rip.id, title, results: rip.match ? [rip.match] : null };
+  if (!rip || !rip.search_seed) return null;
+  return { mode: 'rip', ripId: rip.id, title: rip.search_seed.title, results: rip.search_seed.results || null };
 }
 
 function createDeferred() {
