@@ -28,14 +28,14 @@ func TestMoveTitleFileCollision(t *testing.T) {
 	r1 := mkRip("rip1", "first")
 	r2 := mkRip("rip2", "second")
 
-	res1, err := MoveTitleFile(r1, moviesDir, moviesDir, "Inception", 2010, "title.mkv", true, 0, 0, Options{})
+	res1, err := MoveTitleFile(r1, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "title.mkv", true, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Without Override: a CollisionError listing the occupied path, and the
 	// library file untouched.
-	_, err = MoveTitleFile(r2, moviesDir, moviesDir, "Inception", 2010, "title.mkv", true, 0, 0, Options{})
+	_, err = MoveTitleFile(r2, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "title.mkv", true, Options{})
 	var ce CollisionError
 	if !errors.As(err, &ce) {
 		t.Fatalf("second accept err = %v, want CollisionError", err)
@@ -49,7 +49,7 @@ func TestMoveTitleFileCollision(t *testing.T) {
 	}
 
 	// With Override: the colliding file is replaced.
-	res2, err := MoveTitleFile(r2, moviesDir, moviesDir, "Inception", 2010, "title.mkv", true, 0, 0, Options{Override: true})
+	res2, err := MoveTitleFile(r2, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "title.mkv", true, Options{Override: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,11 +81,11 @@ func TestMoveTitleFileExtrasCoexist(t *testing.T) {
 	r1 := mkRip("rip1", "disc-a-extra")
 	r2 := mkRip("rip2", "disc-b-extra")
 
-	res1, err := MoveTitleFile(r1, moviesDir, moviesDir, "Inception", 2010, "behindthescenes.mkv", false, 0, 0, Options{})
+	res1, err := MoveTitleFile(r1, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "behindthescenes.mkv", false, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = MoveTitleFile(r2, moviesDir, moviesDir, "Inception", 2010, "behindthescenes.mkv", false, 0, 0, Options{})
+	_, err = MoveTitleFile(r2, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "behindthescenes.mkv", false, Options{})
 	var ce CollisionError
 	if !errors.As(err, &ce) {
 		t.Fatalf("second extra err = %v, want CollisionError", err)
@@ -114,10 +114,10 @@ func TestMoveTitleFileTVReAcceptCollides(t *testing.T) {
 	r1 := mkRip("rip1", "s1e1")
 	r2 := mkRip("rip2", "s1e1-take2")
 
-	if _, err := MoveTitleFile(r1, moviesDir, moviesDir, "KLOVN", 0, "ep.mkv", false, 1, 1, Options{}); err != nil {
+	if _, err := MoveTitleFile(r1, Plan(moviesDir, moviesDir, "KLOVN", 0, 1, 1), "ep.mkv", false, Options{}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := MoveTitleFile(r2, moviesDir, moviesDir, "KLOVN", 0, "ep.mkv", false, 1, 1, Options{})
+	_, err := MoveTitleFile(r2, Plan(moviesDir, moviesDir, "KLOVN", 0, 1, 1), "ep.mkv", false, Options{})
 	var ce CollisionError
 	if !errors.As(err, &ce) {
 		t.Fatalf("re-accept err = %v, want CollisionError", err)
