@@ -9,6 +9,7 @@ import (
 	"riply/internal/drive"
 	"riply/internal/logger"
 	"riply/internal/naming"
+	"riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
@@ -24,13 +25,9 @@ func (c *Cycle) cancelRip(id int) (Reply, error) {
 		c.mu.Unlock()
 		return nil, ErrRipNotActive
 	}
-	session.MarkCancelled()
-	cancel := session.Cancel
 	c.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
-	}
+	cancelActiveRip(session, 0)
 	logger.Info("Rip cancel requested", "id", id)
 	return Done{}, nil
 }
@@ -39,28 +36,19 @@ func (c *Cycle) cancelRip(id int) (Reply, error) {
 // the drive accept, then the physical eject with scanner state and SSE.
 func (c *Cycle) eject(ctx context.Context, drivePath string) (Reply, error) {
 	c.mu.Lock()
-	var done chan struct{}
-	var cancel context.CancelFunc
+	var active *ripressession.Session
 	for _, sess := range c.rips {
 		if sess.DrivePath == drivePath && sess.Active() {
-			sess.MarkCancelled()
-			done, cancel = sess.Done, sess.Cancel
+			active = sess
 			break
 		}
 	}
 	c.mu.Unlock()
 	c.positions.ClearAccept(drivePath)
 
-	if cancel != nil {
+	if active != nil {
 		logger.Info("Eject cancelling active rip", "drive_path", drivePath)
-		cancel()
-		if done != nil {
-			select {
-			case <-done:
-			case <-time.After(15 * time.Second):
-				logger.Warn("Timed out waiting for rip to stop before eject", "drive_path", drivePath)
-			}
-		}
+		cancelActiveRip(active, 15*time.Second)
 	}
 
 	if err := c.ejectDrive(ctx, drivePath); err != nil {
