@@ -114,25 +114,14 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 		for ev := range progressCh {
 			switch e := ev.(type) {
 			case rip.Progress:
-				session.SetProgress(&sse.Progress{Title: e.Title, Percent: e.Percent, SpeedMBPS: e.SpeedMBPS, TotalBytes: e.TotalBytes, EstimatedTotal: e.EstimatedTotal, Phase: e.Phase, TitleIndex: e.TitleIndex, TitleTotal: e.TitleTotal, RipPhase: string(e.RipPhase)})
+				p, msg := progressPayload(e)
+				session.SetProgress(p)
 				logger.Debug("Rip progress", "phase", e.Phase, "percent", fmt.Sprintf("%.1f", e.Percent), "title_index", e.TitleIndex, "title_total", e.TitleTotal)
-				var msg string
-				if e.RipPhase == rip.RipScanning {
-					msg = fmt.Sprintf("Scanning disc: %s", e.Phase)
-				} else {
-					msg = fmt.Sprintf("Ripping: %.0f%%", e.Percent)
-					if e.Phase != "" {
-						msg = fmt.Sprintf("%s: %.0f%%", e.Phase, e.Percent)
-					}
-					if e.TitleTotal > 0 {
-						msg = fmt.Sprintf("%s · saving title %d of %d", msg, e.TitleIndex, e.TitleTotal)
-					}
-				}
 				c.sse.Publish(sse.Event{
 					Type:     "rip_progress",
 					Drive:    drivePath,
 					Message:  msg,
-					Progress: &sse.Progress{Title: e.Title, Percent: e.Percent, SpeedMBPS: e.SpeedMBPS, TotalBytes: e.TotalBytes, EstimatedTotal: e.EstimatedTotal, Phase: e.Phase, TitleIndex: e.TitleIndex, TitleTotal: e.TitleTotal, RipPhase: string(e.RipPhase)},
+					Progress: p,
 				})
 			case rip.Failed:
 				session.MarkError(e.Message)
@@ -295,6 +284,35 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 	}()
 
 	return session, nil
+}
+
+// progressPayload converts one rip progress event to the wire payload and
+// its display message — built once per event: the session's live record and
+// the rip_progress publication share the same struct, so a field added to
+// rip.Progress is threaded in one place.
+func progressPayload(e rip.Progress) (*sse.Progress, string) {
+	msg := fmt.Sprintf("Ripping: %.0f%%", e.Percent)
+	if e.RipPhase == rip.RipScanning {
+		msg = fmt.Sprintf("Scanning disc: %s", e.Phase)
+	} else {
+		if e.Phase != "" {
+			msg = fmt.Sprintf("%s: %.0f%%", e.Phase, e.Percent)
+		}
+		if e.TitleTotal > 0 {
+			msg = fmt.Sprintf("%s · saving title %d of %d", msg, e.TitleIndex, e.TitleTotal)
+		}
+	}
+	return &sse.Progress{
+		Title:          e.Title,
+		Percent:        e.Percent,
+		SpeedMBPS:      e.SpeedMBPS,
+		TotalBytes:     e.TotalBytes,
+		EstimatedTotal: e.EstimatedTotal,
+		Phase:          e.Phase,
+		TitleIndex:     e.TitleIndex,
+		TitleTotal:     e.TitleTotal,
+		RipPhase:       string(e.RipPhase),
+	}, msg
 }
 
 // startRip executes the manual StartRip command: the pipeline start plus the
