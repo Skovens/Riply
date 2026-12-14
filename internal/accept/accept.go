@@ -171,36 +171,44 @@ type transferFailure struct {
 // hid in exactly this copy): the fill-limit check, opening the Transfer
 // module's runtime (the move.Options.Transfer handle, stamped on the
 // record so the cancel path reaches it, cleared as soon as the move
-// returns), the verb's move call, and the failure triage — the
-// canceled-transfer publication and the Collision hold park + question
-// publication, with the hold built by the verb's holdFor. It returns nil
-// on success — the move call's result belongs to the verb's closure — and
-// a *transferFailure otherwise; the verb decides what its own state does
-// with each kind (a whole-rip accept resets nothing, a title accept
-// returns its row to pending).
+// returns), the verb's move call, and the failure triage. The move
+// answers with its typed sum (ADR-0016) and the spine reads the arms
+// directly — Canceled publishes the cancel event, Collision parks the
+// hold built by the verb's holdFor, Failed/Partial are a plain failure;
+// no caller re-derives Canceled or Collision by probing the error. On
+// success it returns the outcome for the verb's closure — a Moved or a
+// MovedTitle, the arm the verb called for — and a *transferFailure
+// otherwise; the verb decides what its own state does with each kind (a
+// whole-rip accept resets nothing, a title accept returns its row to
+// pending).
 func (c *Coordinator) runTransfer(sess *rs.Session, destRoot string,
-	moveCall func(tr *move.Transfer) error,
-	holdFor func(ce move.CollisionError) rs.Hold) *transferFailure {
+	moveCall func(tr *move.Transfer) move.Outcome,
+	holdFor func(ce move.CollisionError) rs.Hold) (*transferFailure, move.Outcome) {
 	if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
-		return &transferFailure{kind: fillLimited, err: FillLimitError{err}}
+		return &transferFailure{kind: fillLimited, err: FillLimitError{err}}, nil
 	}
 	tr := move.StartTransfer(c.ctx, c.publisher(sess))
 	sess.SetTransfer(tr)
 	defer sess.ClearTransfer()
-	if err := moveCall(tr); err != nil {
-		if c.triageCanceled(sess, err) {
-			return &transferFailure{kind: transferCanceled, err: err}
+	outc := moveCall(tr)
+	switch o := outc.(type) {
+	case move.Canceled:
+		c.triageCanceled(sess, move.ErrCanceled)
+		return &transferFailure{kind: transferCanceled, err: move.ErrCanceled}, nil
+	case move.Collision:
+		if herr := c.holdCollision(sess, holdFor(o.Err)); herr != nil {
+			return &transferFailure{kind: transferCollision, err: herr}, nil
 		}
-		var ce move.CollisionError
-		if errors.As(err, &ce) {
-			if herr := c.holdCollision(sess, holdFor(ce)); herr != nil {
-				return &transferFailure{kind: transferCollision, err: herr}
-			}
-			return &transferFailure{kind: transferCollision, err: ce}
-		}
-		return &transferFailure{kind: moveFailed, err: err}
+		return &transferFailure{kind: transferCollision, err: o.Err}, nil
+	case move.Failed:
+		return &transferFailure{kind: moveFailed, err: o.Err}, nil
+	case move.Partial:
+		// H2 at the accept seam: nothing was recorded by either verb, the
+		// session is untouched, the arm's Err is the failure the verb
+		// reports — the landing's fate stays a move-module fact.
+		return &transferFailure{kind: moveFailed, err: o.Err}, nil
 	}
-	return nil
+	return nil, outc
 }
 
 // Execute performs one full-rip Accept (a rip): resolves the Placement
@@ -256,32 +264,11 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 	// untouched. The Target is the planned landing: the fill limit and
 	// the move read the same root, built once from the Placement decision.
 	target := move.Plan(dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode)
-	var result *move.MoveResult
-	var partial []string
-	if fail := c.runTransfer(sess, target.Root, func(tr *move.Transfer) error {
-		// The move answers with its own typed sum (ADR-0016); the verb's
-		// (result, err) contract is the adapter back across it, so
-		// runTransfer's triage and the classify paths downstream are
-		// unchanged.
-		switch o := move.Move(sess.OutputDir, target, move.Options{
+	fail, outc := c.runTransfer(sess, target.Root, func(tr *move.Transfer) move.Outcome {
+		return move.Move(sess.OutputDir, target, move.Options{
 			Override: in.Override,
 			Transfer: tr,
-		}).(type) {
-		case move.Moved:
-			result = o.Landing
-			return nil
-		case move.Partial:
-			result, partial = o.Landing, o.Files
-			return o.Err
-		case move.Canceled:
-			return move.ErrCanceled
-		case move.Collision:
-			return o.Err
-		case move.Failed:
-			return o.Err
-		default:
-			return fmt.Errorf("accept: move answered an unknown arm")
-		}
+		})
 	}, func(ce move.CollisionError) rs.Hold {
 		logger.Info("Transfer blocked by existing destination", "id", sess.ID, "title", match.Title, "paths", ce.Paths)
 		// The record's match is the match every queued request adopted,
@@ -290,12 +277,18 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 			Request: rs.QueuedRequest{Match: match, Season: in.Season, Episode: in.Episode},
 			Paths:   ce.Paths,
 		}
-	}); fail != nil {
+	})
+	if fail != nil {
 		if fail.kind == moveFailed {
-			logger.Error("Move failed", "title", match.Title, "failed_extras", len(partial), "error", fail.err)
+			logger.Error("Move failed", "title", match.Title, "error", fail.err)
 		}
 		return nil, fail.err
 	}
+	landed, ok := outc.(move.Moved)
+	if !ok {
+		return nil, fmt.Errorf("accept: move answered %T, want a move.Moved", outc)
+	}
+	result := landed.Landing
 
 	sess.MarkAccepted(result.Destination)
 
@@ -442,7 +435,6 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 	logger.Info("Accepting title", "title", req.TitleName, "rip_id", sess.ID)
 
 	// Serialise against concurrent accepts on this session (see Execute).
-	var result *move.MoveTitlesResult
 	var res Result
 	sess.WithAcceptLock(func() {
 		// Move exactly the selected title's source file. The single signal
@@ -452,13 +444,11 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 		// The Transfer spine owns the shared choreography; this verb
 		// supplies its move call and the hold's title reference. On failure
 		// the verb owns the logging and resets its title row.
-		if fail := c.runTransfer(sess, target.Root, func(tr *move.Transfer) error {
-			var err error
-			result, err = move.MoveTitleFile(sess.OutputDir, target, title.SourceFile, title.IsMainFile, move.Options{
+		fail, outc := c.runTransfer(sess, target.Root, func(tr *move.Transfer) move.Outcome {
+			return move.MoveTitleFile(sess.OutputDir, target, title.SourceFile, title.IsMainFile, move.Options{
 				Override: req.Override,
 				Transfer: tr,
 			})
-			return err
 		}, func(ce move.CollisionError) rs.Hold {
 			// The question renders on this title's row and survives a
 			// refresh; ResolveCollision answers it with the title reference
@@ -474,7 +464,8 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 				TitleName:  title.SourceFile,
 				Paths:      ce.Paths,
 			}
-		}); fail != nil {
+		})
+		if fail != nil {
 			switch fail.kind {
 			case fillLimited:
 				res = Failed{Err: fail.err}
@@ -498,6 +489,15 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 			}
 			return
 		}
+
+		landed, ok := outc.(move.MovedTitle)
+		if !ok {
+			logger.Error("Move answered an unexpected arm", "id", sess.ID, "arm", fmt.Sprintf("%T", outc))
+			sess.TitleFailed(idx, fmt.Sprintf("move answered %T, want a move.MovedTitle", outc))
+			res = Failed{Err: fmt.Errorf("accept: title move answered %T, want a move.MovedTitle", outc)}
+			return
+		}
+		result := landed.Result
 
 		allAccepted := sess.TitleAccepted(idx, result.Dest)
 

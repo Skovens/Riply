@@ -43,11 +43,10 @@ type Outcome interface{ isMoveOutcome() }
 type Moved struct{ Landing *MoveResult }
 
 // Partial: some files landed, some did not (H2 — the failed files stay in
-// the rip dir, which is kept). Files lists the basenames that did not
-// move; Err carries the human-readable summary.
+// the rip dir, which is kept). Err carries the human-readable summary,
+// naming the failed count.
 type Partial struct {
 	Landing *MoveResult
-	Files   []string
 	Err     error
 }
 
@@ -63,11 +62,15 @@ type Collision struct{ Err CollisionError }
 // error, a file that would not move at all). Err is the cause.
 type Failed struct{ Err error }
 
-func (Moved) isMoveOutcome()     {}
-func (Partial) isMoveOutcome()   {}
-func (Canceled) isMoveOutcome()  {}
-func (Collision) isMoveOutcome() {}
-func (Failed) isMoveOutcome()    {}
+// MovedTitle: the per-title move landed exactly the selected file.
+type MovedTitle struct{ Result *MoveTitlesResult }
+
+func (Moved) isMoveOutcome()      {}
+func (Partial) isMoveOutcome()    {}
+func (Canceled) isMoveOutcome()   {}
+func (Collision) isMoveOutcome()  {}
+func (Failed) isMoveOutcome()     {}
+func (MovedTitle) isMoveOutcome() {}
 
 // Move moves a ripped folder to the library with Jellyfin-compliant naming.
 // Target.Season > 0 selects the TV layout (see moveTV) rooted at Target.Root;
@@ -173,7 +176,6 @@ func Move(ripDir string, target Target, opt Options) Outcome {
 		logger.Error(msg, "title", target.Title)
 		return Partial{
 			Landing: &MoveResult{Source: ripDir, Destination: destDir, MainFile: mainDest},
-			Files:   failed,
 			Err:     fmt.Errorf("%s", msg),
 		}
 	}
@@ -310,7 +312,6 @@ func moveTV(ripDir string, target Target, opt Options) Outcome {
 		logger.Error(msg, "title", target.Title)
 		return Partial{
 			Landing: &MoveResult{Source: ripDir, Destination: seasonDir, MainFile: firstPath(landed), Episodes: landed},
-			Files:   failed,
 			Err:     fmt.Errorf("%s", msg),
 		}
 	}
@@ -336,13 +337,12 @@ func firstPath(l []MovedEpisode) string {
 	return ""
 }
 
-// MoveTitlesResult holds the result of a per-title move operation.
+// MoveTitlesResult is the landing payload of a per-title move: the moved
+// file, not a decision of its own — the outcome is Outcome (ADR-0016).
 type MoveTitlesResult struct {
-	Title   string `json:"title"`
-	Source  string `json:"source"`
-	Dest    string `json:"dest"`
-	Success bool   `json:"success"`
-	Error   string `json:"error,omitempty"`
+	Title  string `json:"title"`
+	Source string `json:"source"`
+	Dest   string `json:"dest"`
 }
 
 // MoveTitleFile moves exactly the named source file from ripDir into the
@@ -350,12 +350,12 @@ type MoveTitlesResult struct {
 // re-picks a file by name/size heuristics — the caller already knows which
 // file the user selected, and guessing moved the wrong MKV when titles
 // shared base names or sizes.
-func MoveTitleFile(ripDir string, target Target, sourceBase string, isMainFile bool, opt Options) (*MoveTitlesResult, error) {
+func MoveTitleFile(ripDir string, target Target, sourceBase string, isMainFile bool, opt Options) Outcome {
 	logger.Info("Moving title to library", "source", sourceBase, "title", target.Title)
 
 	src := filepath.Join(ripDir, sourceBase)
 	if info, err := os.Stat(src); err != nil || info.IsDir() {
-		return nil, fmt.Errorf("source file %s not found in rip output", sourceBase)
+		return Failed{fmt.Errorf("source file %s not found in rip output", sourceBase)}
 	}
 
 	base := sourceBase
@@ -374,29 +374,28 @@ func MoveTitleFile(ripDir string, target Target, sourceBase string, isMainFile b
 	t := newTransfer(opt, target.Root)
 	col, err := t.stageOne(src, dest)
 	if err != nil {
-		return nil, err
+		return Failed{err}
 	}
 	if col {
-		return nil, CollisionError{Paths: []string{dest}}
+		return Collision{CollisionError{Paths: []string{dest}}}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
-		return nil, fmt.Errorf("mkdir %s: %w", filepath.Dir(dest), err)
+		return Failed{fmt.Errorf("mkdir %s: %w", filepath.Dir(dest), err)}
 	}
 	if err := t.safeMove(src, dest); err != nil {
 		if errors.Is(err, ErrCanceled) {
 			t.rollback()
-			return nil, err
+			return Canceled{}
 		}
-		return nil, fmt.Errorf("move file: %w", err)
+		return Failed{fmt.Errorf("move file: %w", err)}
 	}
 
-	return &MoveTitlesResult{
-		Title:   target.Title,
-		Source:  src,
-		Dest:    dest,
-		Success: true,
-	}, nil
+	return MovedTitle{&MoveTitlesResult{
+		Title:  target.Title,
+		Source: src,
+		Dest:   dest,
+	}}
 }
 
 // PreviewTitlesResult represents the proposed destination for a single title.

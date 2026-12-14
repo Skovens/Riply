@@ -28,35 +28,39 @@ func TestMoveTitleFileCollision(t *testing.T) {
 	r1 := mkRip("rip1", "first")
 	r2 := mkRip("rip2", "second")
 
-	res1, err := MoveTitleFile(r1, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "title.mkv", true, Options{})
-	if err != nil {
-		t.Fatal(err)
+	res1, ok := MoveTitleFile(r1, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "title.mkv", true, Options{}).(MovedTitle)
+	if !ok {
+		t.Fatal("first title move did not land")
 	}
 
-	// Without Override: a CollisionError listing the occupied path, and the
+	// Without Override: a Collision arm carrying the occupied path, and the
 	// library file untouched.
-	_, err = MoveTitleFile(r2, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "title.mkv", true, Options{})
+	second := MoveTitleFile(r2, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "title.mkv", true, Options{})
+	col, ok := second.(Collision)
+	if !ok {
+		t.Fatalf("second accept outcome = %T, want Collision", second)
+	}
 	var ce CollisionError
-	if !errors.As(err, &ce) {
-		t.Fatalf("second accept err = %v, want CollisionError", err)
+	if !errors.As(col.Err, &ce) {
+		t.Fatalf("Collision.Err = %v, want CollisionError", col.Err)
 	}
 	wantDest := filepath.Join(moviesDir, "Inception (2010)", "Inception (2010).mkv")
 	if len(ce.Paths) != 1 || ce.Paths[0] != wantDest {
 		t.Errorf("collision paths = %v, want [%s]", ce.Paths, wantDest)
 	}
-	if b, _ := os.ReadFile(res1.Dest); string(b) != "first" {
+	if b, _ := os.ReadFile(res1.Result.Dest); string(b) != "first" {
 		t.Errorf("library file changed without override: %q", b)
 	}
 
 	// With Override: the colliding file is replaced.
-	res2, err := MoveTitleFile(r2, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "title.mkv", true, Options{Override: true})
-	if err != nil {
-		t.Fatal(err)
+	res2, ok := MoveTitleFile(r2, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "title.mkv", true, Options{Override: true}).(MovedTitle)
+	if !ok {
+		t.Fatal("override title move did not land")
 	}
-	if res2.Dest != wantDest {
-		t.Errorf("override dest = %s, want %s", res2.Dest, wantDest)
+	if res2.Result.Dest != wantDest {
+		t.Errorf("override dest = %s, want %s", res2.Result.Dest, wantDest)
 	}
-	if b, _ := os.ReadFile(res2.Dest); string(b) != "second" {
+	if b, _ := os.ReadFile(res2.Result.Dest); string(b) != "second" {
 		t.Errorf("override did not replace: %q", b)
 	}
 }
@@ -81,16 +85,20 @@ func TestMoveTitleFileExtrasCoexist(t *testing.T) {
 	r1 := mkRip("rip1", "disc-a-extra")
 	r2 := mkRip("rip2", "disc-b-extra")
 
-	res1, err := MoveTitleFile(r1, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "behindthescenes.mkv", false, Options{})
-	if err != nil {
-		t.Fatal(err)
+	res1, ok := MoveTitleFile(r1, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "behindthescenes.mkv", false, Options{}).(MovedTitle)
+	if !ok {
+		t.Fatal("first extra move did not land")
 	}
-	_, err = MoveTitleFile(r2, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "behindthescenes.mkv", false, Options{})
+	second := MoveTitleFile(r2, Plan(moviesDir, moviesDir, "Inception", 2010, 0, 0), "behindthescenes.mkv", false, Options{})
+	col, ok := second.(Collision)
+	if !ok {
+		t.Fatalf("second extra outcome = %T, want Collision", second)
+	}
 	var ce CollisionError
-	if !errors.As(err, &ce) {
-		t.Fatalf("second extra err = %v, want CollisionError", err)
+	if !errors.As(col.Err, &ce) {
+		t.Fatalf("Collision.Err = %v, want CollisionError", col.Err)
 	}
-	if b, _ := os.ReadFile(res1.Dest); string(b) != "disc-a-extra" {
+	if b, _ := os.ReadFile(res1.Result.Dest); string(b) != "disc-a-extra" {
 		t.Errorf("library extra changed without override: %q", b)
 	}
 }
@@ -114,12 +122,16 @@ func TestMoveTitleFileTVReAcceptCollides(t *testing.T) {
 	r1 := mkRip("rip1", "s1e1")
 	r2 := mkRip("rip2", "s1e1-take2")
 
-	if _, err := MoveTitleFile(r1, Plan(moviesDir, moviesDir, "KLOVN", 0, 1, 1), "ep.mkv", false, Options{}); err != nil {
-		t.Fatal(err)
+	if _, ok := MoveTitleFile(r1, Plan(moviesDir, moviesDir, "KLOVN", 0, 1, 1), "ep.mkv", false, Options{}).(MovedTitle); !ok {
+		t.Fatal("first episode move did not land")
 	}
-	_, err := MoveTitleFile(r2, Plan(moviesDir, moviesDir, "KLOVN", 0, 1, 1), "ep.mkv", false, Options{})
+	reaccept := MoveTitleFile(r2, Plan(moviesDir, moviesDir, "KLOVN", 0, 1, 1), "ep.mkv", false, Options{})
+	col, ok := reaccept.(Collision)
+	if !ok {
+		t.Fatalf("re-accept outcome = %T, want Collision", reaccept)
+	}
 	var ce CollisionError
-	if !errors.As(err, &ce) {
-		t.Fatalf("re-accept err = %v, want CollisionError", err)
+	if !errors.As(col.Err, &ce) {
+		t.Fatalf("Collision.Err = %v, want CollisionError", col.Err)
 	}
 }

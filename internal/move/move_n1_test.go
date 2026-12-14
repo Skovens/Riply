@@ -150,11 +150,11 @@ func TestMoveTVPartialFailureKeepsRipDir(t *testing.T) {
 	if !ok {
 		t.Fatalf("outcome = %T, want Partial", tvOutc)
 	}
-	if len(p.Files) != 1 {
-		t.Errorf("Partial.Files = %v, want 1 failed basename", p.Files)
-	}
 	if p.Landing == nil || len(p.Landing.Episodes) != 1 {
 		t.Error("Partial.Landing missing the landed episode")
+	}
+	if !strings.Contains(p.Err.Error(), "1 episode(s)") {
+		t.Errorf("Partial.Err must name the failed count: %v", p.Err)
 	}
 	// The failed episode must survive in the kept rip dir...
 	if _, err := os.Stat(filepath.Join(ripDir, "bad.mkv")); err != nil {

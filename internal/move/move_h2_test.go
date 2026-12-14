@@ -42,9 +42,6 @@ func TestMoveKeepsRipDirWhenExtraFails(t *testing.T) {
 	if !ok {
 		t.Fatalf("outcome = %T, want Partial", outc)
 	}
-	if len(p.Files) != 1 {
-		t.Errorf("Partial.Files = %v, want 1 failed basename", p.Files)
-	}
 	if p.Landing == nil || p.Landing.MainFile == "" {
 		t.Error("Partial.Landing missing the landed main file")
 	}
