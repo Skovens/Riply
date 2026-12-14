@@ -6,7 +6,8 @@
 //
 // Row shape:
 //   toast          toast level for event.message ('info'|'success'|'warning'|'error')
-//   refresh        view names to refetch (see store.js viewToURL)
+//   refresh        view names to refetch (resolved by the transport
+//                  adapter's view-path map, adapters/sse.js VIEW_PATHS)
 //   clearProgress  delete the event drive's live rip progress overlay
 //   transferDelete delete the event rip's Transfer overlay
 //   librarySettle  clear the scan-busy flag (library_* events settle it)

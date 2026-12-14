@@ -38,8 +38,21 @@ store.subscribe((state, effects) => {
   }
 });
 
+// Liveness (page): the store decided the page runs older code than the
+// server. Reload when nothing is in the way — no modal, no focused input —
+// otherwise show a persistent banner; the user reloads when ready.
 function runCustomEffect(eff) {
-  // DOM-only actions the store emits as data; nothing domain lives here.
+  if (eff.name === 'staleCode') {
+    const active = document.activeElement;
+    const typing = active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
+    const busy = store.state().search.open || store.state().dir.targetId !== null;
+    if (busy || typing) {
+      ui.staleBanner();
+    } else {
+      location.reload();
+    }
+    return;
+  }
   if (eff.name === 'clearProviderKeys') {
     document.getElementById('tmdb_api_key').value = '';
     document.getElementById('omdb_api_key').value = '';

@@ -1,3 +1,5 @@
+import { fetchEffectOf } from './policy.js';
+
 // Command catalog — the one home for (intent → HTTP request). The Store
 // (frontend) resolves a dispatch() through this table: it builds the URL and
 // body from the CURRENT state (so the ?path= echo always matches the drive
@@ -133,6 +135,83 @@ export const COMMANDS = {
   },
 };
 
+// --- intents -----------------------------------------------------------------
+//
+// Pure-UI intents (no HTTP): one table, same file as the wire commands —
+// the Command catalog (GLOSSARY.md) is the single home that declares which
+// user intents exist and whether they touch the wire. Each row owns its
+// state mutation; the store supplies the commit and the effects list.
+// An intent here and a command there: a name in neither home is a bug the
+// store surfaces by throwing (tests) or toasting (UI).
+export const INTENTS = {
+  'search.open': (s, args, effects) => {
+    const seed = seedSearch(s, args);
+    if (!seed) return;
+    s.search = { open: true, mode: seed.mode, ripId: seed.ripId ?? null, driveIndex: seed.driveIndex ?? null, title: seed.title, mediaType: 'movie', results: seed.results || [], busy: false };
+    s.rev.search++;
+    if (!seed.results && seed.title && seed.title.length >= 2) {
+      effects.push(fetchEffectOf(s, 'search', { q: seed.title, type: 'movie' }));
+    }
+  },
+  'search.close': (s, _args, effects) => {
+    s.search = { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: s.search.mediaType, results: [], busy: false };
+    s.rev.search++;
+    void effects;
+  },
+  'search.setType': (s, args, effects) => {
+    if (s.search.mediaType !== args.type) {
+      s.search.mediaType = args.type;
+      s.rev.search++;
+      const q = (args.query ?? s.search.title).trim();
+      if (q.length >= 2) effects.push(fetchEffectOf(s, 'search', { q, type: args.type }));
+    }
+  },
+  'search.query': (s, args, effects) => {
+    const q = (args.q ?? '').trim();
+    s.search.title = q;
+    s.rev.search++;
+    if (q.length < 2) { s.search.results = []; return; }
+    s.search.busy = true;
+    effects.push(fetchEffectOf(s, 'search', { q, type: s.search.mediaType }));
+  },
+  'dir.open': (s, args, effects) => {
+    s.dir = { targetId: args.targetId, dir: args.dir ?? '', listing: null };
+    s.rev.dir++;
+    effects.push(fetchEffectOf(s, 'browse', { dir: args.dir ?? '' }));
+  },
+  'dir.browse': (s, args, effects) => {
+    s.dir.listing = null;
+    s.rev.dir++;
+    effects.push(fetchEffectOf(s, 'browse', { dir: args.path }));
+  },
+  'dir.close': (s, _args, effects) => {
+    s.dir = { targetId: null, dir: '', listing: null };
+    s.rev.dir++;
+    void effects;
+  },
+  'reset.show': (s, _args, effects) => { s.resetConfirm = true; void effects; },
+  'reset.hide': (s, _args, effects) => { s.resetConfirm = false; void effects; },
+};
+
+// seedSearch reads the search modal's initial state from the server's
+// SearchSeed — the View decides the fallback order (match → canonical →
+// disc name → last rip → "Movie"); this only routes the command to the
+// row the user clicked.
+function seedSearch(s, args) {
+  if (args.mode === 'drive') {
+    const d = s.drives[args.driveIndex];
+    if (!d || !d.search_seed) return null;
+    const active = d.active_rip;
+    if (active) {
+      return { mode: 'rip', ripId: active.id, title: d.search_seed.title, results: d.search_seed.results || null };
+    }
+    return { mode: 'drive', driveIndex: args.driveIndex, title: d.search_seed.title, results: d.search_seed.results || null };
+  }
+  const rip = s.rips.find(r => r.id === args.ripId);
+  if (!rip || !rip.search_seed) return null;
+  return { mode: 'rip', ripId: rip.id, title: rip.search_seed.title, results: rip.search_seed.results || null };
+}
+
 // --- helpers -----------------------------------------------------------------
 
 function driveURL(st, a, action) {
@@ -152,7 +231,7 @@ function matchBody(r) {
   };
 }
 
-// search.select routes on the modal's mode: a drive naming pick PUTs the
+// searchSelectURL routes on the modal's mode: a drive naming pick PUTs the
 // match onto the drive; a rip pick POSTs it onto the rip's accept.
 function searchSelectURL(st, a) {
   if (st.search.mode === 'drive') return driveURL(st, { driveIndex: st.search.driveIndex }, 'name');
