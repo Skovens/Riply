@@ -48,6 +48,87 @@ function lastFetchSince(effects, view, since) {
   return lastFetch(effects.slice(since), view);
 }
 
+// bug: the modal's result pick (data-cmd="search.pick") was routed to the
+// pure-UI intent switch, which has no search.pick case — the click was
+// swallowed silently and nothing was ever sent. It is a real wire command:
+// drive mode PUTs the match onto the naming position, rip mode POSTs accept.
+const dune1984 = { provider: 'omdb', ext_id: 'tt0090998', title: 'Dune', year: 1984, poster: 'http://p/1.jpg' };
+
+function lastSend(effects) {
+  for (let i = effects.length - 1; i >= 0; i--) {
+    if (effects[i].kind === 'send') return effects[i];
+  }
+  return null;
+}
+
+function openSearch(store, effects, viewSeed, openArgs) {
+  store.start();
+  let fetch = lastFetch(effects, 'main');
+  store.view('main', viewSeed, fetch.seq);
+  store.dispatch('search.open', openArgs);
+  // the modal opened with a query fetch; resolve it with the results list
+  let sFetch = null;
+  for (let i = effects.length - 1; i >= 0; i--) {
+    if (effects[i].kind === 'fetch' && effects[i].view === 'search') { sFetch = effects[i]; break; }
+  }
+  assert.ok(sFetch, 'search.open fetches results');
+  store.view('search', [dune1984], sFetch.seq);
+}
+
+test('drive-mode search pick sends PUT to the drive name endpoint', () => {
+  const { store, effects, state } = setup();
+  openSearch(store, effects, mainView([{
+    ...driveRipping, state: 'ready', disc_name: 'Unknown disc',
+    search_seed: { title: 'Unknown disc', results: null },
+  }]), { mode: 'drive', driveIndex: 0 });
+  assert.equal(state().search.mode, 'drive');
+
+  store.dispatch('search.pick', { idx: 0 });
+  const send = lastSend(effects);
+  assert.ok(send, 'search.pick produced a send');
+  assert.equal(send.method, 'PUT', 'drive-mode pick PUTs the name');
+  assert.ok(send.url.includes('/api/drives/0/name'), send.url);
+  assert.deepEqual(send.body, {
+    provider: 'omdb', ext_id: 'tt0090998', title: 'Dune', year: 1984,
+    poster: 'http://p/1.jpg', is_tv: false,
+  });
+  // success closes the modal
+  store.commandResult(send.key, true, { canonical_name: 'Dune' });
+  assert.ok(!state().search.open, 'modal closed on success');
+});
+
+// the rip-mode pick keeps its POST to the rip's accept
+test('rip-mode search pick still sends POST to the rip accept endpoint', () => {
+  const { store, effects, state } = setup();
+  const rip = {
+    id: 9, state: 'complete', path: '/dev/sr0',
+    search_seed: { title: 'Dune', results: null },
+  };
+  openSearch(store, effects, mainView([driveRipping], [rip]), { mode: 'rip', ripId: 9 });
+  assert.equal(state().search.mode, 'rip');
+
+  store.dispatch('search.pick', { idx: 0 });
+  const send = lastSend(effects);
+  assert.ok(send, 'search.pick produced a send');
+  assert.equal(send.method, 'POST');
+  assert.ok(send.url.includes('/api/rips/9/accept'), send.url);
+  store.commandResult(send.key, true, { status: 'queued' });
+  assert.ok(!state().search.open, 'modal closed on success');
+});
+
+// a pick whose result vanished after a refetch is a silent no-op
+test('search pick with a stale index sends nothing', () => {
+  const { store, effects, state } = setup();
+  openSearch(store, effects, mainView([{
+    ...driveRipping, state: 'ready', disc_name: 'Unknown disc',
+    search_seed: { title: 'Unknown disc', results: null },
+  }]), { mode: 'drive', driveIndex: 0 });
+  const before = effects.length;
+  store.dispatch('search.pick', { idx: 7 });
+  assert.equal(lastSend(effects.slice(before)), null, 'no send for a missing result');
+  assert.ok(state().search.open, 'modal stays open on the no-op');
+});
+
 // bug 1: a snapshot fetch issued before rip_complete but resolving after it
 // must never move state backward, and the completed rip's progress bar stays
 // cleared.
