@@ -158,9 +158,9 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/drives", s.handleDrives)
 	mux.HandleFunc("POST /api/drives/{index}/start", s.handleStartRip)
 	mux.HandleFunc("POST /api/drives/{index}/eject", s.handleEject)
-	mux.HandleFunc("PUT /api/drives/{index}/auto-naming", s.handleToggleAutoNaming)
-	mux.HandleFunc("PUT /api/drives/{index}/auto-sequence", s.handleToggleAutoSequence)
-	mux.HandleFunc("PUT /api/drives/{index}/autorip", s.handleToggleAutoRip)
+	for route, field := range driveToggles {
+		mux.HandleFunc("PUT /api/drives/{index}/"+route, s.handleToggleDrive(field))
+	}
 	mux.HandleFunc("PUT /api/drives/{index}/name", s.handleSetName)
 	mux.HandleFunc("POST /api/drives/{index}/accept", s.handleDriveAccept)
 	mux.HandleFunc("POST /api/drives/{index}/undo-accept", s.handleDriveUndoAccept)
@@ -221,61 +221,38 @@ func (s *Server) handleStartRip(w http.ResponseWriter, r *http.Request) {
 	respond(w, cmd, rep, err)
 }
 
-// handleToggleAutoNaming toggles auto-naming for a drive.
-func (s *Server) handleToggleAutoNaming(w http.ResponseWriter, r *http.Request) {
-	drivePath, ok := s.resolveDrive(w, r)
-	if !ok {
-		return
-	}
-
-	var body struct {
-		Enabled bool `json:"enabled"`
-	}
-	if !decodeJSON(w, r, &body, true) {
-		return
-	}
-
-	cmd := ripcycle.ToggleDrivePlan{DrivePath: drivePath, AutoNaming: &body.Enabled}
-	rep, err := s.cycle.Apply(r.Context(), cmd)
-	respond(w, cmd, rep, err)
+// driveToggles is the drive-toggle command table: the route suffix each
+// toggle PUTs under, and the ToggleDrivePlan field the decoded bool
+// selects. The mirror of the frontend's commands.js — one row per intent;
+// a fourth toggle is one row here, not a fourth handler.
+var driveToggles = map[string]func(*ripcycle.ToggleDrivePlan, *bool){
+	"auto-naming":   func(p *ripcycle.ToggleDrivePlan, b *bool) { p.AutoNaming = b },
+	"auto-sequence": func(p *ripcycle.ToggleDrivePlan, b *bool) { p.AutoSequence = b },
+	"autorip":       func(p *ripcycle.ToggleDrivePlan, b *bool) { p.AutoRip = b },
 }
 
-// handleToggleAutoSequence toggles Auto-Sequence for a drive.
-func (s *Server) handleToggleAutoSequence(w http.ResponseWriter, r *http.Request) {
-	drivePath, ok := s.resolveDrive(w, r)
-	if !ok {
-		return
-	}
+// handleToggleDrive is the one handler all drive-toggle routes share:
+// resolveDrive, decode {enabled}, select the plan field from the table,
+// Apply, respond.
+func (s *Server) handleToggleDrive(field func(*ripcycle.ToggleDrivePlan, *bool)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		drivePath, ok := s.resolveDrive(w, r)
+		if !ok {
+			return
+		}
 
-	var body struct {
-		Enabled bool `json:"enabled"`
-	}
-	if !decodeJSON(w, r, &body, true) {
-		return
-	}
+		var body struct {
+			Enabled bool `json:"enabled"`
+		}
+		if !decodeJSON(w, r, &body, true) {
+			return
+		}
 
-	cmd := ripcycle.ToggleDrivePlan{DrivePath: drivePath, AutoSequence: &body.Enabled}
-	rep, err := s.cycle.Apply(r.Context(), cmd)
-	respond(w, cmd, rep, err)
-}
-
-// handleToggleAutoRip toggles Autorip for a drive.
-func (s *Server) handleToggleAutoRip(w http.ResponseWriter, r *http.Request) {
-	drivePath, ok := s.resolveDrive(w, r)
-	if !ok {
-		return
+		cmd := ripcycle.ToggleDrivePlan{DrivePath: drivePath}
+		field(&cmd, &body.Enabled)
+		rep, err := s.cycle.Apply(r.Context(), cmd)
+		respond(w, cmd, rep, err)
 	}
-
-	var body struct {
-		Enabled bool `json:"enabled"`
-	}
-	if !decodeJSON(w, r, &body, true) {
-		return
-	}
-
-	cmd := ripcycle.ToggleDrivePlan{DrivePath: drivePath, AutoRip: &body.Enabled}
-	rep, err := s.cycle.Apply(r.Context(), cmd)
-	respond(w, cmd, rep, err)
 }
 
 // handleSetName sets a canonical name for a drive, overwriting any auto-named match.
