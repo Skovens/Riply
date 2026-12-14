@@ -187,42 +187,20 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 		if cleanName == "" {
 			cleanName = discName
 		}
-		shouldSearch := sessionMatch == nil && c.namer != nil && c.namer.Enabled() &&
-			naming.Searchable(cleanName)
 
-		if !shouldSearch && sessionMatch == nil && c.namer != nil && c.namer.Enabled() {
-			logger.Info("Skipping post-rip metadata search", "drive", drivePath, "parsed", parsedTitle, "disc", discName)
-		}
-
-		var match *naming.Result
-		if sessionMatch != nil {
-			match = sessionMatch
-		} else if shouldSearch {
-			// Fallback: search after rip if no auto-match was found. A
-			// classified type runs exactly that type's order; unclassified
-			// runs the auto path (movie pass, then immediate TV pass).
-			var (
-				results []naming.Result
-				err     error
-			)
+		// The fallback: when the session carries no match (no auto-match at
+		// insert time), the suggestion module searches and adopts — session-
+		// scoped here, so the drive's naming position is untouched, and
+		// silent: the outcome shows on the rip row. A manual name set or
+		// drive accept that arrived while the search was in flight wins
+		// (the record's own rule, inside the module).
+		if sessionMatch == nil {
+			mediaType := ""
 			if mt, ok := guess.MediaType(); ok {
-				results, err = c.namer.Search(c.baseCtx, cleanName, mt)
-			} else {
-				results, err = c.namer.SearchAuto(c.baseCtx, cleanName)
+				mediaType = string(mt)
 			}
-			if err == nil && len(results) > 0 {
-				match = &results[0]
-				logger.Info("Naming suggestion", "title", results[0].Title, "year", results[0].Year, "disc", discName)
-			} else if err != nil {
-				logger.Error("Metadata search after rip failed", "error", err)
-			}
-		}
-
-		// Persist the search result onto the session. A manual name set or
-		// drive accept that arrived while the search was in flight wins over
-		// the automatic suggestion.
-		if match != nil {
-			session.AdoptMatchIfUnnamed(*match)
+			// The adopted result lands on the session inside the module.
+			c.suggest(c.baseCtx, drivePath, discName, cleanName, mediaType, session, false)
 		}
 
 		// Snapshot dirs (config accessor is itself race-safe vs a concurrent
