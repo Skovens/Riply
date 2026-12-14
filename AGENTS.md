@@ -190,3 +190,9 @@ Five canonical triage roles, default label strings (`needs-triage`, `needs-info`
 ### Domain docs
 
 Single-context: `GLOSSARY.md` at repo root, ADRs in `docs/adr/`. See `docs/agents/domain.md`.
+
+### Asking the user
+
+- **Every clarifying question goes through the platform's interactive question tool — never a plain-text question in chat.** In omp this is the `ask` tool; in other harnesses use their equivalent structured/form prompt. If a question exists, it gets a form, not prose.
+- If you catch yourself typing a question as prose in chat, stop and convert it to the question tool instead.
+- Do not ask questions a tool call (file read, grep, `gh`) can answer; look it up first.
