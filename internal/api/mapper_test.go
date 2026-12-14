@@ -79,7 +79,7 @@ func TestRespondCollisionBody(t *testing.T) {
 // TestRespondSuccessBodies pins each command's success body at the seam;
 // app.js reads these shapes verbatim.
 func TestRespondSuccessBodies(t *testing.T) {
-	result := &move.MoveResult{Source: "/tmp/x", Destination: "/lib/x", MainFile: "x.mkv", Success: true}
+	result := &move.MoveResult{Source: "/tmp/x", Destination: "/lib/x", MainFile: "x.mkv"}
 	cases := []struct {
 		name     string
 		cmd      ripcycle.Command

@@ -19,24 +19,61 @@ type MovedEpisode struct {
 	Episode int    `json:"episode"`
 }
 
-// MoveResult holds the result of a move operation.
+// MoveResult is the landing payload of a completed move: what moved, and
+// where it landed. The outcome a move returns is Outcome (ADR-0016) — the
+// landing is the success-shaped arms' payload, not a decision of its own,
+// so it carries no Success/Error fields.
 type MoveResult struct {
-	Source       string `json:"source"`
-	Destination  string `json:"destination"`
-	MainFile     string `json:"main_file"`
-	Success      bool   `json:"success"`
-	FailedExtras int    `json:"failed_extras,omitempty"`
-	Error        string `json:"error,omitempty"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	MainFile    string `json:"main_file"`
 	// Episodes lists every episode file landed by a TV move (N1); empty
 	// for movie moves, which are fully described by MainFile.
 	Episodes []MovedEpisode `json:"episodes,omitempty"`
 }
 
+// Outcome is the one answer Move returns (ADR-0016): a sealed sum over
+// everything a move can decide, so no caller ever weighs a result against
+// an error. It mirrors the accept Result sum (ADR-0013) one layer down.
+// Callers type-switch once; errors.Is/As reaches the sentinels through the
+// arms' Err payloads.
+type Outcome interface{ isMoveOutcome() }
+
+// Moved: every file landed in the library; the rip dir was removed.
+type Moved struct{ Landing *MoveResult }
+
+// Partial: some files landed, some did not (H2 — the failed files stay in
+// the rip dir, which is kept). Files lists the basenames that did not
+// move; Err carries the human-readable summary.
+type Partial struct {
+	Landing *MoveResult
+	Files   []string
+	Err     error
+}
+
+// Canceled: the Transfer was canceled mid-move; state was rolled back to
+// the untouched pre-move layout.
+type Canceled struct{}
+
+// Collision: the move was refused before anything moved — destinations
+// already exist and Override was not set. Err is the CollisionError.
+type Collision struct{ Err CollisionError }
+
+// Failed: the move failed with no state change (missing rip dir, mkdir
+// error, a file that would not move at all). Err is the cause.
+type Failed struct{ Err error }
+
+func (Moved) isMoveOutcome()     {}
+func (Partial) isMoveOutcome()   {}
+func (Canceled) isMoveOutcome()  {}
+func (Collision) isMoveOutcome() {}
+func (Failed) isMoveOutcome()    {}
+
 // Move moves a ripped folder to the library with Jellyfin-compliant naming.
 // Target.Season > 0 selects the TV layout (see moveTV) rooted at Target.Root;
 // Season == 0 is the movie layout: {Title} ({Year})/{Title} ({Year}).mkv
 // with remaining MKVs under Extras/. year 0 means unknown.
-func Move(ripDir string, target Target, opt Options) (*MoveResult, error) {
+func Move(ripDir string, target Target, opt Options) Outcome {
 	if target.Season > 0 {
 		return moveTV(ripDir, target, opt)
 	}
@@ -53,14 +90,14 @@ func Move(ripDir string, target Target, opt Options) (*MoveResult, error) {
 
 	files, err := FindMKVs(ripDir)
 	if err != nil {
-		return nil, fmt.Errorf("find MKVs: %w", err)
+		return Failed{fmt.Errorf("find MKVs: %w", err)}
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no MKV files found in %s", ripDir)
+		return Failed{fmt.Errorf("no MKV files found in %s", ripDir)}
 	}
 	biggest, err := BiggestFile(files)
 	if err != nil {
-		return nil, err
+		return Failed{err}
 	}
 
 	// Stage every planned file pair: main file {Title} ({Year}).mkv, extras
@@ -69,7 +106,7 @@ func Move(ripDir string, target Target, opt Options) (*MoveResult, error) {
 	mainDest := movieFile(moviesDir, target.Title, target.Year)
 	var collision []string
 	if col, err := t.stageOne(biggest, mainDest); err != nil {
-		return nil, err
+		return Failed{err}
 	} else if col {
 		collision = append(collision, mainDest)
 	}
@@ -93,24 +130,24 @@ func Move(ripDir string, target Target, opt Options) (*MoveResult, error) {
 		staged[f] = true
 	}
 	if len(collision) > 0 {
-		return nil, CollisionError{Paths: collision}
+		return Collision{CollisionError{Paths: collision}}
 	}
 
 	// Create destination directories
 	if err := os.MkdirAll(destDir, 0755); err != nil {
-		return nil, fmt.Errorf("mkdir %s: %w", destDir, err)
+		return Failed{fmt.Errorf("mkdir %s: %w", destDir, err)}
 	}
 	if err := os.MkdirAll(extrasPath, 0755); err != nil {
-		return nil, fmt.Errorf("create extras dir: %w", err)
+		return Failed{fmt.Errorf("create extras dir: %w", err)}
 	}
 
 	// Move main file: {Title} ({Year}).mkv, or {Title}.mkv when year is unknown.
 	if err := t.safeMove(biggest, mainDest); err != nil {
 		if errors.Is(err, ErrCanceled) {
 			t.rollback()
-			return nil, err
+			return Canceled{}
 		}
-		return nil, fmt.Errorf("move main file: %w", err)
+		return Failed{fmt.Errorf("move main file: %w", err)}
 	}
 
 	// Move extras to Extras/ subfolder
@@ -122,7 +159,7 @@ func Move(ripDir string, target Target, opt Options) (*MoveResult, error) {
 		if err := t.moveOne(f, dest); err != nil {
 			if errors.Is(err, ErrCanceled) {
 				t.rollback()
-				return nil, err
+				return Canceled{}
 			}
 			logger.Warn("Could not move extra", "file", f, "error", err)
 			failed = append(failed, filepath.Base(f))
@@ -134,14 +171,11 @@ func Move(ripDir string, target Target, opt Options) (*MoveResult, error) {
 	if len(failed) > 0 {
 		msg := fmt.Sprintf("%d extra(s) failed to move; rip dir kept at %s", len(failed), ripDir)
 		logger.Error(msg, "title", target.Title)
-		return &MoveResult{
-			Source:       ripDir,
-			Destination:  destDir,
-			MainFile:     mainDest,
-			Success:      false,
-			FailedExtras: len(failed),
-			Error:        msg,
-		}, fmt.Errorf("%s", msg)
+		return Partial{
+			Landing: &MoveResult{Source: ripDir, Destination: destDir, MainFile: mainDest},
+			Files:   failed,
+			Err:     fmt.Errorf("%s", msg),
+		}
 	}
 
 	// Clean up empty rip directory
@@ -149,12 +183,11 @@ func Move(ripDir string, target Target, opt Options) (*MoveResult, error) {
 		logger.Warn("Failed to remove rip dir after move", "path", ripDir, "error", err)
 	}
 
-	return &MoveResult{
+	return Moved{&MoveResult{
 		Source:      ripDir,
 		Destination: destDir,
 		MainFile:    mainDest,
-		Success:     true,
-	}, nil
+	}}
 }
 
 // Target is the planned landing of a move: the library root the Placement
@@ -199,7 +232,7 @@ func Plan(moviesDir, tvDir, title string, year, season, episode int) Target {
 // uniqueDest. Episode numbers count up from `episode` (<=0 → 1).
 // An episode that fails to move keeps the rip dir and reports partial
 // failure through the result, mirroring the movie extras contract.
-func moveTV(ripDir string, target Target, opt Options) (*MoveResult, error) {
+func moveTV(ripDir string, target Target, opt Options) Outcome {
 	moviesDir, title, year, season, episode := target.Root, target.Title, target.Year, target.Season, target.Episode
 	logger.Info("Moving to library as TV", "title", title, "year", year, "season", season, "episode", episode, "rip_dir", ripDir)
 
@@ -211,17 +244,17 @@ func moveTV(ripDir string, target Target, opt Options) (*MoveResult, error) {
 
 	files, err := FindMKVs(ripDir)
 	if err != nil {
-		return nil, fmt.Errorf("find MKVs: %w", err)
+		return Failed{fmt.Errorf("find MKVs: %w", err)}
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no MKV files found in %s", ripDir)
+		return Failed{fmt.Errorf("no MKV files found in %s", ripDir)}
 	}
 
 	// Largest first: same ordering rule as the movie layout's biggest-file
 	// pick, so a disc's main feature leads the episode sequence.
 	biggest, err := BiggestFile(files)
 	if err != nil {
-		return nil, err
+		return Failed{err}
 	}
 	ordered := []string{biggest}
 	for _, f := range files {
@@ -241,18 +274,18 @@ func moveTV(ripDir string, target Target, opt Options) (*MoveResult, error) {
 		dest := episodeFile(moviesDir, title, year, season, epNum, strings.TrimSuffix(filepath.Base(f), ".mkv"))
 		col, err := t.stageOne(f, dest)
 		if err != nil {
-			return nil, err
+			return Failed{err}
 		}
 		if col {
 			collision = append(collision, dest)
 		}
 	}
 	if len(collision) > 0 {
-		return nil, CollisionError{Paths: collision}
+		return Collision{CollisionError{Paths: collision}}
 	}
 
 	if err := os.MkdirAll(seasonDir, 0755); err != nil {
-		return nil, fmt.Errorf("mkdir %s: %w", seasonDir, err)
+		return Failed{fmt.Errorf("mkdir %s: %w", seasonDir, err)}
 	}
 
 	var landed []MovedEpisode
@@ -263,7 +296,7 @@ func moveTV(ripDir string, target Target, opt Options) (*MoveResult, error) {
 		if err := t.safeMove(f, dest); err != nil {
 			if errors.Is(err, ErrCanceled) {
 				t.rollback()
-				return nil, err
+				return Canceled{}
 			}
 			logger.Warn("Could not move episode", "file", f, "error", err)
 			failed = append(failed, filepath.Base(f))
@@ -275,15 +308,11 @@ func moveTV(ripDir string, target Target, opt Options) (*MoveResult, error) {
 	if len(failed) > 0 {
 		msg := fmt.Sprintf("%d episode(s) failed to move; rip dir kept at %s", len(failed), ripDir)
 		logger.Error(msg, "title", target.Title)
-		return &MoveResult{
-			Source:       ripDir,
-			Destination:  seasonDir,
-			MainFile:     firstPath(landed),
-			Success:      false,
-			FailedExtras: len(failed),
-			Error:        msg,
-			Episodes:     landed,
-		}, fmt.Errorf("%s", msg)
+		return Partial{
+			Landing: &MoveResult{Source: ripDir, Destination: seasonDir, MainFile: firstPath(landed), Episodes: landed},
+			Files:   failed,
+			Err:     fmt.Errorf("%s", msg),
+		}
 	}
 
 	// Clean up empty rip directory (all files moved).
@@ -292,13 +321,12 @@ func moveTV(ripDir string, target Target, opt Options) (*MoveResult, error) {
 	}
 
 	logger.Info("TV move complete", "title", title, "episodes", len(landed), "season_dir", seasonDir)
-	return &MoveResult{
+	return Moved{&MoveResult{
 		Source:      ripDir,
 		Destination: seasonDir,
 		MainFile:    firstPath(landed),
-		Success:     true,
 		Episodes:    landed,
-	}, nil
+	}}
 }
 
 func firstPath(l []MovedEpisode) string {

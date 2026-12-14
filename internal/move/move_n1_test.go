@@ -26,15 +26,13 @@ func TestMoveTVSeasonLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := Move(ripDir, Plan(moviesDir, moviesDir, "The Test", 2015, 2, 3), Options{})
-	if err != nil {
-		t.Fatalf("Move TV = %v", err)
+	outc := Move(ripDir, Plan(moviesDir, moviesDir, "The Test", 2015, 2, 3), Options{})
+	m, ok := outc.(Moved)
+	if !ok {
+		t.Fatalf("outcome = %T, want Moved", outc)
 	}
-	if !result.Success {
-		t.Fatalf("result = %+v, want success", result)
-	}
-	if len(result.Episodes) != 2 {
-		t.Fatalf("Episodes = %d, want 2", len(result.Episodes))
+	if len(m.Landing.Episodes) != 2 {
+		t.Fatalf("Episodes = %d, want 2", len(m.Landing.Episodes))
 	}
 
 	// Biggest file (t00) must be the first episode: S02E03.
@@ -45,8 +43,8 @@ func TestMoveTVSeasonLayout(t *testing.T) {
 			t.Errorf("missing episode %v: %v", want, err)
 		}
 	}
-	if result.Episodes[0].Path != want1 || result.Episodes[0].Episode != 3 {
-		t.Errorf("first landed = %+v, want %s ep3", result.Episodes[0], want1)
+	if m.Landing.Episodes[0].Path != want1 || m.Landing.Episodes[0].Episode != 3 {
+		t.Errorf("first landed = %+v, want %s ep3", m.Landing.Episodes[0], want1)
 	}
 	// Movie layout must NOT be produced.
 	if _, err := os.Stat(filepath.Join(moviesDir, "The Test (2015)", "The Test.mkv")); err == nil {
@@ -72,8 +70,8 @@ func TestMoveTVCollisionHolds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip1, "title_t00.mkv"), []byte("first"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip1, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{}); err != nil {
-		t.Fatal(err)
+	if _, ok := Move(rip1, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{}).(Moved); !ok {
+		t.Fatal("first move did not land")
 	}
 
 	rip2 := filepath.Join(tmp, "rip2")
@@ -83,10 +81,16 @@ func TestMoveTVCollisionHolds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip2, "title_t00.mkv"), []byte("second"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Move(rip2, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{})
+	// The collision is an arm of the typed sum (ADR-0016), its
+	// CollisionError payload reachable through it.
+	outc2 := Move(rip2, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{})
+	c, ok := outc2.(Collision)
+	if !ok {
+		t.Fatalf("overlapping re-accept outcome = %T, want Collision", outc2)
+	}
 	var ce CollisionError
-	if !errors.As(err, &ce) {
-		t.Fatalf("overlapping re-accept err = %v, want CollisionError", err)
+	if !errors.As(c.Err, &ce) {
+		t.Fatalf("Collision.Err = %v, want CollisionError", c.Err)
 	}
 
 	seasonDir := filepath.Join(moviesDir, "Show (2020)", "Season 1")
@@ -141,15 +145,16 @@ func TestMoveTVPartialFailureKeepsRipDir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(ripDir, "bad.mkv"), 0o644) })
 
-	result, err := Move(ripDir, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{})
-	if err == nil {
-		t.Fatal("expected error for failed episode move")
+	tvOutc := Move(ripDir, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{})
+	p, ok := tvOutc.(Partial)
+	if !ok {
+		t.Fatalf("outcome = %T, want Partial", tvOutc)
 	}
-	if result == nil || result.Success {
-		t.Fatalf("result = %+v, want non-nil with Success=false", result)
+	if len(p.Files) != 1 {
+		t.Errorf("Partial.Files = %v, want 1 failed basename", p.Files)
 	}
-	if result.FailedExtras != 1 {
-		t.Errorf("FailedExtras = %d, want 1", result.FailedExtras)
+	if p.Landing == nil || len(p.Landing.Episodes) != 1 {
+		t.Error("Partial.Landing missing the landed episode")
 	}
 	// The failed episode must survive in the kept rip dir...
 	if _, err := os.Stat(filepath.Join(ripDir, "bad.mkv")); err != nil {
@@ -174,8 +179,8 @@ func TestMoveTVMergesIntoExistingShowFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip1, "a.mkv"), []byte("a"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip1, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{}); err != nil {
-		t.Fatal(err)
+	if _, ok := Move(rip1, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{}).(Moved); !ok {
+		t.Fatal("first move did not land")
 	}
 
 	rip2 := filepath.Join(tmp, "rip2")
@@ -185,8 +190,8 @@ func TestMoveTVMergesIntoExistingShowFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip2, "b.mkv"), []byte("b"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip2, Plan(moviesDir, moviesDir, "Show", 2020, 2, 1), Options{}); err != nil {
-		t.Fatal(err)
+	if _, ok := Move(rip2, Plan(moviesDir, moviesDir, "Show", 2020, 2, 1), Options{}).(Moved); !ok {
+		t.Fatal("second move did not land")
 	}
 
 	entries, err := os.ReadDir(moviesDir)

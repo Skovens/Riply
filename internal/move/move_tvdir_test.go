@@ -26,13 +26,14 @@ func TestMoveTVUsesSeparateTVDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Move(ripTV, Plan(moviesDir, tvDir, "KLOVN", 2010, 1, 1), Options{})
-	if err != nil {
-		t.Fatalf("Move TV = %v", err)
+	outc := Move(ripTV, Plan(moviesDir, tvDir, "KLOVN", 2010, 1, 1), Options{})
+	res, ok := outc.(Moved)
+	if !ok {
+		t.Fatalf("Move TV outcome = %T, want Moved", outc)
 	}
 	want := filepath.Join(tvDir, "KLOVN (2010)", "Season 1", "KLOVN - S01E01 - title_t00.mkv")
-	if res.Episodes[0].Path != want {
-		t.Errorf("TV episode landed at %q, want %q", res.Episodes[0].Path, want)
+	if res.Landing.Episodes[0].Path != want {
+		t.Errorf("TV episode landed at %q, want %q", res.Landing.Episodes[0].Path, want)
 	}
 	if _, err := os.Stat(want); err != nil {
 		t.Errorf("missing episode %v", err)
@@ -41,13 +42,14 @@ func TestMoveTVUsesSeparateTVDir(t *testing.T) {
 		t.Errorf("TV show leaked into moviesDir: %v", err)
 	}
 
-	res, err = Move(ripMovie, Plan(moviesDir, tvDir, "The Mask", 1994, 0, 0), Options{})
-	if err != nil {
-		t.Fatalf("Move movie = %v", err)
+	outc = Move(ripMovie, Plan(moviesDir, tvDir, "The Mask", 1994, 0, 0), Options{})
+	res, ok = outc.(Moved)
+	if !ok {
+		t.Fatalf("Move movie outcome = %T, want Moved", outc)
 	}
 	wantMain := filepath.Join(moviesDir, "The Mask (1994)", "The Mask (1994).mkv")
-	if res.MainFile != wantMain {
-		t.Errorf("movie landed at %q, want %q", res.MainFile, wantMain)
+	if res.Landing.MainFile != wantMain {
+		t.Errorf("movie landed at %q, want %q", res.Landing.MainFile, wantMain)
 	}
 	if _, err := os.Stat(filepath.Join(tvDir, "The Mask (1994)")); !os.IsNotExist(err) {
 		t.Errorf("movie leaked into tvDir: %v", err)

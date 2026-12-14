@@ -30,8 +30,10 @@ owned the bytes):
   coordinator's runtime registry is deleted; `POST /cancel-transfer`
   reaches the handle through the record.
 - The accept verbs keep what is theirs: the fill-limit gate, the canceled
-  triage, the hold parking, and the ADR-0013 outcome sum
-  (`*move.MoveResult | move.CollisionError | ErrCanceled`), unchanged.
+  triage, the hold parking, and the ADR-0013 outcome sum, unchanged.
+  (The move-side half of that list — `*move.MoveResult |
+  move.CollisionError | ErrCanceled` — is superseded by ADR-0016: the
+  move module answers with its own typed sum.)
 - Tests use real temp dirs; no fake-filesystem adapter exists (one adapter
   = a hypothetical seam).
 
