@@ -257,13 +257,31 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 	// the move read the same root, built once from the Placement decision.
 	target := move.Plan(dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode)
 	var result *move.MoveResult
+	var partial []string
 	if fail := c.runTransfer(sess, target.Root, func(tr *move.Transfer) error {
-		var err error
-		result, err = move.Move(sess.OutputDir, target, move.Options{
+		// The move answers with its own typed sum (ADR-0016); the verb's
+		// (result, err) contract is the adapter back across it, so
+		// runTransfer's triage and the classify paths downstream are
+		// unchanged.
+		switch o := move.Move(sess.OutputDir, target, move.Options{
 			Override: in.Override,
 			Transfer: tr,
-		})
-		return err
+		}).(type) {
+		case move.Moved:
+			result = o.Landing
+			return nil
+		case move.Partial:
+			result, partial = o.Landing, o.Files
+			return o.Err
+		case move.Canceled:
+			return move.ErrCanceled
+		case move.Collision:
+			return o.Err
+		case move.Failed:
+			return o.Err
+		default:
+			return fmt.Errorf("accept: move answered an unknown arm")
+		}
 	}, func(ce move.CollisionError) rs.Hold {
 		logger.Info("Transfer blocked by existing destination", "id", sess.ID, "title", match.Title, "paths", ce.Paths)
 		// The record's match is the match every queued request adopted,
@@ -274,11 +292,7 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 		}
 	}); fail != nil {
 		if fail.kind == moveFailed {
-			failedExtras := 0
-			if result != nil {
-				failedExtras = result.FailedExtras
-			}
-			logger.Error("Move failed", "title", match.Title, "failed_extras", failedExtras, "error", fail.err)
+			logger.Error("Move failed", "title", match.Title, "failed_extras", len(partial), "error", fail.err)
 		}
 		return nil, fail.err
 	}
@@ -691,7 +705,7 @@ func (c *Coordinator) ResolveCollision(sess *rs.Session, override bool, dirs Dir
 		if !ok {
 			return nil, fmt.Errorf("accept: title re-run answered %T, want MovedTitles", mt)
 		}
-		return &move.MoveResult{Destination: mt.Result.Dest, Success: true}, nil
+		return &move.MoveResult{Destination: mt.Result.Dest}, nil
 	}
 	result, err := c.Execute(sess, Signals{Season: h.Request.Season, Episode: h.Request.Episode, Override: true}, dirs)
 	if err != nil {

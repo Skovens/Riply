@@ -34,21 +34,22 @@ func TestMoveKeepsRipDirWhenExtraFails(t *testing.T) {
 		return safeMove(src, dst)
 	}
 
-	result, err := Move(ripDir, Plan(moviesDir, moviesDir, "Title", 2020, 0, 0), Options{})
-	if err == nil {
-		t.Fatal("Move reported success despite failed extra")
+	// The move answers with one typed sum (ADR-0016): the Partial arm
+	// carries the landing, the failed files, and the summary — no second
+	// channel to weigh against the first.
+	outc := Move(ripDir, Plan(moviesDir, moviesDir, "Title", 2020, 0, 0), Options{})
+	p, ok := outc.(Partial)
+	if !ok {
+		t.Fatalf("outcome = %T, want Partial", outc)
 	}
-	if result == nil {
-		t.Fatal("Move returned nil result with error")
+	if len(p.Files) != 1 {
+		t.Errorf("Partial.Files = %v, want 1 failed basename", p.Files)
 	}
-	if result.Success {
-		t.Error("Success must be false on failed extra")
+	if p.Landing == nil || p.Landing.MainFile == "" {
+		t.Error("Partial.Landing missing the landed main file")
 	}
-	if result.FailedExtras != 1 {
-		t.Errorf("FailedExtras = %d, want 1", result.FailedExtras)
-	}
-	if !strings.Contains(err.Error(), "1 extra(s)") {
-		t.Errorf("error must name the failed count: %v", err)
+	if !strings.Contains(p.Err.Error(), "1 extra(s)") {
+		t.Errorf("Partial.Err must name the failed count: %v", p.Err)
 	}
 
 	// The failed extra must survive in the kept rip dir.
@@ -79,12 +80,13 @@ func TestMoveRemovesRipDirWhenAllSucceed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := Move(ripDir, Plan(moviesDir, moviesDir, "Title", 2020, 0, 0), Options{})
-	if err != nil {
-		t.Fatalf("Move failed: %v", err)
+	outc := Move(ripDir, Plan(moviesDir, moviesDir, "Title", 2020, 0, 0), Options{})
+	m, ok := outc.(Moved)
+	if !ok {
+		t.Fatalf("outcome = %T, want Moved", outc)
 	}
-	if !result.Success || result.FailedExtras != 0 {
-		t.Errorf("result = %+v, want full success", result)
+	if m.Landing == nil || m.Landing.MainFile == "" {
+		t.Errorf("landing = %+v, want a landing", m.Landing)
 	}
 	if _, err := os.Stat(ripDir); !os.IsNotExist(err) {
 		t.Errorf("rip dir should be removed on success: %v", err)

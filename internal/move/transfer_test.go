@@ -2,7 +2,6 @@ package move
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -45,9 +44,9 @@ func TestMoveCancelRollsBack(t *testing.T) {
 	})
 	opt := Options{Transfer: tr}
 
-	_, err := Move(ripDir, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), opt)
-	if !errors.Is(err, ErrCanceled) {
-		t.Fatalf("Move err = %v, want ErrCanceled", err)
+	// Cancellation is an arm of the typed sum (ADR-0016).
+	if _, ok := Move(ripDir, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), opt).(Canceled); !ok {
+		t.Fatal("Move outcome = not Canceled")
 	}
 	if lastTotal != 2*(1<<20+100) {
 		t.Errorf("progress total = %d, want sum of both sources", lastTotal)
@@ -85,8 +84,8 @@ func TestMoveTVCollisionThenOverride(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip1, "e.mkv"), []byte("first"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip1, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{}); err != nil {
-		t.Fatal(err)
+	if _, ok := Move(rip1, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{}).(Moved); !ok {
+		t.Fatal("first move did not land")
 	}
 
 	rip2 := filepath.Join(tmp, "rip2")
@@ -96,8 +95,8 @@ func TestMoveTVCollisionThenOverride(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip2, "e.mkv"), []byte("second"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Move(rip2, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{Override: true}); err != nil {
-		t.Fatal(err)
+	if _, ok := Move(rip2, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{Override: true}).(Moved); !ok {
+		t.Fatal("override move did not land")
 	}
 
 	dest := filepath.Join(moviesDir, "Show (2020)", "Season 1", "Show - S01E01 - e.mkv")
