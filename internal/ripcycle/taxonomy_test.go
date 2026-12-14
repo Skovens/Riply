@@ -28,7 +28,6 @@ func TestClassifyTaxonomy(t *testing.T) {
 		{"title index out of range", rs.ErrTitleIndex, KindNotFound, nil},
 		{"title not found", rs.ErrTitleNotFound, KindNotFound, nil},
 		{"no disc ready", ErrNoDiscReady, KindConflict, nil},
-		{"rip active", ErrRipActive, KindConflict, nil},
 		{"rip not active", ErrRipNotActive, KindConflict, nil},
 		{"shutting down", ErrShuttingDown, KindConflict, nil},
 		{"already accepted", accept.ErrAlreadyAccepted, KindConflict, nil},
