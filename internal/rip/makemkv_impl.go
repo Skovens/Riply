@@ -55,6 +55,28 @@ type makeMKV struct {
 	// probeMu serialises re-probes so concurrent IsAvailable calls share
 	// one exec instead of stampeding makemkvcon.
 	probeMu sync.Mutex
+
+	// infoMu serialises the info-class invocations (availability probe,
+	// drive enumeration, disc-info). MakeMKV is a single-instance
+	// resource: two concurrent makemkvcon info runs can cross-read each
+	// other's disc (ADR-0018 — both drives resolving at once served one
+	// drive's title to the other card). Rip processes are NOT serialised:
+	// they run concurrently by design, and the mutex is held only for the
+	// short-lived info runs.
+	infoMu sync.Mutex
+}
+
+// collectInfo runs one info-class makemkvcon invocation under infoMu.
+// Every info/disc:* and enumeration call goes through this; Rip's mkv
+// invocations go through collect/proc.run directly and stay concurrent.
+func (m *makeMKV) collectInfo(ctx context.Context, args []string, hook func(string)) (string, error) {
+	waited := time.Now()
+	m.infoMu.Lock()
+	if d := time.Since(waited); d > 500*time.Millisecond {
+		logger.Info("Info invocation waited for another makemkvcon info run", "waited_ms", d.Milliseconds(), "args", strings.Join(args, " "))
+	}
+	defer m.infoMu.Unlock()
+	return m.collect(ctx, args, hook)
 }
 
 // NewMakeMKV creates a new MakeMKV ripper.
@@ -160,7 +182,7 @@ func (m *makeMKV) probe() (available bool, version string) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 
-	s, err := m.collect(ctx, []string{"-r", "info", "disc:0"}, nil)
+	s, err := m.collectInfo(ctx, []string{"-r", "info", "disc:0"}, nil)
 	if err != nil {
 		if ctx.Err() != nil && strings.Contains(s, "MSG:1005") {
 			// Timed out, but the banner proves the binary exists.
@@ -238,7 +260,7 @@ func (m *makeMKV) resolveDriveIndex(ctx context.Context, devPath string) int {
 	defer cancel()
 
 	// `info disc:9999` lists all drives without opening any specific disc.
-	out, err := m.collect(listCtx, []string{"-r", "info", "disc:9999"}, nil)
+	out, err := m.collectInfo(listCtx, []string{"-r", "info", "disc:9999"}, nil)
 	if err != nil && listCtx.Err() != nil {
 		logger.Warn("resolveDriveIndex: enumeration timed out; falling back to /dev/srN suffix",
 			"path", devPath, "fallback_index", fallback)
@@ -331,9 +353,9 @@ func (m *makeMKV) readDiscInfo(ctx context.Context, driveIdx int) (DiscInfo, boo
 
 	// Scan the whole output: cancelling on title would truncate the TINFO
 	// metadata the disc hash is computed from.
-	out, _ := m.collect(timeoutCtx, []string{"-r", "info", fmt.Sprintf("disc:%d", driveIdx)}, hook)
+	out, _ := m.collectInfo(timeoutCtx, []string{"-r", "info", fmt.Sprintf("disc:%d", driveIdx)}, hook)
 
-	info := parseDiscInfo(out)
+	info := parseDiscInfo(out, driveIdx)
 	logger.Debug("readDiscInfo result", "drive", driveIdx, "disc", info.Title, "hash", info.Hash)
 	return info, hasMediaInOutput(out)
 }
@@ -518,7 +540,25 @@ var tinfoRegex = regexp.MustCompile(`^TINFO:(\d+),(\d+),\d+,"(.*)"`)
 // The disc hash is SHA-256 over the sorted (titleIndex, code, value) TINFO
 // triples, so identically-named discs with different title structure hash
 // differently while the same disc hashes stably across runs.
-func parseDiscInfo(output string) DiscInfo {
+// parseDriveIndex selects the DRV line whose MakeMKV drive index equals
+// driveIdx: `info disc:N` output carries DRV lines for ALL drives, each
+// with that drive's own disc name, so the old first-valid-DVR-line pick
+// served one drive's title to the other drive's card when both drives
+// held discs. Returns -1 when no DRV line carries the index (older or
+// degenerate output) so the caller can fall back.
+func parseDriveIndex(line string) int {
+	matches := drvRegex.FindStringSubmatch(line)
+	if matches == nil {
+		return -1
+	}
+	idx, err := strconv.Atoi(matches[1])
+	if err != nil {
+		return -1
+	}
+	return idx
+}
+
+func parseDiscInfo(output string, driveIdx int) DiscInfo {
 	lines := strings.Split(output, "\n")
 
 	var title string
@@ -536,9 +576,13 @@ func parseDiscInfo(output string) DiscInfo {
 			if discName != "" {
 				logger.Debug("parseDiscInfo DRV", "drive", driveName, "disc", discName)
 			}
-			if title == "" && discName != "" && discName != "DVDVolume" && discName != "Blu-ray Disc" {
-				title = discName
-				logger.Info("parseDiscInfo using disc name", "title", title)
+			// Only the requested drive's DRV line names this disc; the
+			// enumeration section lists every drive's own disc name.
+			if idx := parseDriveIndex(line); idx == driveIdx {
+				if title == "" && discName != "" && discName != "DVDVolume" && discName != "Blu-ray Disc" {
+					title = discName
+					logger.Info("parseDiscInfo using disc name", "title", title, "drive_index", idx)
+				}
 			}
 			continue
 		}
