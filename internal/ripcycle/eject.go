@@ -130,7 +130,7 @@ func acceptOutcome(res accept.Result) (Reply, error) {
 	case accept.Moved:
 		return Moved{Result: r.Result}, nil
 	case accept.MovedTitles:
-		return Moved{Dest: r.Result.Dest}, nil
+		return MovedTitle{Dest: r.Result.Dest}, nil
 	}
 	err, ok := accept.ErrOf(res)
 	if !ok {
@@ -246,8 +246,11 @@ func (c *Cycle) resolveCollision(id int, override bool) (Reply, error) {
 	if err != nil {
 		return nil, err
 	}
-	// result == nil: the override was declined; the reply carries no result
-	// so the caller answers with the declined body.
+	// The declined override is an arm of the reply (ADR-0017), not a nil
+	// inside a typed sum.
+	if result == nil {
+		return Declined{}, nil
+	}
 	return Moved{Result: result}, nil
 }
 

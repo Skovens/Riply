@@ -268,24 +268,28 @@ type (
 	// Queued reports a queued accept (Accept on a running rip); Updated
 	// distinguishes a first queue from a queued-request update.
 	Queued struct{ Updated bool }
-	// Moved carries an executed accept (Accept / ResolveCollision) or the
-	// destination of a single title (AcceptTitle). Result is nil when a
-	// collision override was declined — nothing moved.
-	Moved struct {
-		Result *move.MoveResult
-		Dest   string
-	}
+	// The reply mirrors the accept sum (ADR-0017): one arm per meaning, no
+	// optional fields, no nil encoding.
+	// Moved carries an executed whole-rip accept (Accept / ResolveCollision
+	// with override): the files are in the library.
+	Moved struct{ Result *move.MoveResult }
+	// MovedTitle carries the destination of a single title (AcceptTitle).
+	MovedTitle struct{ Dest string }
+	// Declined: a ResolveCollision override was declined — nothing moved.
+	Declined struct{}
 	// Accepted carries the resolved drive-accept title (AcceptDrive).
 	Accepted struct{ Title string }
 	// Done reports a completed cancel / undo / eject / transfer-cancel.
 	Done struct{}
 )
 
-func (Started) isReply()  {}
-func (Queued) isReply()   {}
-func (Moved) isReply()    {}
-func (Accepted) isReply() {}
-func (Done) isReply()     {}
+func (Started) isReply()    {}
+func (Queued) isReply()     {}
+func (Moved) isReply()      {}
+func (MovedTitle) isReply() {}
+func (Declined) isReply()   {}
+func (Accepted) isReply()   {}
+func (Done) isReply()       {}
 
 // Apply is the command seam: the sealed set of rip-touching user actions
 // (ADR-0002). The commands validate themselves at the seam (Validate on

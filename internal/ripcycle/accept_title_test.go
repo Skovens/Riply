@@ -67,7 +67,7 @@ func TestAcceptTitleUsesIndexNotName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("accept-title: %v", err)
 	}
-	if dest := rep.(Moved).Dest; dest == "" {
+	if dest := rep.(MovedTitle).Dest; dest == "" {
 		t.Error("accept-title reply missing destination")
 	}
 
