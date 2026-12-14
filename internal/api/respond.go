@@ -114,19 +114,20 @@ func respondReply(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Repl
 		}
 
 	case ripcycle.AcceptTitle:
-		writeJSON(w, map[string]string{"status": "ok", "destination": rep.(ripcycle.Moved).Dest})
+		writeJSON(w, map[string]string{"status": "ok", "destination": rep.(ripcycle.MovedTitle).Dest})
 
 	case ripcycle.UndoAccept:
 		writeJSON(w, map[string]string{"status": "ok", "message": "Accept cancelled, rip will continue"})
 
 	case ripcycle.ResolveCollision:
-		// result == nil: the Override was declined; nothing moved.
-		result := rep.(ripcycle.Moved).Result
-		if result == nil {
+		// The declined override is its own arm (ADR-0017), not a nil inside
+		// Moved — no runtime nil check on the reply.
+		switch rep := rep.(type) {
+		case ripcycle.Declined:
 			writeJSON(w, map[string]string{"status": "declined", "message": "Accept dropped, files untouched"})
-			return
+		case ripcycle.Moved:
+			writeJSON(w, rep.Result)
 		}
-		writeJSON(w, result)
 
 	case ripcycle.CancelTransfer:
 		w.WriteHeader(http.StatusAccepted)
