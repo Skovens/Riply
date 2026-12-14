@@ -31,31 +31,40 @@ the channel shape that was shallow.
   `Move` (movie and TV arms alike) returns. Callers type-switch once; no
   caller weighs a result against an error.
 - **Arms:** `Moved{Landing}` (everything landed, rip dir removed) ·
-  `Partial{Landing, Files, Err}` (H2 — failed basenames listed, rip dir
-  kept) · `Canceled{}` (transfer canceled, state rolled back) ·
+  `Partial{Landing, Err}` (H2 — rip dir kept; Err names the failed count)
+  · `Canceled{}` (transfer canceled, state rolled back) ·
   `Collision{Err CollisionError}` (refused untouched, paths listed) ·
-  `Failed{Err}` (nothing moved, no state change). `errors.Is/As` reaches
-  the sentinels and the typed `CollisionError` through the arms' `Err`
-  payloads, so the classifier (ADR-0007) and the hold parking (ADR-0009)
-  work unchanged.
+  `Failed{Err}` (nothing moved, no state change) · `MovedTitle{Result}`
+  (the per-title move landed exactly the selected file). `errors.Is/As`
+  reaches the sentinels and the typed `CollisionError` through the arms'
+  `Err` payloads, so the classifier (ADR-0007) and the hold parking
+  (ADR-0009) work unchanged.
 - **`MoveResult` is the landing payload**, not a decision: `Source`,
   `Destination`, `MainFile`, `Episodes`. `Success`, `FailedExtras`, and
-  `Error` are gone — the arm decides, the partial's `Files` list replaces
-  the count.
-- **Scope is move-only.** The accept coordinator keeps its
-  `(result, err)` contract (ADR-0013's sum sits above it): `executeLocked`
-  adapts the arms back across the seam in one switch — `Partial` carries
-  its error to `runTransfer`'s triage, `Canceled` maps to
-  `move.ErrCanceled` — so the classify paths, the `Failed{Err}` arm of
-  `ExecuteQueued`, and every HTTP reply are observably unchanged.
-  `MoveTitleFile` and `PreviewTitles` are untouched: a single-file move
-  has no partial arm to model.
+  `Error` are gone — the arm decides.
+- **The arm survives to the verbs** (widened 2026-12-14, same day): the
+  move call inside accept's `runTransfer` spine returns the `Outcome`
+  itself, and the spine triages the arms — `Canceled` publishes the
+  cancel event, `Collision` parks the hold, `Failed`/`Partial` become a
+  `moveFailed`. No caller re-derives `Canceled` or `Collision` by probing
+  the error; the verbs' closures return the outcome they called for and
+  switch on it for their success path. `MoveTitleFile` joins the sum with
+  its `MovedTitle` arm (naming mirrors ADR-0017's reply), and
+  `MoveTitlesResult` shrinks to the landing payload the same way
+  `MoveResult` did. The verbs' `(result, err)` contract above the spine
+  (Execute, and the accept Result sum, ADR-0013) is unchanged, as is
+  `classify` — probing the sentinels is the classifier's job (ADR-0007).
+  `PreviewTitles` is untouched: it reports, it does not decide.
+- `Partial.Files` was dropped: no consumer read the list beyond a
+  `len()` in one log line, and the count lives in `Partial.Err`'s
+  summary. The arm's payload is the landing, not the failure list.
 
 ## Consequences
 
 - Partial-failure tests assert one value; the "read the result despite
   the error" rule is gone from the interface.
-- A move-outcome change is a move-module change; accept's adapter switch
-  is the only place that maps arms to the older contract.
+- A move-outcome change is a move-module change; the Transfer spine is
+  the only triage home, and each verb's success switch is the only
+  landing decode.
 - `ResolveCollision`'s synthetic reply loses its `Success: true` — the
   field no longer exists to set.
