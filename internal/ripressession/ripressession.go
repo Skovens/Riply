@@ -138,6 +138,7 @@ type Session struct {
 	parsedTitle    string         // from ParseTitle()
 	queued         *QueuedRequest // the accept recorded while the rip runs
 	hold           *Hold          // a parked Collision hold: request + Override question
+	transfer       TransferHandle // the running Transfer's cancel handle
 	// plan is the resolved Placement decision: stored at rip completion,
 	// replaced when an accept re-resolves it. The wire fields (media_type,
 	// season_number, episode_number) are projections in Snapshot.
@@ -417,11 +418,39 @@ func (s *Session) ClearQueued() {
 	s.queued = nil
 }
 
+// TransferHandle is the record's handle on its running Transfer: the one
+// fact the cancel path needs. Satisfied by *move.Transfer; the small
+// interface keeps the record dependency-free of move.
+type TransferHandle interface{ Cancel() }
+
+// SetTransfer stamps the session's running Transfer. The accept
+// serialisation (WithAcceptLock) guarantees at most one in flight.
+func (s *Session) SetTransfer(h TransferHandle) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.transfer = h
+}
+
+// Transfer returns the running Transfer's handle, or nil.
+func (s *Session) Transfer() TransferHandle {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.transfer
+}
+
+// ClearTransfer unstamps the slot: the Transfer ended (whatever the
+// outcome), so cancel requests after this are a safe no-op.
+func (s *Session) ClearTransfer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.transfer = nil
+}
+
 // Hold parks a Collision hold: the request stays in the hold slot together
 // with the destination paths the Transfer refused to overwrite, and the
 // Override question shows on the rip row until resolved. Nothing moved,
 // nothing recorded. Refuses with ErrQuestionPending when a question is
-// already parked — at most one Override question per session, checked and
+// already parked — at most one Override question per session. The hold is
 // written atomically under the record's own lock.
 func (s *Session) Hold(h Hold) error {
 	s.mu.Lock()
