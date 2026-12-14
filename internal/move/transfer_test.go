@@ -1,6 +1,7 @@
 package move
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -31,24 +32,18 @@ func TestMoveCancelRollsBack(t *testing.T) {
 	t.Cleanup(func() { renameFile = origRename })
 	renameFile = func(_, _ string) error { return &os.LinkError{Op: "rename", Err: syscall.EXDEV} }
 
-	cancel := make(chan struct{})
 	var progressCalls int
 	var lastDone, lastTotal int64
-	opt := Options{
-		Canceled: cancel,
-		Progress: func(done, total int64) {
-			progressCalls++
-			lastDone, lastTotal = done, total
-			if done > 0 {
-				// The first file is in; stop before the second.
-				select {
-				case <-cancel:
-				default:
-					close(cancel)
-				}
-			}
-		},
-	}
+	var tr *Transfer
+	tr = StartTransfer(context.Background(), func(eventType string, p Progress) {
+		progressCalls++
+		lastDone, lastTotal = p.Done, p.Total
+		if p.Done > 0 {
+			// The first file is in; stop before the second.
+			tr.Cancel()
+		}
+	})
+	opt := Options{Transfer: tr}
 
 	_, err := Move(ripDir, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), opt)
 	if !errors.Is(err, ErrCanceled) {

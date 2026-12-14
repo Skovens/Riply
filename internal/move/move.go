@@ -488,21 +488,18 @@ func BiggestFile(files []string) (string, error) {
 var moveFile = safeMove
 
 // Options carries the Transfer controls for a move. The zero value moves
-// with no progress reporting, no cancellation, and no override — a
-// destination collision aborts the move untouched.
+// with no Transfer in flight: no progress reporting, no cancellation, and
+// no override — a destination collision aborts the move untouched.
 type Options struct {
 	// Override replaces existing destination files. When false, any
 	// existing destination aborts the move with a CollisionError before
 	// anything is touched — the caller asks the user (manual accepts) or
 	// holds the Transfer (queued accepts).
 	Override bool
-	// Progress reports cumulative bytes copied across all files; nil skips
-	// reporting. Called at most once per MiB and once per file.
-	Progress func(done, total int64)
-	// Canceled closes to cancel the Transfer: destinations the move created
-	// in the library are removed, the rip directory is left untouched, and
-	// the move returns ErrCanceled.
-	Canceled <-chan struct{}
+	// Transfer carries the running Transfer (internal/move/transfer.go):
+	// cancellation, byte bookkeeping, and progress publication all live
+	// behind it. Nil means none of the three.
+	Transfer *Transfer
 }
 
 // CollisionError reports the destination files that already exist. The move
@@ -516,14 +513,12 @@ func (e CollisionError) Error() string {
 // ErrCanceled is returned when a Transfer was canceled mid-flight.
 var ErrCanceled = errors.New("transfer canceled")
 
-// transfer tracks one in-flight move: byte totals for Progress and
-// per-destination bookkeeping for the cancel rollback.
+// transfer tracks one in-flight move: the per-destination bookkeeping for
+// the cancel rollback, plus the Options.Transfer's byte totals and
+// progress publication (nil Transfer: no cancel checks, no reports).
 type transfer struct {
-	opt   Options
-	total int64
-	done  int64
-	// lastReport throttles Progress to one call per MiB.
-	lastReport int64
+	opt Options
+	tr  *Transfer
 	// created records each planned destination with whether the path
 	// already existed. Cancel rollback removes only newly created files:
 	// an override-replaced file cannot be restored, and it was a valid
@@ -540,7 +535,7 @@ type destRecord struct {
 }
 
 func newTransfer(opt Options, bases ...string) *transfer {
-	return &transfer{opt: opt, bases: bases}
+	return &transfer{opt: opt, tr: opt.Transfer, bases: bases}
 }
 
 // stageOne records one planned file pair: it stats the source (size feeds
@@ -561,29 +556,22 @@ func (t *transfer) stageOne(src, dst string) (collision bool, err error) {
 	if existed && !t.opt.Override {
 		return true, nil
 	}
-	t.total += info.Size()
+	if t.tr != nil {
+		t.tr.total += info.Size()
+	}
 	return false, nil
 }
 
 // canceled reports whether the Transfer has been canceled.
 func (t *transfer) canceled() bool {
-	select {
-	case <-t.opt.Canceled:
-		return true
-	default:
-		return false
-	}
+	return t.tr != nil && t.tr.canceled()
 }
 
 // report emits cumulative progress at most once per MiB and always at the
 // end of a file.
 func (t *transfer) report() {
-	if t.opt.Progress == nil || t.total == 0 {
-		return
-	}
-	if t.done >= t.total || t.done-t.lastReport >= 1<<20 {
-		t.opt.Progress(t.done, t.total)
-		t.lastReport = t.done
+	if t.tr != nil {
+		t.tr.report()
 	}
 }
 
@@ -600,7 +588,9 @@ func (t *transfer) moveOne(src, dst string) error {
 	if err := moveFile(src, dst); err != nil {
 		return err
 	}
-	t.done += info.Size()
+	if t.tr != nil {
+		t.tr.done += info.Size()
+	}
 	t.report()
 	return nil
 }
@@ -650,8 +640,9 @@ type noReadFrom struct{ io.Writer }
 // field (never embeds it): *os.File's io.WriterTo would let io.Copy take a
 // kernel-side shortcut that bypasses counting and the cancel check.
 type progressReader struct {
-	f *os.File
-	t *transfer
+	f  *os.File
+	t  *transfer
+	tr *Transfer
 }
 
 func (p *progressReader) Read(b []byte) (int, error) {
@@ -659,10 +650,10 @@ func (p *progressReader) Read(b []byte) (int, error) {
 		return 0, ErrCanceled
 	}
 	n, err := p.f.Read(b)
-	if n > 0 {
-		p.t.done += int64(n)
-		p.t.report()
+	if n > 0 && p.tr != nil {
+		p.tr.done += int64(n)
 	}
+	p.t.report()
 	return n, err
 }
 
@@ -754,7 +745,9 @@ func (t *transfer) safeMove(src, dst string) error {
 	}
 	if err := renameFile(src, dst); err == nil {
 		if info, serr := os.Stat(dst); serr == nil {
-			t.done += info.Size()
+			if t.tr != nil {
+				t.tr.done += info.Size()
+			}
 			t.report()
 		}
 		return nil
@@ -769,7 +762,7 @@ func (t *transfer) safeMove(src, dst string) error {
 	}
 	defer srcFile.Close()
 
-	if err := safeMoveFrom(src, dst, &progressReader{f: srcFile, t: t}, func(w io.Writer) io.Writer {
+	if err := safeMoveFrom(src, dst, &progressReader{f: srcFile, t: t, tr: t.tr}, func(w io.Writer) io.Writer {
 		return noReadFrom{w} // hide ReadFrom: copy_file_range would bypass counting and cancel
 	}); err != nil {
 		if errors.Is(err, ErrCanceled) {

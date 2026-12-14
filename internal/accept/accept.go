@@ -26,7 +26,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"riply/internal/library"
@@ -45,29 +44,18 @@ import (
 // the caller's seams: the fill-limit policy reads live config and probes
 // the filesystem, and auto-eject is drive-lifecycle business, neither of
 // which belongs inside the accept state machine.
+//
+// A running Transfer's identity (cancel handle, speed math, publication)
+// lives in internal/move's Transfer module; the record stamps the handle
+// (Session.SetTransfer) so POST /cancel-transfer reaches it — no
+// coordinator-side registry, matching how the Collision hold is a record
+// slot (ADR-0010).
 type Coordinator struct {
 	ctx         context.Context
 	lib         *library.Store
 	sse         *sse.Manager
 	fillLimit   func(drivePath, destRoot, ripDir string) error
 	afterAccept func(drivePath, discName string)
-
-	// transfers tracks the in-flight Transfer per session so the HTTP shell
-	// can cancel it (POST /cancel-transfer). An evicted runtime registry —
-	// entries are removed when the Transfer ends — with no ordering
-	// invariant. Session identity itself is not re-derived here: the
-	// accept serialisation lives on the record (Session.WithAcceptLock).
-	mu        sync.Mutex
-	transfers map[*rs.Session]*transferHandle
-}
-
-// transferHandle is one in-flight Transfer's cancel handle plus the state
-// the progress publisher needs to compute speed. The cancel func is read
-// from any goroutine; the byte bookkeeping is owned by the mover.
-type transferHandle struct {
-	cancel    context.CancelFunc
-	lastSent  time.Time
-	lastBytes int64
 }
 
 // NewCoordinator wires a coordinator. ctx is the long-lived server context
@@ -81,7 +69,6 @@ func NewCoordinator(ctx context.Context, lib *library.Store, sseMgr *sse.Manager
 		sse:         sseMgr,
 		fillLimit:   fillLimit,
 		afterAccept: afterAccept,
-		transfers:   make(map[*rs.Session]*transferHandle),
 	}
 }
 
@@ -181,8 +168,9 @@ type transferFailure struct {
 
 // runTransfer is the one Transfer spine both accept verbs delegate to —
 // the choreography that must not drift between them (the #98 class of bug
-// hid in exactly this copy): the fill-limit check, the transfer controls
-// (progress + cancel registration, unregistered as soon as the move
+// hid in exactly this copy): the fill-limit check, opening the Transfer
+// module's runtime (the move.Options.Transfer handle, stamped on the
+// record so the cancel path reaches it, cleared as soon as the move
 // returns), the verb's move call, and the failure triage — the
 // canceled-transfer publication and the Collision hold park + question
 // publication, with the hold built by the verb's holdFor. It returns nil
@@ -191,14 +179,15 @@ type transferFailure struct {
 // with each kind (a whole-rip accept resets nothing, a title accept
 // returns its row to pending).
 func (c *Coordinator) runTransfer(sess *rs.Session, destRoot string,
-	moveCall func(progress func(done, total int64), canceled <-chan struct{}) error,
+	moveCall func(tr *move.Transfer) error,
 	holdFor func(ce move.CollisionError) rs.Hold) *transferFailure {
 	if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
 		return &transferFailure{kind: fillLimited, err: FillLimitError{err}}
 	}
-	progress, canceled := c.startTransfer(sess)
-	defer c.stopTransfer(sess)
-	if err := moveCall(progress, canceled); err != nil {
+	tr := move.StartTransfer(c.ctx, c.publisher(sess))
+	sess.SetTransfer(tr)
+	defer sess.ClearTransfer()
+	if err := moveCall(tr); err != nil {
 		if c.triageCanceled(sess, err) {
 			return &transferFailure{kind: transferCanceled, err: err}
 		}
@@ -268,12 +257,11 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 	// the move read the same root, built once from the Placement decision.
 	target := move.Plan(dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode)
 	var result *move.MoveResult
-	if fail := c.runTransfer(sess, target.Root, func(progress func(done, total int64), canceled <-chan struct{}) error {
+	if fail := c.runTransfer(sess, target.Root, func(tr *move.Transfer) error {
 		var err error
 		result, err = move.Move(sess.OutputDir, target, move.Options{
 			Override: in.Override,
-			Progress: progress,
-			Canceled: canceled,
+			Transfer: tr,
 		})
 		return err
 	}, func(ce move.CollisionError) rs.Hold {
@@ -450,12 +438,11 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 		// The Transfer spine owns the shared choreography; this verb
 		// supplies its move call and the hold's title reference. On failure
 		// the verb owns the logging and resets its title row.
-		if fail := c.runTransfer(sess, target.Root, func(progress func(done, total int64), canceled <-chan struct{}) error {
+		if fail := c.runTransfer(sess, target.Root, func(tr *move.Transfer) error {
 			var err error
 			result, err = move.MoveTitleFile(sess.OutputDir, target, title.SourceFile, title.IsMainFile, move.Options{
 				Override: req.Override,
-				Progress: progress,
-				Canceled: canceled,
+				Transfer: tr,
 			})
 			return err
 		}, func(ce move.CollisionError) rs.Hold {
@@ -637,57 +624,36 @@ func (c *Coordinator) holdCollision(sess *rs.Session, h rs.Hold) error {
 	return nil
 }
 
-// startTransfer registers a Transfer for the session: the cancel handle
-// backs POST /cancel-transfer, and the progress callback publishes
-// transfer_progress events with the speed computed between reports.
-func (c *Coordinator) startTransfer(sess *rs.Session) (progress func(done, total int64), canceled <-chan struct{}) {
-	ctx, cancel := context.WithCancel(c.ctx)
-	h := &transferHandle{cancel: cancel, lastSent: time.Now()}
-	c.mu.Lock()
-	c.transfers[sess] = h
-	c.mu.Unlock()
-
-	progress = func(done, total int64) {
-		// Owned by the mover goroutine; CancelTransfer only closes the
-		// context channel, so the bookkeeping needs no lock.
-		if total <= 0 {
+// publisher adapts the Transfer module's reports to the SSE vocabulary:
+// the byte totals, cadence, and speed math live in internal/move; only the
+// wire event leaves here. Events with no staged bytes are never published.
+func (c *Coordinator) publisher(sess *rs.Session) move.Publisher {
+	return func(eventType string, p move.Progress) {
+		if p.Total <= 0 {
 			return
 		}
-		p := &sse.Progress{
-			Phase:          "transfer",
-			Percent:        float64(done) / float64(total) * 100,
-			TotalBytes:     done,
-			EstimatedTotal: total,
-		}
-		if elapsed := time.Since(h.lastSent); elapsed > 0 && done > h.lastBytes {
-			p.SpeedMBPS = float64(done-h.lastBytes) / 1e6 / elapsed.Seconds()
-		}
-		h.lastSent = time.Now()
-		h.lastBytes = done
-		c.publish(sse.Event{Type: "transfer_progress", RipID: sess.ID, Progress: p})
+		c.publish(sse.Event{
+			Type:  eventType,
+			RipID: sess.ID,
+			Progress: &sse.Progress{
+				Phase:          "transfer",
+				Percent:        float64(p.Done) / float64(p.Total) * 100,
+				TotalBytes:     p.Done,
+				EstimatedTotal: p.Total,
+				SpeedMBPS:      p.SpeedMBPS,
+			},
+		})
 	}
-	return progress, ctx.Done()
-}
-
-// stopTransfer unregisters the session's Transfer, whatever the outcome.
-func (c *Coordinator) stopTransfer(sess *rs.Session) {
-	c.mu.Lock()
-	if h := c.transfers[sess]; h != nil {
-		h.cancel()
-		delete(c.transfers, sess)
-	}
-	c.mu.Unlock()
 }
 
 // CancelTransfer cancels the session's in-flight Transfer: the mover
-// removes what it created and returns ErrCanceled.
+// removes what it created and returns ErrCanceled. The handle lives in the
+// record's slot (SetTransfer/ClearTransfer); with no Transfer in flight —
+// or one that already ended — this is a safe no-op.
 func (c *Coordinator) CancelTransfer(sess *rs.Session) {
-	c.mu.Lock()
-	h := c.transfers[sess]
-	c.mu.Unlock()
-	if h != nil {
+	if h := sess.Transfer(); h != nil {
 		logger.Info("Transfer cancel requested", "id", sess.ID)
-		h.cancel()
+		h.Cancel()
 	}
 }
 
