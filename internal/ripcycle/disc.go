@@ -70,39 +70,12 @@ func (c *Cycle) discReady(n drive.DiscNotice) {
 // unnamed — a manual name or drive accept that landed meanwhile wins.
 func (c *Cycle) autoNamingSearch(drivePath, discName, cleanName string) {
 	defer c.positions.ClearPending(drivePath)
-	results, err := c.namer.SearchAuto(c.baseCtx, cleanName)
-	if err != nil {
-		c.sse.Publish(sse.Event{
-			Type:    "naming_failed",
-			Drive:   drivePath,
-			Message: fmt.Sprintf("Auto-naming failed: %v", err),
-		})
-		return
-	}
-	if len(results) == 0 {
-		c.sse.Publish(sse.Event{
-			Type:    "naming_failed",
-			Drive:   drivePath,
-			Message: "Auto-naming: no metadata match found",
-		})
-		return
-	}
-
-	c.positions.SetMatch(drivePath, results[0])
-	c.mu.Lock()
-	for _, sess := range c.rips {
-		if sess.DrivePath == drivePath && sess.Active() {
-			sess.AdoptMatchIfUnnamed(results[0])
-		}
-	}
-	c.mu.Unlock()
-
-	logger.Info("Auto-named", "title", results[0].Title, "year", results[0].Year, "disc", discName)
-	c.sse.Publish(sse.Event{
-		Type:    "naming_match",
-		Drive:   drivePath,
-		Message: fmt.Sprintf("Found match: %s (%d)", results[0].Title, results[0].Year),
-	})
+	// The suggestion module owns the gates, the auto pass, the adoption
+	// (drive-scoped here: the position store plus unnamed active sessions)
+	// and the naming_match / naming_failed events; this site owns only the
+	// insert timing — the pending flag and the naming_started event were
+	// published synchronously in discReady.
+	c.suggest(c.baseCtx, drivePath, discName, cleanName, "", nil, true)
 }
 
 // duplicateWarning checks library history for a previous rip of this disc
