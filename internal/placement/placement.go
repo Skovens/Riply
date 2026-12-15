@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"riply/internal/library"
 	"riply/internal/naming"
 )
 
@@ -209,6 +210,18 @@ type Position struct {
 // (ADR-0001) — the difference is only that the store logged the fault.
 type Filler interface {
 	NextUp(ctx context.Context, series, provider, providerID string, seasonHint int) (season, episode int, ok bool, err error)
+}
+
+// LibraryFiller adapts the library store to the Filler interface — the one
+// conversion site for the "library history disabled" mode. A nil store
+// returns a nil Filler: a typed nil *library.Store inside a non-nil
+// interface would defeat fill's nil check and call NextUp on a nil
+// receiver. Callers hold the concrete store, so they convert through here.
+func LibraryFiller(lib *library.Store) Filler {
+	if lib == nil {
+		return nil
+	}
+	return lib
 }
 
 // SeriesName derives the series title for library lookups: the naming

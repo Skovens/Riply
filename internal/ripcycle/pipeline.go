@@ -212,13 +212,10 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 		// record: the naming match is authoritative over the file-size
 		// guess; an unknown guess floors to movie so the queued accept still
 		// lands (the queue never stalls). Accept re-resolves only when a
-		// request signal says otherwise. A nil library.Store must convert to
-		// a nil Filler interface, not a typed-nil the fill would call into.
-		var lib placement.Filler
-		if c.lib != nil {
-			lib = c.lib
-		}
-		d := placement.Decide(c.baseCtx, lib, session.DiscName,
+		// request signal says otherwise. The store converts through
+		// placement.LibraryFiller, so a nil library (history disabled) is a
+		// nil Filler, not a typed-nil the fill would call into.
+		d := placement.Decide(c.baseCtx, placement.LibraryFiller(c.lib), session.DiscName,
 			placement.Guess(session.Classification()), sessionMatch,
 			placement.Request{}, placement.Decision{})
 		logger.Info("Resolved media type", "guess", session.Classification(), "match_is_tv", sessionMatch != nil && sessionMatch.IsTV, "kind", string(d.Kind))

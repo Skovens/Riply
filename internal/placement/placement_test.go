@@ -308,3 +308,13 @@ func TestLibraryErrorFloorsNeverStalls(t *testing.T) {
 		t.Error("NextUp on library error = ok, want not-ok")
 	}
 }
+
+// LibraryFiller(nil) must return a nil Filler, not a typed-nil *library.Store
+// inside a non-nil interface — a typed nil would defeat fill's nil check and
+// call NextUp on a nil receiver ("history disabled" mode).
+func TestLibraryFillerNilStore(t *testing.T) {
+	var got Filler = LibraryFiller(nil)
+	if got != nil {
+		t.Fatalf("LibraryFiller(nil) = %#v, want nil", got)
+	}
+}
