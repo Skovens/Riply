@@ -16,7 +16,7 @@
 //   fetchFailed(name, seq, query)   a view fetch failed (e.g. dir unreachable)
 // Outputs: subscribe(fn) → fn(state, effects); state().
 import { POLICY, OVERLAYS, SYNTHETIC, REFRESH_ON_OPEN, fetchEffectOf } from './policy.js';
-import { COMMANDS, commandKey } from './commands.js';
+import { COMMANDS, INTENTS, commandKey } from './commands.js';
 
 export function createStore() {
   const listeners = [];
@@ -24,6 +24,9 @@ export function createStore() {
 
   const s = {
     connection: 'connecting', banner: null, makemkv: null,
+    // GLOSSARY: Liveness (page) — the asset hash the page booted with and
+    // whether a later heartbeat showed the server runs different code.
+    codeVersion: null, codeStale: false,
     drives: [], rips: [],
     library: { entries: [], series: [], movies: 0, episodes: 0, scanned_at: '' },
     config: null, paths: [],
@@ -57,6 +60,18 @@ export function createStore() {
     s.makemkv = data || null;
     if (data && was === false && data.makemkv_available === true) {
       toast(effects, 'MakeMKV detected — ripping enabled', 'success');
+    }
+    // Liveness (page): the first status fixes the code the page booted
+    // with; a heartbeat carrying a different asset hash means the server
+    // now runs newer code. The drift decision is state-only (store stays
+    // DOM-free); the DOM shell decides whether a reload is safe right now.
+    if (data && data.assets_hash) {
+      if (s.codeVersion === null) {
+        s.codeVersion = data.assets_hash;
+      } else if (s.codeVersion !== data.assets_hash && !s.codeStale) {
+        s.codeStale = true;
+        effects.push({ kind: 'custom', name: 'staleCode', hash: data.assets_hash });
+      }
     }
   }
 
@@ -166,13 +181,12 @@ export function createStore() {
     },
 
     dispatch(name, args = {}) {
-      // pure UI intents (no HTTP) — handled right here; search.pick is the
-      // exception: it is a real wire command (the modal's result pick), so
-      // it must not be swallowed by the intent switch.
-      if ((name.startsWith('search.') && name !== 'search.pick') ||
-          name.startsWith('dir.') || name.startsWith('reset.')) {
-        return this.dispatchIntent(name, args);
-      }
+      // The Command catalog (commands.js) is the single routing home: every
+      // user intent is either an INTENTS row (pure UI) or a COMMANDS row
+      // (wire). A name in neither home is a programming error — throw, so
+      // tests catch it and the UI's dispatch catch toasts instead of a
+      // silent no-op (the bug class that made search.select dead).
+      if (INTENTS[name]) return this.dispatchIntent(name, args);
 
       const spec = COMMANDS[name];
       if (!spec) throw new Error(`unknown command: ${name}`);
@@ -204,63 +218,14 @@ export function createStore() {
       return result ? result.promise : Promise.resolve(null);
     },
 
-    // intents that mutate pure UI state without touching the wire
-    dispatchIntent(name, args) {
-      let result;
-      commit((effects) => {
-        switch (name) {
-          case 'search.open': {
-            const seed = seedSearch(s, args);
-            if (!seed) return;
-            s.search = { open: true, mode: seed.mode, ripId: seed.ripId ?? null, driveIndex: seed.driveIndex ?? null, title: seed.title, mediaType: 'movie', results: seed.results || [], busy: false };
-            s.rev.search++;
-            if (!seed.results && seed.title && seed.title.length >= 2) {
-              effects.push(fetchEffectOf(s, 'search', { q: seed.title, type: 'movie' }));
-            }
-            break;
-          }
-          case 'search.close':
-            s.search = { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: s.search.mediaType, results: [], busy: false };
-            s.rev.search++;
-            break;
-          case 'search.setType':
-            if (s.search.mediaType !== args.type) {
-              s.search.mediaType = args.type;
-              s.rev.search++;
-              const q = (args.query ?? s.search.title).trim();
-              if (q.length >= 2) effects.push(fetchEffectOf(s, 'search', { q, type: args.type }));
-            }
-            break;
-          case 'search.query': {
-            const q = (args.q ?? '').trim();
-            s.search.title = q;
-            s.rev.search++;
-            if (q.length < 2) { s.search.results = []; return; }
-            s.search.busy = true;
-            effects.push(fetchEffectOf(s, 'search', { q, type: s.search.mediaType }));
-            break;
-          }
-          case 'dir.open': {
-            s.dir = { targetId: args.targetId, dir: args.dir ?? '', listing: null };
-            s.rev.dir++;
-            effects.push(fetchEffectOf(s, 'browse', { dir: args.dir ?? '' }));
-            break;
-          }
-          case 'dir.browse': {
-            s.dir.listing = null;
-            s.rev.dir++;
-            effects.push(fetchEffectOf(s, 'browse', { dir: args.path }));
-            break;
-          }
-          case 'dir.close':
-            s.dir = { targetId: null, dir: '', listing: null };
-            s.rev.dir++;
-            break;
-          case 'reset.show': s.resetConfirm = true; break;
-          case 'reset.hide': s.resetConfirm = false; break;
-        }
-      });
-      return Promise.resolve(result ?? null);
+    // intents that mutate pure UI state without touching the wire: the
+    // catalog owns which names they are and what they mutate (INTENTS rows);
+    // the store supplies the commit and the effects pump.
+    dispatchIntent(name, args = {}) {
+      const intent = INTENTS[name];
+      if (!intent) throw new Error(`unknown command: ${name}`);
+      commit((effects) => intent(s, args, effects));
+      return Promise.resolve(null);
     },
 
     commandResult(key, ok, resultOrErr) {
@@ -291,25 +256,6 @@ export function createStore() {
       });
     },
   };
-}
-
-// seedSearch reads the search modal's initial state from the server's
-// SearchSeed — the View decides the fallback order (match → canonical →
-// disc name → last rip → "Movie"); this only routes the command to the
-// row the user clicked.
-function seedSearch(s, args) {
-  if (args.mode === 'drive') {
-    const d = s.drives[args.driveIndex];
-    if (!d || !d.search_seed) return null;
-    const active = d.active_rip;
-    if (active) {
-      return { mode: 'rip', ripId: active.id, title: d.search_seed.title, results: d.search_seed.results || null };
-    }
-    return { mode: 'drive', driveIndex: args.driveIndex, title: d.search_seed.title, results: d.search_seed.results || null };
-  }
-  const rip = s.rips.find(r => r.id === args.ripId);
-  if (!rip || !rip.search_seed) return null;
-  return { mode: 'rip', ripId: rip.id, title: rip.search_seed.title, results: rip.search_seed.results || null };
 }
 
 function createDeferred() {

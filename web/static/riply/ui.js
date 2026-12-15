@@ -239,10 +239,9 @@ export function mountUI(root, store) {
         if (rip.titles[i].state !== 'pending') continue;
         try {
           await store.dispatch('rip.acceptTitle', { ripId, titleIndex: i });
-        } catch (err) {
-          if (!Array.isArray(err?.body?.collision)) {
-            toast(`Failed to move title: ${err?.message || 'failed'}`, 'error');
-          }
+        } catch (_) {
+          // the store already classified and toasted the failure
+          // (collision or not); the loop just stops
           break;
         }
       }
@@ -345,5 +344,19 @@ export function mountUI(root, store) {
     await store.dispatch('config.save', { updates }).catch(() => {});
   });
 
-  return { render, toast };
+  // Liveness (page): the server runs newer code than this page and a
+  // reload could not happen safely (modal open, input focused). A
+  // persistent banner the user clicks to reload; never auto-dismissed.
+  function staleBanner() {
+    if (document.getElementById('stale-banner')) return;
+    const el = document.createElement('div');
+    el.id = 'stale-banner';
+    el.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:200;display:flex;gap:12px;align-items:center;justify-content:center;padding:10px;background:var(--warning,#b45309);color:#fff;font-size:14px;';
+    el.innerHTML = '<span>The server updated — this page runs older code.</span>' +
+      '<button style="padding:4px 12px;border:none;border-radius:6px;cursor:pointer;font-weight:600">Reload</button>';
+    el.querySelector('button').addEventListener('click', () => location.reload());
+    document.body.appendChild(el);
+  }
+
+  return { render, toast, staleBanner };
 }

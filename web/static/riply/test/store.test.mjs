@@ -116,6 +116,40 @@ test('rip-mode search pick still sends POST to the rip accept endpoint', () => {
   assert.ok(!state().search.open, 'modal closed on success');
 });
 
+// Liveness (page): the first status fixes the boot hash; a heartbeat
+// carrying a different assets_hash emits one staleCode effect, and further
+// heartbeats do not repeat it.
+test('heartbeat with a different asset hash flags stale code once', () => {
+  const { store, effects, state } = setup();
+  store.start();
+  let fetch = lastFetch(effects, 'main');
+  store.view('main', mainView([driveRipping]), fetch.seq);
+
+  // heartbeats are the status fetch source (one heartbeat, one status read)
+  store.event({ type: 'heartbeat' });
+  store.view('status', { makemkv_available: true, version: 'v', assets_hash: 'aaa' }, lastFetch(effects, 'status').seq);
+  assert.equal(state().codeStale, false, 'first status boots the page');
+
+  store.event({ type: 'heartbeat' });
+  store.view('status', { makemkv_available: true, version: 'v', assets_hash: 'bbb' }, lastFetch(effects, 'status').seq);
+  assert.equal(state().codeStale, true, 'drift flags the page stale');
+  assert.equal(effects.filter(e => e.kind === 'custom' && e.name === 'staleCode').length, 1, 'exactly one staleCode effect');
+
+  // the server restarting again with yet another build does not re-fire
+  store.event({ type: 'heartbeat' });
+  store.view('status', { makemkv_available: true, version: 'v', assets_hash: 'ccc' }, lastFetch(effects, 'status').seq);
+  assert.equal(effects.filter(e => e.kind === 'custom' && e.name === 'staleCode').length, 1, 'fired once');
+});
+
+// The Command catalog is the single routing home: a name in neither table
+// throws instead of silently doing nothing (the search.select bug class).
+test('dispatch throws on a name in neither catalog table', () => {
+  const { store } = setup();
+  store.start();
+  assert.throws(() => store.dispatch('search.select'), /unknown command/);
+  assert.throws(() => store.dispatch('nope.thing'), /unknown command/);
+});
+
 // a pick whose result vanished after a refetch is a silent no-op
 test('search pick with a stale index sends nothing', () => {
   const { store, effects, state } = setup();

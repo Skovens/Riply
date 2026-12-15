@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +12,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"riply/internal/accept"
@@ -57,6 +61,12 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any, required bool) bo
 // shutdown) lives behind cycle — handlers only decode, Apply and map
 // outcomes.
 type Server struct {
+	// assetHash/assetHashOnce memoise the embedded asset tree's content
+	// hash (GLOSSARY: Liveness (page)); computed once, read on every
+	// status response.
+	assetHash     string
+	assetHashOnce sync.Once
+
 	store   *config.Store // owns the settings spec (ADR-0004)
 	scanner *drive.Scanner
 	ripper  rip.Ripper
@@ -191,10 +201,64 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 		logger.Error("Embedded static filesystem unavailable", "error", err)
 		return
 	}
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS)))
+	mux.Handle("GET /static/", http.StripPrefix("/static/", s.staticCache(staticFS)))
 
 	// Frontend
 	mux.HandleFunc("GET /", s.handleIndex)
+}
+
+// assetsHash identifies the embedded frontend asset tree's contents: SHA-256
+// over the sorted (path, content) pairs. The release version string is
+// tag-driven and a plain `go build` reports the dev default for every
+// rebuild, so it cannot tell a dev that the binary changed — the content
+// hash can. GLOSSARY.md: Liveness (page) — the page compares the hash it
+// booted with against the heartbeat's to answer "am I running the server's
+// current code".
+func (s *Server) assetsHash() string {
+	s.assetHashOnce.Do(func() {
+		sub, err := fs.Sub(web.FS, "static")
+		if err != nil {
+			return // cannot happen for the embedded tree; hash stays empty
+		}
+		s.assetHash = assetsHashOf(sub)
+	})
+	return s.assetHash
+}
+
+// assetsHashOf hashes an asset tree's (path, content) pairs in walk order.
+func assetsHashOf(fsys fs.FS) string {
+	h := sha256.New()
+	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(fsys, path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%s\x00", path)
+		h.Write(data)
+		return nil
+	})
+	if err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// staticCache stamps cache headers on the asset tree: a URL carrying the
+// current content hash is immutable (the hash changes with every byte of
+// the tree); everything else revalidates.
+func (s *Server) staticCache(next fs.FS) http.Handler {
+	fileServer := http.FileServerFS(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("v") == s.assetsHash() {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		fileServer.ServeHTTP(w, r)
+	})
 }
 
 // handleDrives lists all drives — the whole enrichment (canonical match,
@@ -568,6 +632,10 @@ type statusResponse struct {
 	Version          string `json:"version"`
 	MakemkvAvailable bool   `json:"makemkv_available"`
 	MakemkvVersion   string `json:"makemkv_version,omitempty"`
+	// AssetsHash identifies the frontend code the server embeds (GLOSSARY:
+	// Liveness (page)); the page compares it against the hash it booted
+	// with and offers a reload when they drift.
+	AssetsHash string `json:"assets_hash,omitempty"`
 }
 
 // handleStatus reports backend status. Currently that is MakeMKV
@@ -582,7 +650,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 // composite /api/view response.
 func (s *Server) statusBody() statusResponse {
 	avail := s.ripper != nil && s.ripper.IsAvailable()
-	resp := statusResponse{MakemkvAvailable: avail}
+	resp := statusResponse{MakemkvAvailable: avail, AssetsHash: s.assetsHash()}
 	resp.Version = version.Version
 	if avail {
 		resp.MakemkvVersion = s.ripper.Version()
@@ -662,9 +730,22 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "index unavailable", http.StatusInternalServerError)
 		return
 	}
+	// Stamp asset URLs with the content hash so a reload after a server
+	// rebuild actually fetches the new module graph (GLOSSARY: Liveness
+	// (page)); the shell itself is never cached, so a fresh load always
+	// sees the current stamp.
+	if hash := s.assetsHash(); hash != "" {
+		data = assetURLRegex.ReplaceAll(data, []byte("$1?v="+hash))
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Write(data)
 }
+
+// assetURLRegex matches an embedded asset path inside a quoted attribute
+// value ("/static/style.css", "/static/app.js") so it can carry the
+// content-hash cache stamp.
+var assetURLRegex = regexp.MustCompile(`(/static/[A-Za-z0-9_./-]+)`)
 
 // writeJSON writes a JSON response.
 func writeJSON(w http.ResponseWriter, v interface{}) {
