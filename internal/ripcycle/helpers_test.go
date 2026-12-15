@@ -25,8 +25,12 @@ type instantRipper struct {
 	block   chan struct{}
 }
 
-func (r *instantRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, error) {
-	return rip.DiscInfo{Title: "Inception"}, nil
+func (r *instantRipper) GetDiscName(_ context.Context, _ string) (string, error) {
+	return "Inception", nil
+}
+
+func (r *instantRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
+	return "", nil
 }
 
 func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
@@ -56,8 +60,12 @@ type blockingRipper struct {
 	release chan struct{}
 }
 
-func (r *blockingRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, error) {
-	return rip.DiscInfo{Title: "Inception"}, nil
+func (r *blockingRipper) GetDiscName(_ context.Context, _ string) (string, error) {
+	return "Inception", nil
+}
+
+func (r *blockingRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
+	return "", nil
 }
 
 func (r *blockingRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
@@ -83,8 +91,12 @@ func (r *blockingRipper) IsAvailable() bool                       { return true 
 // that exits non-zero after the drive read fails.
 type failingRipper struct{}
 
-func (failingRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, error) {
-	return rip.DiscInfo{Title: "Broken"}, nil
+func (failingRipper) GetDiscName(_ context.Context, _ string) (string, error) {
+	return "Broken", nil
+}
+
+func (failingRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
+	return "", nil
 }
 
 func (failingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan rip.Event {

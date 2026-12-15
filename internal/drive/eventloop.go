@@ -31,6 +31,9 @@ const (
 	NoticeReady
 	// NoticeGone: eject / re-insert — naming positions cleared.
 	NoticeGone
+	// NoticeHash: the background title scan settled the disc fingerprint —
+	// the duplicate check reacts here, exactly once per resolved disc.
+	NoticeHash
 )
 
 // DiscNotice is one disc-lifecycle fact handed to DiscHooks.Disc.
@@ -109,10 +112,11 @@ func (l *EventLoop) Run() {
 	}
 }
 
-// resolveDiscName probes the drive for a disc title (MakeMKV first, then the
-// filesystem volume label), updates scanner state, starts auto-naming when a
-// real name was found, and publishes drive_ready. GetDiscInfo may retry for a
-// while due to MakeMKV initialization lag, so this runs in its own goroutine.
+// resolveDiscName resolves the drive's disc name fast (MakeMKV enumeration
+// first, then the filesystem volume label), commits Ready, starts
+// auto-naming, and publishes drive_ready. The disc hash — a full MakeMKV
+// title scan that takes minutes on a slow disc — is settled in the
+// background afterwards and feeds the duplicate check via NoticeHash.
 func (l *EventLoop) resolveDiscName(path string) {
 	logger.Info("Disc name resolution started", "path", path)
 	gen := l.scanner.InsertGeneration(path)
@@ -139,17 +143,14 @@ func (l *EventLoop) resolveDiscName(path string) {
 			Message: "Loading disc...",
 		})
 
-		// Call GetDiscInfo via MakeMKV
-		var discHash string
+		// Fast name: one MakeMKV enumeration (~1.6s, no title scan).
 		if l.ripper != nil && l.ripper.IsAvailable() {
-			logger.Info("GetDiscInfo", "path", d.Path, "operation", "info")
-			discInfo, err := l.ripper.GetDiscInfo(l.ctx, d.Path)
-			if err == nil && discInfo.Title != "" {
-				discName = discInfo.Title
-				discHash = discInfo.Hash
-				logger.Info("Disc name resolved from GetDiscInfo", "title", discName, "hash", discHash)
-			} else if err != nil {
-				logger.Warn("GetDiscInfo failed", "path", path, "error", err, "message", "using fallback name")
+			name, err := l.ripper.GetDiscName(l.ctx, d.Path)
+			if err != nil {
+				logger.Warn("GetDiscName failed", "path", path, "error", err, "message", "using fallback name")
+			} else if name != "" {
+				discName = name
+				logger.Info("Disc name resolved from enumeration", "title", discName)
 			}
 		}
 
@@ -181,9 +182,8 @@ func (l *EventLoop) resolveDiscName(path string) {
 			logger.Info("Ready commit dropped: stale resolve", "path", d.Path, "disc_name", discName)
 			return
 		}
-		l.scanner.SetDiscHash(d.Path, discHash, gen)
 		if discName != UnknownDiscName {
-			l.hooks.Disc(DiscNotice{Kind: NoticeReady, Drive: d.Path, DiscName: discName, DiscHash: discHash})
+			l.hooks.Disc(DiscNotice{Kind: NoticeReady, Drive: d.Path, DiscName: discName})
 		}
 		logger.Info("Publishing drive_ready SSE event", "drive", d.Path, "disc_name", discName)
 		l.sseMgr.Publish(sse.Event{
@@ -191,9 +191,41 @@ func (l *EventLoop) resolveDiscName(path string) {
 			Drive:   d.Path,
 			Message: fmt.Sprintf("Disc detected: %s", discName),
 		})
+		// The hash needs a full MakeMKV title scan (minutes on a slow disc) —
+		// settle it in the background so the card is ready in seconds. The
+		// NoticeHash hook carries the duplicate check; the settled hash is
+		// also what a later rip start reads.
+		go l.settleDiscHash(d.Path, gen, discName)
 		break
 	}
 	logger.Info("Disc name resolution completed", "path", path)
+}
+
+// settleDiscHash computes the disc fingerprint with one full MakeMKV title
+// scan (bounded by the ripper's own info timeout) and stores it when the
+// generation still matches — an eject or hotswap during the scan drops it.
+// It then notifies the application once with the settled result (hash, or
+// empty when the scan yielded none) so the duplicate check runs exactly
+// once per resolved disc.
+func (l *EventLoop) settleDiscHash(path string, gen uint64, discName string) {
+	if l.ripper == nil || !l.ripper.IsAvailable() {
+		return
+	}
+	logger.Info("Disc hash scan started", "path", path)
+	hash, err := l.ripper.GetDiscHash(l.ctx, path)
+	if err != nil {
+		logger.Warn("Disc hash scan failed", "path", path, "error", err)
+		hash = ""
+	}
+	if l.scanner.InsertGeneration(path) != gen {
+		logger.Info("Disc hash discarded", "path", path, "message", "stale generation (ejected or re-inserted)")
+		return
+	}
+	if hash != "" {
+		l.scanner.SetDiscHash(path, hash, gen)
+	}
+	logger.Info("Disc hash settled", "path", path, "hash", hash)
+	l.hooks.Disc(DiscNotice{Kind: NoticeHash, Drive: path, DiscName: discName, DiscHash: hash})
 }
 
 // discLabel returns the filesystem volume label for devPath, or "" when it

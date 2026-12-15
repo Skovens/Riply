@@ -17,8 +17,12 @@ import (
 // the test forces TV-ness through the accept request metadata.
 type tvRipper struct{}
 
-func (r *tvRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, error) {
-	return rip.DiscInfo{Title: "KLOVN"}, nil
+func (r *tvRipper) GetDiscName(_ context.Context, _ string) (string, error) {
+	return "KLOVN", nil
+}
+
+func (r *tvRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
+	return "", nil
 }
 
 func (r *tvRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {

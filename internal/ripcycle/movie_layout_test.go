@@ -20,8 +20,12 @@ import (
 // movie, so the resolved media type must force the movie layout regardless.
 type movieRipper struct{}
 
-func (r *movieRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, error) {
-	return rip.DiscInfo{Title: "MASK"}, nil
+func (r *movieRipper) GetDiscName(_ context.Context, _ string) (string, error) {
+	return "MASK", nil
+}
+
+func (r *movieRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
+	return "", nil
 }
 
 func (r *movieRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {

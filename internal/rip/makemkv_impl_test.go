@@ -209,10 +209,11 @@ func TestMkvStats(t *testing.T) {
 func writeFakeMakemkv(t *testing.T, body string) string {
 	t.Helper()
 	script := filepath.Join(t.TempDir(), "fake-makemkvcon")
-	// L4: Rip/GetDiscInfo now resolve the drive index via an enumeration run
+	// L4: Rip/GetDiscName now resolve the drive index via an enumeration run
 	// (`-r info disc:9999`) before the real command; answer it with a
-	// single DRV entry so the fake does not re-run the test body.
-	full := "if [ \"$3\" = \"disc:9999\" ]; then echo 'DRV:0,2,999,1,\"Fake Drive\",\"X\",\"/dev/sr0\"'; exit 0; fi\n" + body + "\n"
+	// single DRV entry plus the version banner so the fake does not re-run
+	// the test body.
+	full := "if [ \"$3\" = \"disc:9999\" ]; then echo 'DRV:0,2,999,1,\"Fake Drive\",\"X\",\"/dev/sr0\"'; echo 'MSG:1005,0,0,\"MakeMKV v2.0.0 by www.makemkv.com\"'; exit 0; fi\n" + body + "\n"
 	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+full), 0o755); err != nil {
 		t.Fatal(err)
 	}

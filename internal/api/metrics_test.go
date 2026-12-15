@@ -12,8 +12,12 @@ import (
 // that exits non-zero after the drive read fails.
 type failingRipper struct{}
 
-func (failingRipper) GetDiscInfo(_ context.Context, _ string) (rip.DiscInfo, error) {
-	return rip.DiscInfo{Title: "Broken"}, nil
+func (failingRipper) GetDiscName(_ context.Context, _ string) (string, error) {
+	return "Broken", nil
+}
+
+func (failingRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
+	return "", nil
 }
 
 func (failingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan rip.Event {
