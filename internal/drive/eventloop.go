@@ -66,14 +66,17 @@ type EventLoop struct {
 	ctx     context.Context
 	scanner *Scanner
 	ripper  rip.Ripper
-	sseMgr  *sse.Manager
-	hooks   DiscHooks
-	eventCh <-chan DiscEvent
+	// resolver reads the disc (name, hash); availability stays a Ripper
+	// concern. Both are nil-guarded: a server without MakeMKV still runs.
+	resolver rip.DiscResolver
+	sseMgr   *sse.Manager
+	hooks    DiscHooks
+	eventCh  <-chan DiscEvent
 }
 
 // NewEventLoop creates an EventLoop bound to the given dependencies.
-func NewEventLoop(ctx context.Context, scanner *Scanner, ripper rip.Ripper, sseMgr *sse.Manager, hooks DiscHooks, eventCh <-chan DiscEvent) *EventLoop {
-	return &EventLoop{ctx: ctx, scanner: scanner, ripper: ripper, sseMgr: sseMgr, hooks: hooks, eventCh: eventCh}
+func NewEventLoop(ctx context.Context, scanner *Scanner, ripper rip.Ripper, resolver rip.DiscResolver, sseMgr *sse.Manager, hooks DiscHooks, eventCh <-chan DiscEvent) *EventLoop {
+	return &EventLoop{ctx: ctx, scanner: scanner, ripper: ripper, resolver: resolver, sseMgr: sseMgr, hooks: hooks, eventCh: eventCh}
 }
 
 // Run processes events until cancelled. Call in a goroutine.
@@ -144,8 +147,8 @@ func (l *EventLoop) resolveDiscName(path string) {
 		})
 
 		// Fast name: one MakeMKV enumeration (~1.6s, no title scan).
-		if l.ripper != nil && l.ripper.IsAvailable() {
-			name, err := l.ripper.GetDiscName(l.ctx, d.Path)
+		if l.ripper != nil && l.resolver != nil && l.ripper.IsAvailable() {
+			name, err := l.resolver.GetDiscName(l.ctx, d.Path)
 			if err != nil {
 				logger.Warn("GetDiscName failed", "path", path, "error", err, "message", "using fallback name")
 			} else if name != "" {
@@ -208,11 +211,11 @@ func (l *EventLoop) resolveDiscName(path string) {
 // empty when the scan yielded none) so the duplicate check runs exactly
 // once per resolved disc.
 func (l *EventLoop) settleDiscHash(path string, gen uint64, discName string) {
-	if l.ripper == nil || !l.ripper.IsAvailable() {
+	if l.ripper == nil || l.resolver == nil || !l.ripper.IsAvailable() {
 		return
 	}
 	logger.Info("Disc hash scan started", "path", path)
-	hash, err := l.ripper.GetDiscHash(l.ctx, path)
+	hash, err := l.resolver.GetDiscHash(l.ctx, path)
 	if err != nil {
 		logger.Warn("Disc hash scan failed", "path", path, "error", err)
 		hash = ""

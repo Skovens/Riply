@@ -14,13 +14,6 @@ type stubRipper struct{ minTitleLength int }
 
 func (s *stubRipper) SetMinTitleLength(seconds int) { s.minTitleLength = seconds }
 
-func (s *stubRipper) GetDiscName(context.Context, string) (string, error) {
-	return "", nil
-}
-
-func (s *stubRipper) GetDiscHash(context.Context, string) (string, error) {
-	return "", nil
-}
 func (s *stubRipper) Rip(context.Context, string, string, int64) <-chan rip.Event {
 	return nil
 }

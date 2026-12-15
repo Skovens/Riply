@@ -32,14 +32,6 @@ type instantRipper struct {
 	block   chan struct{}
 }
 
-func (r *instantRipper) GetDiscName(_ context.Context, _ string) (string, error) {
-	return "Inception", nil
-}
-
-func (r *instantRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
-	return "", nil
-}
-
 func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
 	ch := make(chan rip.Event, 4)
 	go func() {
@@ -137,13 +129,6 @@ type recordingRipper struct {
 	hadCall bool
 }
 
-func (r *recordingRipper) GetDiscName(_ context.Context, _ string) (string, error) {
-	return "", nil
-}
-
-func (r *recordingRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
-	return "", nil
-}
 func (r *recordingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan rip.Event {
 	ch := make(chan rip.Event)
 	close(ch)
