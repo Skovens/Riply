@@ -42,10 +42,7 @@ type makeMKV struct {
 	path      string
 	// proc is the process seam: every makemkvcon invocation goes through
 	// it (probe, drive enumeration, disc info, rip). Tests inject a fake.
-	proc    runner
-	rawMu   sync.Mutex
-	rawFile *os.File
-	rawPath string
+	proc runner
 
 	// minTitleLenSec guards the --minlength value (seconds) passed to Rip
 	// invocations; written via SetMinTitleLength from the config PUT handler.
@@ -74,7 +71,7 @@ type makeMKV struct {
 // another drive's scan does not consume the budget (the 10s enumeration
 // budget once expired while merely waiting, forcing the lying /dev/srN
 // suffix fallback and cross-reading the other drive's disc).
-func (m *makeMKV) collectInfo(ctx context.Context, timeout time.Duration, args []string, hook func(string)) (string, error) {
+func (m *makeMKV) collectInfo(ctx context.Context, timeout time.Duration, args []string) (string, error) {
 	waited := time.Now()
 	m.infoMu.Lock()
 	if d := time.Since(waited); d > 500*time.Millisecond {
@@ -86,12 +83,12 @@ func (m *makeMKV) collectInfo(ctx context.Context, timeout time.Duration, args [
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	return m.collect(ctx, args, hook)
+	return m.collect(ctx, args)
 }
 
 // NewMakeMKV creates a new MakeMKV ripper.
 func NewMakeMKV(path string) *makeMKV {
-	m := &makeMKV{path: path, proc: &execRunner{path: path}}
+	m := &makeMKV{path: path, proc: capture(&execRunner{path: path})}
 	m.check()
 	return m
 }
@@ -99,14 +96,23 @@ func NewMakeMKV(path string) *makeMKV {
 // newMakeMKVWithRunner builds a makeMKV with an injected process runner —
 // the test adapter. Unlike NewMakeMKV it does not probe availability.
 func newMakeMKVWithRunner(path string, r runner) *makeMKV {
-	return &makeMKV{path: path, proc: r}
+	return &makeMKV{path: path, proc: capture(r)}
+}
+
+// capture decorates a runner with the RIPLY_MAKEMKV_LOG raw capture — the
+// one wiring of the debug plumbing, at the process seam (capture.go).
+func capture(r runner) runner {
+	c := newRawCapture()
+	if !c.enabled() {
+		return r
+	}
+	return captureRunner{inner: r, capture: c}
 }
 
 // collect runs one makemkvcon invocation to completion and returns the
-// merged output as a string plus the exit status. hook, when non-nil, sees
-// each raw line as it arrives (the raw-capture path). A start failure
-// returns the error with empty output.
-func (m *makeMKV) collect(ctx context.Context, args []string, hook func(string)) (string, error) {
+// merged output as a string plus the exit status. A start failure returns
+// the error with empty output.
+func (m *makeMKV) collect(ctx context.Context, args []string) (string, error) {
 	lines, wait, err := m.proc.run(ctx, args)
 	if err != nil {
 		return "", err
@@ -115,9 +121,6 @@ func (m *makeMKV) collect(ctx context.Context, args []string, hook func(string))
 	for line := range lines {
 		out.WriteString(line)
 		out.WriteByte('\n')
-		if hook != nil {
-			hook(line)
-		}
 	}
 	return out.String(), wait()
 }
@@ -141,47 +144,6 @@ func (m *makeMKV) minTitleLength() int {
 	return m.minTitleLenSec
 }
 
-// openRawCapture lazily opens the raw capture file for the given operation.
-// Returns nil if RIPLY_MAKEMKV_LOG is not set or if the file fails to open.
-func (m *makeMKV) openRawCapture(op string) *os.File {
-	path := os.Getenv(rawCaptureEnv)
-	if path == "" {
-		return nil
-	}
-
-	m.rawMu.Lock()
-	defer m.rawMu.Unlock()
-
-	// Reuse the same file for the process lifetime.
-	if m.rawFile != nil && m.rawPath == path {
-		return m.rawFile
-	}
-
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		logger.Warn("Failed to open MakeMKV raw capture log", "path", path, "error", err)
-		return nil
-	}
-
-	m.rawFile = f
-	m.rawPath = path
-	logger.Info("MakeMKV raw capture", "path", path, "operation", op)
-	return f
-}
-
-// writeRawLine writes a single raw line to the capture file.
-func (m *makeMKV) writeRawLine(line string) {
-	m.rawMu.Lock()
-	defer m.rawMu.Unlock()
-
-	if m.rawFile == nil {
-		return
-	}
-	if _, err := fmt.Fprintln(m.rawFile, line); err != nil {
-		logger.Warn("Failed to write MakeMKV raw capture", "error", err)
-	}
-}
-
 // probe runs makemkvcon -r info disc:0 under a 3s timeout and reports what
 // it saw. The old heuristic counted a timeout as "available" — that marks a
 // hanging or wedged binary usable and, paired with one-shot checking at
@@ -196,7 +158,7 @@ func (m *makeMKV) probe() (available bool, version string) {
 	// version banner, so the MakeMKV single-instance cross-read (ADR-0018)
 	// cannot corrupt its verdict — and serialising it would make every
 	// IsAvailable caller (api handlers) block behind a 120s disc-info scan.
-	s, err := m.collect(ctx, []string{"-r", "info", "disc:0"}, nil)
+	s, err := m.collect(ctx, []string{"-r", "info", "disc:0"})
 	if err != nil {
 		if ctx.Err() != nil && strings.Contains(s, "MSG:1005") {
 			// Timed out, but the banner proves the binary exists.
@@ -278,7 +240,7 @@ type driveEntry struct {
 // to follow /dev/srN numbering (USB vs SATA attach order, non-contiguous
 // devices), so the numeric suffix of the path can be a lie (L4).
 func (m *makeMKV) enumerate(ctx context.Context) ([]driveEntry, error) {
-	out, err := m.collectInfo(ctx, enumerateTimeout, []string{"-r", "info", "disc:9999"}, m.rawCaptureHook("enumerate"))
+	out, err := m.collectInfo(ctx, enumerateTimeout, []string{"-r", "info", "disc:9999"})
 	if err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -376,22 +338,10 @@ const enumerateTimeout = 10 * time.Second
 // cap killed the scan before any TINFO line appeared.
 const discInfoTimeout = 120 * time.Second
 
-// rawCaptureHook returns a hook that appends each raw robot-mode line to
-// the capture file when RIPLY_MAKEMKV_LOG is set; nil otherwise.
-func (m *makeMKV) rawCaptureHook(op string) func(string) {
-	if m.openRawCapture(op) == nil {
-		return nil
-	}
-	return m.writeRawLine
-}
-
 func (m *makeMKV) readDiscInfo(ctx context.Context, driveIdx int) (DiscInfo, bool) {
-	// Raw capture hook, enabled lazily.
-	hook := m.rawCaptureHook("info")
-
 	// Scan the whole output: cancelling on title would truncate the TINFO
 	// metadata the disc hash is computed from.
-	out, _ := m.collectInfo(ctx, discInfoTimeout, []string{"-r", "info", fmt.Sprintf("disc:%d", driveIdx)}, hook)
+	out, _ := m.collectInfo(ctx, discInfoTimeout, []string{"-r", "info", fmt.Sprintf("disc:%d", driveIdx)})
 
 	info := parseDiscInfo(out, driveIdx)
 	logger.Debug("readDiscInfo result", "drive", driveIdx, "disc", info.Title, "hash", info.Hash)
@@ -452,8 +402,6 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 		return ch
 	}
 
-	// Open raw capture file if enabled.
-	rawFile := m.openRawCapture("rip")
 	logger.Info("MakeMKV started", "path", m.path)
 
 	// Consumer: parse MakeMKV events, publish progress from bytes written.
@@ -520,9 +468,6 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 					return
 				}
 				appendRaw(line)
-				if rawFile != nil {
-					m.writeRawLine(line)
-				}
 				p := parseProgress(line)
 				if p != nil && tracker.onEvent(p) {
 					count, bytes := mkvStats(outDir)
