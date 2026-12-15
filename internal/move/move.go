@@ -619,6 +619,7 @@ func (t *transfer) moveOne(src, dst string) error {
 		t.tr.done += info.Size()
 	}
 	t.report()
+	logger.Info("File moved to library", "src", src, "dst", dst)
 	return nil
 }
 
@@ -777,6 +778,7 @@ func (t *transfer) safeMove(src, dst string) error {
 			}
 			t.report()
 		}
+		logger.Info("File moved to library", "src", src, "dst", dst)
 		return nil
 	}
 	if t.canceled() {
@@ -798,6 +800,10 @@ func (t *transfer) safeMove(src, dst string) error {
 		return err
 	}
 	t.report()
+	// The one landing record: the exact bytes-to-bytes path a file took, so
+	// a mislanding (title one level up, empty-title folders) leaves its own
+	// evidence instead of being reconstructed from the plan.
+	logger.Info("File moved to library", "src", src, "dst", dst)
 	return nil
 }
 
