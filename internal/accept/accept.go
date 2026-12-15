@@ -245,7 +245,7 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 	// The Placement decision, resolved in one place: the request signal
 	// wins, the stored decision backs the dimensions it leaves
 	// unspecified, the match wins over the size guess.
-	d := placement.Decide(c.ctx, c.lib, sess.DiscName,
+	d := placement.Decide(c.ctx, placement.LibraryFiller(c.lib), sess.DiscName,
 		placement.Guess(sess.Classification()), match,
 		placement.Request{IsTV: in.IsTV, Season: in.Season, Episode: in.Episode},
 		sess.Plan())
