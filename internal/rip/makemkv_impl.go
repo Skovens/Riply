@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -262,27 +261,29 @@ func (m *makeMKV) Version() string {
 	return m.version
 }
 
-// resolveDriveIndex maps an OS device path (e.g. /dev/sr1) to the MakeMKV
-// drive index by enumerating drives with `info disc:9999` and matching the
-// device column of the DRV lines. MakeMKV enumerates drives itself and the
-// order is not guaranteed to follow /dev/srN numbering (USB vs SATA attach
-// order, non-contiguous devices), so the numeric suffix of the path can be
-// a lie (L4). On enumeration failure it falls back to the /dev/srN suffix.
-func (m *makeMKV) resolveDriveIndex(ctx context.Context, devPath string) int {
-	fallback := DriveIndex(devPath)
+// driveEntry is one DRV line of an enumeration: MakeMKV's own drive index,
+// whether the line reports media present, the disc name and the device path.
+type driveEntry struct {
+	Index  int
+	Media  bool
+	Name   string
+	Device string
+}
 
-	// `info disc:9999` lists all drives without opening any specific disc.
-	out, err := m.collectInfo(ctx, enumerateTimeout, []string{"-r", "info", "disc:9999"}, nil)
-	// A timed-out enumeration surfaces as context.DeadlineExceeded from the
-	// collectInfo-created inner context; the caller's ctx only errors when
-	// the whole resolve was cancelled.
-	if err != nil && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
-		logger.Warn("resolveDriveIndex: enumeration timed out; falling back to /dev/srN suffix",
-			"path", devPath, "fallback_index", fallback)
-		return fallback
+// enumerate runs one `info disc:9999` invocation and parses its DRV lines.
+// The enumeration lists every drive without opening any disc: the whole run
+// takes ~1.6s (a full `info disc:N` title scan takes minutes on a slow
+// disc), so it is the fast seam for both drive-index mapping and disc
+// names. MakeMKV enumerates drives itself and the order is not guaranteed
+// to follow /dev/srN numbering (USB vs SATA attach order, non-contiguous
+// devices), so the numeric suffix of the path can be a lie (L4).
+func (m *makeMKV) enumerate(ctx context.Context) ([]driveEntry, error) {
+	out, err := m.collectInfo(ctx, enumerateTimeout, []string{"-r", "info", "disc:9999"}, m.rawCaptureHook("enumerate"))
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-
-	for _, line := range strings.Split(string(out), "\n") {
+	var entries []driveEntry
+	for _, line := range strings.Split(out, "\n") {
 		matches := drvRegex.FindStringSubmatch(line)
 		if matches == nil {
 			continue
@@ -291,18 +292,79 @@ func (m *makeMKV) resolveDriveIndex(ctx context.Context, devPath string) int {
 		if convErr != nil {
 			continue
 		}
-		if matches[7] == devPath {
-			if idx != fallback {
-				logger.Info("resolveDriveIndex: MakeMKV index differs from /dev/srN suffix",
-					"path", devPath, "mk_index", idx, "sr_suffix", fallback)
+		flags, _ := strconv.Atoi(matches[4])
+		entries = append(entries, driveEntry{
+			Index:  idx,
+			Media:  flags != 0,
+			Name:   matches[6],
+			Device: matches[7],
+		})
+	}
+	return entries, nil
+}
+
+// entryForDevice picks the enumeration entry for an OS device path. A timed
+// out or failed enumeration returns nil; an unmatched device falls back to
+// the /dev/srN suffix index (L4, logged — the suffix can lie).
+func (m *makeMKV) entryForDevice(ctx context.Context, devPath string) *driveEntry {
+	fallback := DriveIndex(devPath)
+	entries, err := m.enumerate(ctx)
+	if err != nil || entries == nil {
+		logger.Warn("enumerate failed; falling back to /dev/srN suffix",
+			"path", devPath, "fallback_index", fallback, "error", err)
+		return &driveEntry{Index: fallback}
+	}
+	for i := range entries {
+		if entries[i].Device == devPath {
+			if entries[i].Index != fallback {
+				logger.Info("MakeMKV index differs from /dev/srN suffix",
+					"path", devPath, "mk_index", entries[i].Index, "sr_suffix", fallback)
 			}
-			return idx
+			return &entries[i]
 		}
 	}
-
-	logger.Warn("resolveDriveIndex: device not in makemkvcon enumeration; falling back to /dev/srN suffix",
+	logger.Warn("device not in makemkvcon enumeration; falling back to /dev/srN suffix",
 		"path", devPath, "fallback_index", fallback)
-	return fallback
+	return &driveEntry{Index: fallback}
+}
+
+// resolveDriveIndex maps an OS device path (e.g. /dev/sr1) to the MakeMKV
+// drive index. Kept as the index-only face of entryForDevice for Rip.
+func (m *makeMKV) resolveDriveIndex(ctx context.Context, devPath string) int {
+	return m.entryForDevice(ctx, devPath).Index
+}
+
+// GetDiscName resolves the disc name for the drive at devPath from one
+// enumeration run (~1.6s, no title scan). The DRV disc-name column carries
+// the raw volume label; "" when the line has none or the drive holds no
+// media. This is the fast half of disc resolution — the title metadata
+// scan (GetDiscHash) is the slow half and runs in the caller's own time.
+func (m *makeMKV) GetDiscName(ctx context.Context, devPath string) (string, error) {
+	entry := m.entryForDevice(ctx, devPath)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if entry.Media && entry.Name != "" {
+		logger.Info("Disc name from enumeration", "path", devPath, "disc", entry.Name, "mk_index", entry.Index)
+		return entry.Name, nil
+	}
+	return "", nil
+}
+
+// GetDiscHash computes the disc fingerprint (SHA-256 over the sorted TINFO
+// triples) for the drive at devPath with one full `info disc:N` run — no
+// retry loop. MakeMKV emits TINFO only after its title scan finishes,
+// which takes tens of seconds to minutes on a slow disc (#104); the caller
+// schedules that cost off the disc-name path. Empty string when the scan
+// yielded no TINFO metadata.
+func (m *makeMKV) GetDiscHash(ctx context.Context, devPath string) (string, error) {
+	idx := m.resolveDriveIndex(ctx, devPath)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	info, _ := m.readDiscInfo(ctx, idx)
+	logger.Info("Disc hash computed", "path", devPath, "hash", info.Hash)
+	return info.Hash, nil
 }
 
 // enumerateTimeout bounds one `info disc:9999` drive enumeration.
@@ -314,57 +376,18 @@ const enumerateTimeout = 10 * time.Second
 // cap killed the scan before any TINFO line appeared.
 const discInfoTimeout = 120 * time.Second
 
-func (m *makeMKV) GetDiscInfo(ctx context.Context, devPath string) (DiscInfo, error) {
-	driveIdx := m.resolveDriveIndex(ctx, devPath)
-
-	var best DiscInfo
-	for attempt := 0; attempt < 5; attempt++ {
-		logger.Info("GetDiscInfo attempt", "attempt", attempt+1, "drive", driveIdx)
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return DiscInfo{}, nil
-			case <-time.After(time.Second):
-			}
-		}
-
-		info, hasMedia := m.readDiscInfo(ctx, driveIdx)
-		if info.Title != "" {
-			best = info
-		}
-		if best.Title != "" && (best.Hash != "" || !hasMedia) {
-			logger.Info("GetDiscInfo resolved", "drive", driveIdx, "disc", best.Title, "hash", best.Hash, "source", "DRV", "attempt", attempt+1)
-			return best, nil
-		}
-		if ctx.Err() != nil {
-			break
-		}
-		if !hasMedia {
-			logger.Debug("GetDiscInfo drive not ready", "drive", driveIdx, "hasMedia", false)
-			continue
-		}
-		// Media present but title metadata still incomplete: retry so the
-		// hash (#104) gets a chance to fill in from a full title scan. Two
-		// extra attempts maximum — a disc that yields no TINFO (rare) still
-		// resolves within reasonable time instead of blocking the event loop
-		// for minutes.
-		if attempt >= 2 && best.Title != "" {
-			logger.Info("GetDiscInfo giving up on hash after retries", "drive", driveIdx, "disc", best.Title)
-			return best, nil
-		}
+// rawCaptureHook returns a hook that appends each raw robot-mode line to
+// the capture file when RIPLY_MAKEMKV_LOG is set; nil otherwise.
+func (m *makeMKV) rawCaptureHook(op string) func(string) {
+	if m.openRawCapture(op) == nil {
+		return nil
 	}
-
-	logger.Warn("GetDiscInfo unresolved", "drive", driveIdx, "disc", best.Title, "hash", best.Hash)
-	return best, nil
+	return m.writeRawLine
 }
 
 func (m *makeMKV) readDiscInfo(ctx context.Context, driveIdx int) (DiscInfo, bool) {
 	// Raw capture hook, enabled lazily.
-	rawFile := m.openRawCapture("info")
-	var hook func(string)
-	if rawFile != nil {
-		hook = m.writeRawLine
-	}
+	hook := m.rawCaptureHook("info")
 
 	// Scan the whole output: cancelling on title would truncate the TINFO
 	// metadata the disc hash is computed from.

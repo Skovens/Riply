@@ -62,8 +62,16 @@ func (Failed) isEvent() {}
 // implementation maps it to its own drive numbering (MakeMKV enumerates
 // drives itself and the order need not match /dev/srN).
 type Ripper interface {
-	// GetDiscInfo retrieves information about the disc in the drive at devPath.
-	GetDiscInfo(ctx context.Context, devPath string) (DiscInfo, error)
+	// GetDiscName resolves the disc's raw name for the drive at devPath from
+	// one drive enumeration (~1.6s, no title scan). Empty when the drive
+	// holds no media or MakeMKV printed no disc name.
+	GetDiscName(ctx context.Context, devPath string) (string, error)
+
+	// GetDiscHash computes the disc fingerprint (SHA-256 over the disc's
+	// title metadata) with one full `info` run. The title scan is slow —
+	// tens of seconds to minutes on a disc — so callers run it off the
+	// disc-name path. Empty when the scan yields no title metadata.
+	GetDiscHash(ctx context.Context, devPath string) (string, error)
 
 	// Rip starts a rip operation on the drive at devPath and returns a channel
 	// of Events (Progress emissions and, on failure, one Failed). The channel

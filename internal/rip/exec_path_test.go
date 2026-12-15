@@ -54,9 +54,12 @@ func TestRawCaptureWritesRobotLines(t *testing.T) {
 	capture := filepath.Join(t.TempDir(), "capture.log")
 	t.Setenv("RIPLY_MAKEMKV_LOG", capture)
 
-	script := writeFakeMakemkv(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'`)
+	// The enumeration branch carries the banner too: the capture must see
+	// the robot-mode lines of whichever info-class invocation ran.
+	script := writeFakeMakemkv(t, `echo 'DRV:0,2,999,1,"Fake Drive","X","/dev/sr0"'
+echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'`)
 	m := NewMakeMKV(script)
-	m.GetDiscInfo(context.Background(), "/dev/sr0")
+	m.GetDiscName(context.Background(), "/dev/sr0")
 
 	data, err := os.ReadFile(capture)
 	if err != nil {

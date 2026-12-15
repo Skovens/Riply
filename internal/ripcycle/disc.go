@@ -26,14 +26,27 @@ func (c *Cycle) Disc(n drive.DiscNotice) drive.DiscPlan {
 		return drive.DiscPlan{AutoSequence: snap.AutoSequence, AutoRip: snap.AutoRip}
 	case drive.NoticeReady:
 		c.discReady(n)
+	case drive.NoticeHash:
+		c.discHashSettled(n)
 	}
 	return drive.DiscPlan{}
 }
 
+// discHashSettled reacts to the background title scan that settled the
+// disc fingerprint: the duplicate warning (hash-based when one resolved,
+// name-based otherwise — the old at-ready check) runs here, once per
+// resolved disc, gated on the drive's Auto-Sequence toggle as before.
+// It runs after the card is ready, so a slow scan never delays naming.
+func (c *Cycle) discHashSettled(n drive.DiscNotice) {
+	if d, ok := c.scanner.Snapshot(n.Drive); ok && d.AutoSequenceEnabled {
+		go c.duplicateWarning(c.baseCtx, n.Drive, n.DiscName, n.DiscHash)
+	}
+}
+
 // discReady handles one resolved disc: the auto-naming gate checks and the
 // naming_started event publish synchronously (the event loop publishes
-// drive_ready right after this call, as before), while the provider search,
-// the duplicate warning and the autorip attempt run on ripcycle goroutines.
+// drive_ready right after this call, as before), while the provider search
+// and the autorip attempt run on ripcycle goroutines.
 func (c *Cycle) discReady(n drive.DiscNotice) {
 	if c.namer != nil && c.namer.Enabled() {
 		if d, ok := c.scanner.Snapshot(n.Drive); ok && d.AutoNamingEnabled {
@@ -53,12 +66,6 @@ func (c *Cycle) discReady(n drive.DiscNotice) {
 		} else {
 			logger.Debug("Auto-naming disabled", "drive", n.Drive)
 		}
-	}
-
-	// Warn (without blocking) if library history shows a previous rip of
-	// this disc — gated on the drive's Auto-Sequence toggle, as before.
-	if d, ok := c.scanner.Snapshot(n.Drive); ok && d.AutoSequenceEnabled {
-		go c.duplicateWarning(c.baseCtx, n.Drive, n.DiscName, n.DiscHash)
 	}
 
 	go c.maybeStartAutoRip(n.Drive, n.DiscName)
