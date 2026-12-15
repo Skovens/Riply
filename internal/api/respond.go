@@ -92,7 +92,21 @@ func respondReply(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Repl
 		writeJSON(w, map[string]string{"status": "ok", "canonical_name": cmd.Match.Title})
 
 	case ripcycle.AcceptDrive:
-		writeJSON(w, map[string]string{"status": "accepted", "title": rep.(ripcycle.Accepted).Title})
+		// A drive accept issued while the drive's rip runs routes to the
+		// active rip and queues — the same sum the rip accept renders
+		// below (ADR-0017); the missing Queued arm here panicked every
+		// handler goroutine on a mid-rip accept.
+		switch rep := rep.(type) {
+		case ripcycle.Accepted:
+			writeJSON(w, map[string]string{"status": "accepted", "title": rep.Title})
+		case ripcycle.Queued:
+			w.WriteHeader(http.StatusAccepted)
+			msg := "Accept queued, will execute when rip completes"
+			if rep.Updated {
+				msg = "Accept updated, will execute when rip completes"
+			}
+			writeJSON(w, map[string]string{"status": "queued", "message": msg})
+		}
 
 	case ripcycle.UndoDriveAccept:
 		writeJSON(w, map[string]string{"status": "ok", "message": "Accept cancelled"})
