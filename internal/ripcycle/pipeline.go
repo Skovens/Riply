@@ -10,6 +10,7 @@ import (
 	"riply/internal/accept"
 	"riply/internal/drive"
 	"riply/internal/logger"
+	"riply/internal/metrics"
 	"riply/internal/move"
 	"riply/internal/naming"
 	"riply/internal/placement"
@@ -108,157 +109,178 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 	ripCounter := c.metrics.RipStarted()
 	go func() {
 		defer c.wg.Done()
-		defer close(done)
-		logger.Info("Rip", "drive_path", drivePath, "operation", "rip")
-		progressCh := c.ripper.Rip(ripCtx, drivePath, outDir, session.DiscSizeBytes)
-		for ev := range progressCh {
-			switch e := ev.(type) {
-			case rip.Progress:
-				p, msg := progressPayload(e)
-				session.SetProgress(p)
-				logger.Debug("Rip progress", "phase", e.Phase, "percent", fmt.Sprintf("%.1f", e.Percent), "title_index", e.TitleIndex, "title_total", e.TitleTotal)
-				c.sse.Publish(sse.Event{
-					Type:     "rip_progress",
-					Drive:    drivePath,
-					Message:  msg,
-					Progress: p,
-				})
-			case rip.Failed:
-				session.MarkError(e.Message)
-			}
-		}
-
-		// A context cancellation counts as cancelled even before the state
-		// flips, and in that case the session keeps its current state —
-		// exactly as before: the complete-marking is skipped, not undone.
-		var failed, cancelled bool
-		var errMsg string
-		if ripCtx.Err() != nil {
-			snap := session.Snapshot()
-			failed = snap.State == ripressession.StateError
-			cancelled = true
-			errMsg = snap.Error
-		} else {
-			failed, cancelled, errMsg = session.MarkComplete()
-		}
-
-		// The rip process has ended — the bookkeeping module owns what
-		// that means for each counter (total counts every outcome; only a
-		// failed rip counts as failed).
-		ripCounter.Ended(failed)
-
-		if failed {
-			logger.Warn("Rip failed", "drive", drivePath, "error", errMsg)
-			c.scanner.MarkRipEnded(drivePath, drive.RipFailed, session.DiscName)
-			c.sse.Publish(sse.Event{Type: "rip_failed", Drive: drivePath, Message: fmt.Sprintf("Rip failed: %s", errMsg)})
-			return
-		}
-
-		if cancelled {
-			logger.Info("Rip cancelled", "drive", drivePath)
-			c.scanner.MarkRipEnded(drivePath, drive.RipCanceled, session.DiscName)
-			c.sse.Publish(sse.Event{Type: "rip_cancelled", Drive: drivePath, Message: "Rip cancelled"})
-			return
-		}
-
-		logger.Info("Rip complete", "drive", drivePath)
-
-		// Smart classification
-		guess, medianMB := placement.Classify(outDir)
-		logger.Debug("Classified rip", "guess", string(guess), "median_mb", fmt.Sprintf("%.1f", medianMB))
-
-		// Parse title for display
-		parsedTitle := naming.ParseTitle(discName)
-
-		// Snapshot classification; if no auto-naming match exists, the
-		// fallback search runs on ripcycle's own goroutine — SearchAuto may
-		// chain movie and TV passes across rate-limited providers and must
-		// never block every other HTTP handler and the drive poller for
-		// seconds (the pre-adapter client had the same shape but only ever
-		// made one call).
-		autoMatch, hasAutoMatch := c.positions.Match(drivePath)
-		session.SetClassification(string(guess), parsedTitle)
-		if hasAutoMatch {
-			session.SetMatch(&autoMatch)
-			logger.Info("Auto-naming match available", "title", autoMatch.Title, "year", autoMatch.Year)
-		}
-		sessionMatch := session.CurrentMatch()
-		cleanName := parsedTitle
-		if cleanName == "" {
-			cleanName = discName
-		}
-
-		// The fallback: when the session carries no match (no auto-match at
-		// insert time), the suggestion module searches and adopts — session-
-		// scoped here, so the drive's naming position is untouched, and
-		// silent: the outcome shows on the rip row. A manual name set or
-		// drive accept that arrived while the search was in flight wins
-		// (the record's own rule, inside the module).
-		if sessionMatch == nil {
-			mediaType := ""
-			if mt, ok := guess.MediaType(); ok {
-				mediaType = string(mt)
-			}
-			// The adopted result lands on the session inside the module.
-			c.suggest(c.baseCtx, drivePath, discName, cleanName, mediaType, session, false)
-		}
-
-		// Snapshot dirs (config accessor is itself race-safe vs a concurrent
-		// PUT); the session fields are read through the record's interface.
-		dirs := c.dirs()
-		sessionMatch = session.CurrentMatch()
-
-		// The Placement decision, resolved in one call and stored on the
-		// record: the naming match is authoritative over the file-size
-		// guess; an unknown guess floors to movie so the queued accept still
-		// lands (the queue never stalls). Accept re-resolves only when a
-		// request signal says otherwise. The store converts through
-		// placement.LibraryFiller, so a nil library (history disabled) is a
-		// nil Filler, not a typed-nil the fill would call into.
-		d := placement.Decide(c.baseCtx, placement.LibraryFiller(c.lib), session.DiscName,
-			placement.Guess(session.Classification()), sessionMatch,
-			placement.Request{}, placement.Decision{})
-		logger.Info("Resolved media type", "guess", session.Classification(), "match_is_tv", sessionMatch != nil && sessionMatch.IsTV, "kind", string(d.Kind))
-		if d.Kind == placement.TV {
-			logger.Info("Autofilled TV position", "disc", session.DiscName, "season", d.Season, "episode", d.Episode)
-		}
-
-		// Populate per-title list
-		titles := populateTitles(outDir, dirs.MoviesDir, dirs.TVDir, sessionMatch, string(d.Kind), d.Season, d.Episode)
-		session.SetDecision(d, titles)
-
-		// Auto-execute a queued accept if one is pending. The coordinator owns
-		// the move, the Ripped-entry recording and the rip_accepted event; the
-		// typed Result carries the decision (ADR-0005, ADR-0013) and the
-		// pipeline switches on it once:
-		//   NotQueued / Moved — completion bookkeeping proceeds.
-		//   Held — a held Transfer keeps the Override question on the rip
-		//     row; the drive still frees up (eject now, not on accept success
-		//     — the rip itself is complete and its files are safely on disk).
-		//   Blocked — the session errored inside ExecuteQueued; skip the
-		//     completion bookkeeping below.
-		//   Failed — no state change; completion bookkeeping proceeds.
-		switch res := c.accepts.ExecuteQueued(session, dirs).(type) {
-		case accept.Blocked:
-			return
-		case accept.Held:
-			c.maybeAutoEject(drivePath, discName)
-		case accept.Failed:
-			logger.Warn("Queued accept failed; keeping completion bookkeeping", "id", session.ID, "error", res.Err)
-		}
-
-		// The scanner owns the transition (eject-during-rip drops it).
-		c.scanner.MarkRipEnded(drivePath, drive.RipComplete, discName)
-		ripCounter.Accepted()
-
-		c.sse.Publish(sse.Event{
-			Type:    "rip_complete",
-			Drive:   drivePath,
-			Message: "Rip completed",
-		})
+		c.runRip(ripCtx, session, drivePath, outDir, discName, ripCounter, done)
 	}()
 
 	return session, nil
+}
+
+// runRip is the background spine of one started rip: it pumps the rip's
+// progress events to the session and the SSE stream until the process
+// ends, then hands the outcome to completeRip. The lock and WaitGroup
+// discipline is the caller's (startRipForPath registered both before this
+// goroutine exists); the sequence itself is the Rip cycle's completion
+// bookkeeping, named so its ordering rules are pinned by tests through a
+// second-class seam instead of only through a full fake rip.
+func (c *Cycle) runRip(ripCtx context.Context, session *ripressession.Session, drivePath, outDir, discName string, ripCounter *metrics.RipCounter, done chan struct{}) {
+	defer close(done)
+	logger.Info("Rip", "drive_path", drivePath, "operation", "rip")
+	progressCh := c.ripper.Rip(ripCtx, drivePath, outDir, session.DiscSizeBytes)
+	for ev := range progressCh {
+		switch e := ev.(type) {
+		case rip.Progress:
+			p, msg := progressPayload(e)
+			session.SetProgress(p)
+			logger.Debug("Rip progress", "phase", e.Phase, "percent", fmt.Sprintf("%.1f", e.Percent), "title_index", e.TitleIndex, "title_total", e.TitleTotal)
+			c.sse.Publish(sse.Event{
+				Type:     "rip_progress",
+				Drive:    drivePath,
+				Message:  msg,
+				Progress: p,
+			})
+		case rip.Failed:
+			session.MarkError(e.Message)
+		}
+	}
+
+	// A context cancellation counts as cancelled even before the state
+	// flips, and in that case the session keeps its current state —
+	// exactly as before: the complete-marking is skipped, not undone.
+	var failed, cancelled bool
+	var errMsg string
+	if ripCtx.Err() != nil {
+		snap := session.Snapshot()
+		failed = snap.State == ripressession.StateError
+		cancelled = true
+		errMsg = snap.Error
+	} else {
+		failed, cancelled, errMsg = session.MarkComplete()
+	}
+
+	// The rip process has ended — the bookkeeping module owns what
+	// that means for each counter (total counts every outcome; only a
+	// failed rip counts as failed).
+	ripCounter.Ended(failed)
+
+	if failed {
+		logger.Warn("Rip failed", "drive", drivePath, "error", errMsg)
+		c.scanner.MarkRipEnded(drivePath, drive.RipFailed, session.DiscName)
+		c.sse.Publish(sse.Event{Type: "rip_failed", Drive: drivePath, Message: fmt.Sprintf("Rip failed: %s", errMsg)})
+		return
+	}
+
+	if cancelled {
+		logger.Info("Rip cancelled", "drive", drivePath)
+		c.scanner.MarkRipEnded(drivePath, drive.RipCanceled, session.DiscName)
+		c.sse.Publish(sse.Event{Type: "rip_cancelled", Drive: drivePath, Message: "Rip cancelled"})
+		return
+	}
+
+	c.completeRip(session, drivePath, outDir, discName, ripCounter)
+}
+
+// completeRip runs the completed-rip bookkeeping: classification, naming,
+// the Placement decision, the per-title list, the queued accept, the
+// drive's completion transition and the rip_complete event. Everything
+// session- and drive-derived is re-read through the record's interface —
+// a manual name or accept that landed while the rip ran wins over the
+// values the rip started with.
+func (c *Cycle) completeRip(session *ripressession.Session, drivePath, outDir, discName string, ripCounter *metrics.RipCounter) {
+	logger.Info("Rip complete", "drive", drivePath)
+
+	// Smart classification
+	guess, medianMB := placement.Classify(outDir)
+	logger.Debug("Classified rip", "guess", string(guess), "median_mb", fmt.Sprintf("%.1f", medianMB))
+
+	// Parse title for display
+	parsedTitle := naming.ParseTitle(discName)
+
+	// Snapshot classification; if no auto-naming match exists, the
+	// fallback search runs on ripcycle's own goroutine — SearchAuto may
+	// chain movie and TV passes across rate-limited providers and must
+	// never block every other HTTP handler and the drive poller for
+	// seconds (the pre-adapter client had the same shape but only ever
+	// made one call).
+	autoMatch, hasAutoMatch := c.positions.Match(drivePath)
+	session.SetClassification(string(guess), parsedTitle)
+	if hasAutoMatch {
+		session.SetMatch(&autoMatch)
+		logger.Info("Auto-naming match available", "title", autoMatch.Title, "year", autoMatch.Year)
+	}
+	sessionMatch := session.CurrentMatch()
+	cleanName := parsedTitle
+	if cleanName == "" {
+		cleanName = discName
+	}
+
+	// The fallback: when the session carries no match (no auto-match at
+	// insert time), the suggestion module searches and adopts — session-
+	// scoped here, so the drive's naming position is untouched, and
+	// silent: the outcome shows on the rip row. A manual name set or
+	// drive accept that arrived while the search was in flight wins
+	// (the record's own rule, inside the module).
+	if sessionMatch == nil {
+		mediaType := ""
+		if mt, ok := guess.MediaType(); ok {
+			mediaType = string(mt)
+		}
+		// The adopted result lands on the session inside the module.
+		c.suggest(c.baseCtx, drivePath, discName, cleanName, mediaType, session, false)
+	}
+
+	// Snapshot dirs (config accessor is itself race-safe vs a concurrent
+	// PUT); the session fields are read through the record's interface.
+	dirs := c.dirs()
+	sessionMatch = session.CurrentMatch()
+
+	// The Placement decision, resolved in one call and stored on the
+	// record: the naming match is authoritative over the file-size
+	// guess; an unknown guess floors to movie so the queued accept still
+	// lands (the queue never stalls). Accept re-resolves only when a
+	// request signal says otherwise. The store converts through
+	// placement.LibraryFiller, so a nil library (history disabled) is a
+	// nil Filler, not a typed-nil the fill would call into.
+	d := placement.Decide(c.baseCtx, placement.LibraryFiller(c.lib), session.DiscName,
+		placement.Guess(session.Classification()), sessionMatch,
+		placement.Request{}, placement.Decision{})
+	logger.Info("Resolved media type", "guess", session.Classification(), "match_is_tv", sessionMatch != nil && sessionMatch.IsTV, "kind", string(d.Kind))
+	if d.Kind == placement.TV {
+		logger.Info("Autofilled TV position", "disc", session.DiscName, "season", d.Season, "episode", d.Episode)
+	}
+
+	// Populate per-title list
+	titles := populateTitles(outDir, dirs.MoviesDir, dirs.TVDir, sessionMatch, string(d.Kind), d.Season, d.Episode)
+	session.SetDecision(d, titles)
+
+	// Auto-execute a queued accept if one is pending. The coordinator owns
+	// the move, the Ripped-entry recording and the rip_accepted event; the
+	// typed Result carries the decision (ADR-0005, ADR-0013) and the
+	// pipeline switches on it once:
+	//   NotQueued / Moved — completion bookkeeping proceeds.
+	//   Held — a held Transfer keeps the Override question on the rip
+	//     row; the drive still frees up (eject now, not on accept success
+	//     — the rip itself is complete and its files are safely on disk).
+	//   Blocked — the session errored inside ExecuteQueued; skip the
+	//     completion bookkeeping below.
+	//   Failed — no state change; completion bookkeeping proceeds.
+	switch res := c.accepts.ExecuteQueued(session, dirs).(type) {
+	case accept.Blocked:
+		return
+	case accept.Held:
+		c.maybeAutoEject(drivePath, discName)
+	case accept.Failed:
+		logger.Warn("Queued accept failed; keeping completion bookkeeping", "id", session.ID, "error", res.Err)
+	}
+
+	// The scanner owns the transition (eject-during-rip drops it).
+	c.scanner.MarkRipEnded(drivePath, drive.RipComplete, discName)
+	ripCounter.Accepted()
+
+	c.sse.Publish(sse.Event{
+		Type:    "rip_complete",
+		Drive:   drivePath,
+		Message: "Rip completed",
+	})
 }
 
 // progressPayload converts one rip progress event to the wire payload and
