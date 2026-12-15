@@ -62,17 +62,6 @@ func (Failed) isEvent() {}
 // implementation maps it to its own drive numbering (MakeMKV enumerates
 // drives itself and the order need not match /dev/srN).
 type Ripper interface {
-	// GetDiscName resolves the disc's raw name for the drive at devPath from
-	// one drive enumeration (~1.6s, no title scan). Empty when the drive
-	// holds no media or MakeMKV printed no disc name.
-	GetDiscName(ctx context.Context, devPath string) (string, error)
-
-	// GetDiscHash computes the disc fingerprint (SHA-256 over the disc's
-	// title metadata) with one full `info` run. The title scan is slow —
-	// tens of seconds to minutes on a disc — so callers run it off the
-	// disc-name path. Empty when the scan yields no title metadata.
-	GetDiscHash(ctx context.Context, devPath string) (string, error)
-
 	// Rip starts a rip operation on the drive at devPath and returns a channel
 	// of Events (Progress emissions and, on failure, one Failed). The channel
 	// closes when the rip process ends. The context can be used to cancel the
@@ -89,6 +78,24 @@ type Ripper interface {
 
 	// IsAvailable checks if MakeMKV is installed and accessible.
 	IsAvailable() bool
+}
+
+// DiscResolver answers "what is in this drive": the info-class reads that
+// only need an enumeration or a title scan, never a rip process. Split
+// from Ripper (ADR-0020) because the two halves change for different
+// reasons — disc resolution is where the cross-drive bugs live — and so
+// the availability/probe and rip-pump halves keep one home.
+type DiscResolver interface {
+	// GetDiscName resolves the disc's raw name for the drive at devPath from
+	// one drive enumeration (~1.6s, no title scan). Empty when the drive
+	// holds no media or MakeMKV printed no disc name.
+	GetDiscName(ctx context.Context, devPath string) (string, error)
+
+	// GetDiscHash computes the disc fingerprint (SHA-256 over the disc's
+	// title metadata) with one full `info` run. The title scan is slow —
+	// tens of seconds to minutes on a disc — so callers run it off the
+	// disc-name path. Empty when the scan yields no title metadata.
+	GetDiscHash(ctx context.Context, devPath string) (string, error)
 }
 
 // MinLengthSetter is implemented by rippers that can change the minimum

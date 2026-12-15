@@ -231,7 +231,7 @@ echo 'PRGV:32768,65536,65536'
 sleep 1.3
 head -c 500 /dev/zero > "$out/title_t01.mkv"
 echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'`)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
 	var last Event
 	sawMid, sawPhase := false, false
@@ -269,7 +269,7 @@ sleep 0.3
 head -c 500 /dev/zero > "$out/title_t01.mkv"
 echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
 `)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
 	var sawScanning, sawSaving bool
 	for ev := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
@@ -292,7 +292,7 @@ echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
 
 func TestRipPipelineAllFailed(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'MSG:5004,0,5,"0 titles saved, 5 failed"'`)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	var last Event
 	for ev := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
 		last = ev
@@ -308,7 +308,7 @@ func TestRipPipelineZeroFiles(t *testing.T) {
 	// makemkvcon exits 0, reports a save phase, but writes no .mkv files
 	// and never emits MSG:5004.
 	script := writeFakeMakemkv(t, `echo 'MSG:5014,0,2,"Saving 1 titles into directory x"'`)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	var last Event
 	for ev := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
 		last = ev
@@ -325,7 +325,7 @@ func TestRipPipelineZeroFiles(t *testing.T) {
 func TestRipPipelineZeroFilesZeroFailed(t *testing.T) {
 	// Explicit "0 titles saved, 0 failed" with no files written.
 	script := writeFakeMakemkv(t, `echo 'MSG:5004,0,2,"0 titles saved, 0 failed"'`)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	var last Event
 	for ev := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
 		last = ev
@@ -343,7 +343,7 @@ func TestRipErrorIncludesMakemkvMessage(t *testing.T) {
 echo 'PRGT:5018,0,"Scanning CD-ROM devices"'
 echo 'MSG:5010,0,0,"Failed to open disc"'
 exit 11`)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	var last Event
 	for ev := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
 		last = ev
@@ -370,7 +370,7 @@ echo 'MSG:5014,0,1,"Saving 1 titles into directory x"'
 head -c 100 /dev/zero > "$6/title_t00.mkv"
 echo 'MSG:5004,1,0,"1 titles saved, 0 failed"'`)
 
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
 	for range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
 	}
@@ -406,7 +406,7 @@ echo 'PRGV:32768,65536,65536'
 echo 'PRGV:65536,65536,65536'
 echo 'MSG:5004,2,0,"2 titles saved, 0 failed"'`)
 
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
 	var sawMid bool
 	var last Event
@@ -431,7 +431,7 @@ echo 'MSG:5004,2,0,"2 titles saved, 0 failed"'`)
 func TestScanRobotLinesOversizedLineDrains(t *testing.T) {
 	long := strings.Repeat("x", 2<<20) // 2 MiB > 1 MiB limit
 	input := "PRGV:0,32768,65536\n" + long + "\nMSG:5014,0,2,\"Saving 2 titles\"\n"
-	out := make(chan string, 8)
+	out := make(chan procEvent, 8)
 	done := make(chan error, 1)
 	go func() { done <- scanRobotLines(strings.NewReader(input), out) }()
 
@@ -441,13 +441,17 @@ func TestScanRobotLinesOversizedLineDrains(t *testing.T) {
 	timeout := time.After(5 * time.Second)
 	for {
 		select {
-		case l := <-out:
-			got = append(got, l)
+		case ev := <-out:
+			if line, ok := ev.(procLine); ok {
+				got = append(got, line.text)
+			}
 		case err := <-done:
 			for {
 				select {
-				case l := <-out:
-					got = append(got, l)
+				case ev := <-out:
+					if line, ok := ev.(procLine); ok {
+						got = append(got, line.text)
+					}
 				default:
 					if err != nil {
 						t.Fatalf("scanRobotLines error = %v", err)
@@ -481,7 +485,7 @@ echo ''
 head -c 500 /dev/zero > "$out/title_t01.mkv"
 echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
 `)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
 	var last Event
 	sawAfterGarbage := false
@@ -507,7 +511,7 @@ func TestProbeTimeoutUnavailable(t *testing.T) {
 	probeTimeout = 300 * time.Millisecond
 
 	script := writeFakeMakemkv(t, `echo 'PRGV:0,1,1'; exec sleep 10`)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	if m.IsAvailable() {
 		t.Fatal("hanging makemkvcon reported available")
 	}
@@ -523,7 +527,7 @@ func TestProbeTimeoutAfterBannerAvailable(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'
 echo 'MSG:5010,0,0,"Opening disc"'
 exec sleep 10`)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	if !m.IsAvailable() {
 		t.Fatal("makemkvcon that printed the banner should be available despite timeout")
 	}
@@ -545,7 +549,7 @@ func TestIsAvailableReprobesAfterMiss(t *testing.T) {
 	script := filepath.Join(dir, "fake-makemkvcon")
 
 	// 1. No binary yet → unavailable.
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	if m.IsAvailable() {
 		t.Fatal("missing makemkvcon reported available")
 	}
@@ -590,7 +594,7 @@ exit 0
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 
 	outDir := filepath.Join(dir, "out")
 	for range m.Rip(context.Background(), "/dev/sr5", outDir, 0) {
@@ -629,7 +633,7 @@ exit 0
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	for range m.Rip(context.Background(), "/dev/sr3", filepath.Join(t.TempDir(), "out"), 0) {
 	}
 	data, err := os.ReadFile(record)
@@ -653,7 +657,7 @@ head -c 100 /dev/zero > "$6/title_t01.mkv"
 echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
 echo 'MSG:5011,0,0,"Operation successfully completed"'
 `)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
 
 	var sawTitle1, sawTitle2 bool
@@ -695,7 +699,7 @@ head -c 2097152 /dev/zero > "$out/title_t01.mkv"
 sleep 6
 echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
 `)
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
 	var sawBytes int64
 	var sawSpeed float64
@@ -737,7 +741,7 @@ sleep 1.2
 head -c 3145728 /dev/zero >> "$out/title_t00.mkv"
 echo 'MSG:5004,1,0,"1 title saved, 0 failed"'`)
 
-	m := NewMakeMKV(script)
+	m, _ := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
 	// 12 MiB media capacity × 0.75 rip factor = 9 MiB estimated total.
 	// The fake writes 9 MiB in three 3 MiB chunks; no PRGV lines, so only
@@ -825,7 +829,8 @@ func TestProbeFailureLogLevelAfterVersionSeen(t *testing.T) {
 
 	// First: never-seen version → the failure must WARN.
 	syscall.Dup2(int(tmp.Fd()), syscall.Stderr)
-	m := NewMakeMKV(script)
+	m, _ := newMakeMKVWithRunner("", &execRunner{path: script})
+	m.check()
 	if m.IsAvailable() {
 		t.Fatal("failing makemkvcon reported available")
 	}

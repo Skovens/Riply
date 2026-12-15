@@ -17,20 +17,22 @@ import (
 	"riply/internal/sse"
 )
 
+// baseRipper carries the parts every fake shares: ripcycle varies on Rip
+// behavior, never on eject/version/availability. ADR-0020 already dropped
+// the disc-resolution methods the old wide Ripper forced on every fake.
+type baseRipper struct{}
+
+func (baseRipper) Eject(_ context.Context, _ string) error { return nil }
+func (baseRipper) Version() string                         { return "test" }
+func (baseRipper) IsAvailable() bool                       { return true }
+
 // instantRipper produces one MKV into the session's outDir, optionally waits
 // on a block channel, then completes — the fastest realistic path into the
 // accept/undo race window.
 type instantRipper struct {
+	baseRipper
 	outName string
 	block   chan struct{}
-}
-
-func (r *instantRipper) GetDiscName(_ context.Context, _ string) (string, error) {
-	return "Inception", nil
-}
-
-func (r *instantRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
-	return "", nil
 }
 
 func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
@@ -50,22 +52,11 @@ func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int6
 	return ch
 }
 
-func (r *instantRipper) Eject(_ context.Context, _ string) error { return nil }
-func (r *instantRipper) Version() string                         { return "test" }
-func (r *instantRipper) IsAvailable() bool                       { return true }
-
 // blockingRipper produces one MKV then blocks until release closes.
 type blockingRipper struct {
+	baseRipper
 	outName string
 	release chan struct{}
-}
-
-func (r *blockingRipper) GetDiscName(_ context.Context, _ string) (string, error) {
-	return "Inception", nil
-}
-
-func (r *blockingRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
-	return "", nil
 }
 
 func (r *blockingRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
@@ -83,20 +74,10 @@ func (r *blockingRipper) Rip(ctx context.Context, _ string, outDir string, _ int
 	return ch
 }
 
-func (r *blockingRipper) Eject(_ context.Context, _ string) error { return nil }
-func (r *blockingRipper) Version() string                         { return "test" }
-func (r *blockingRipper) IsAvailable() bool                       { return true }
-
 // failingRipper reports an error status then closes, mimicking a makemkvcon
 // that exits non-zero after the drive read fails.
-type failingRipper struct{}
-
-func (failingRipper) GetDiscName(_ context.Context, _ string) (string, error) {
-	return "Broken", nil
-}
-
-func (failingRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
-	return "", nil
+type failingRipper struct {
+	baseRipper
 }
 
 func (failingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan rip.Event {
@@ -108,10 +89,6 @@ func (failingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan 
 	}()
 	return ch
 }
-
-func (failingRipper) Eject(_ context.Context, _ string) error { return nil }
-func (failingRipper) IsAvailable() bool                       { return true }
-func (failingRipper) Version() string                         { return "test" }
 
 // testCycle bundles a Cycle with the scanner and fixed config dirs a test
 // drives it with. cfgSnap is the snapshot the injected accessor returns;

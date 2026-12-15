@@ -68,18 +68,20 @@ type captureRunner struct {
 	capture *rawCapture
 }
 
-func (c captureRunner) run(ctx context.Context, args []string) (<-chan string, func() error, error) {
-	lines, wait, err := c.inner.run(ctx, args)
+func (c captureRunner) run(ctx context.Context, args []string) (<-chan procEvent, error) {
+	events, err := c.inner.run(ctx, args)
 	if err != nil {
-		return lines, wait, err
+		return nil, err
 	}
-	out := make(chan string, cap(lines)+1)
+	out := make(chan procEvent, cap(events)+1)
 	go func() {
-		for line := range lines {
-			c.capture.line(line)
-			out <- line
+		for ev := range events {
+			if line, ok := ev.(procLine); ok {
+				c.capture.line(line.text)
+			}
+			out <- ev
 		}
 		close(out)
 	}()
-	return out, wait, nil
+	return out, nil
 }

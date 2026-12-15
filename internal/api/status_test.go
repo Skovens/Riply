@@ -13,13 +13,6 @@ import (
 // /api/status path (instantRipper always reports available).
 type noRipper struct{}
 
-func (r *noRipper) GetDiscName(context.Context, string) (string, error) {
-	return "", nil
-}
-
-func (r *noRipper) GetDiscHash(context.Context, string) (string, error) {
-	return "", nil
-}
 func (r *noRipper) Rip(context.Context, string, string, int64) <-chan rip.Event {
 	return nil
 }

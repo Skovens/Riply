@@ -22,19 +22,20 @@ type fakeRunner struct {
 	startErr error
 }
 
-func (f *fakeRunner) run(ctx context.Context, args []string) (<-chan string, func() error, error) {
+func (f *fakeRunner) run(ctx context.Context, args []string) (<-chan procEvent, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, args)
 	f.mu.Unlock()
 	if f.startErr != nil {
-		return nil, nil, f.startErr
+		return nil, f.startErr
 	}
-	ch := make(chan string, len(f.lines)+1)
+	ch := make(chan procEvent, len(f.lines)+1)
 	for _, l := range f.lines {
-		ch <- l
+		ch <- procLine{text: l}
 	}
+	ch <- procDone{err: f.exit}
 	close(ch)
-	return ch, func() error { return f.exit }, nil
+	return ch, nil
 }
 
 // mkvCall returns the argv of the latest rip invocation — the one carrying
@@ -54,7 +55,7 @@ func (f *fakeRunner) mkvCall() []string {
 // progress on stdout, --minlength only when configured, then the mkv job.
 func TestRipArgumentConstruction(t *testing.T) {
 	fr := &fakeRunner{}
-	m := newMakeMKVWithRunner("", fr)
+	m, _ := newMakeMKVWithRunner("", fr)
 	if _, ok := interface{}(m).(MinLengthSetter); !ok {
 		t.Fatal("makeMKV does not implement MinLengthSetter")
 	}
@@ -89,7 +90,7 @@ func TestRipArgumentConstruction(t *testing.T) {
 // event, not a silent or wedged rip.
 func TestRipStartFailureIsFailedEvent(t *testing.T) {
 	fr := &fakeRunner{startErr: errors.New("exec: not found")}
-	m := newMakeMKVWithRunner("", fr)
+	m, _ := newMakeMKVWithRunner("", fr)
 
 	var last Event
 	for ev := range m.Rip(context.Background(), "/dev/sr0", t.TempDir(), 0) {
@@ -104,56 +105,66 @@ func TestRipStartFailureIsFailedEvent(t *testing.T) {
 	}
 }
 
-// The real exec adapter: lines arrive through the channel and the exit
-// status surfaces through wait.
+// The real exec adapter: lines arrive as procLine events and the exit
+// status rides the one procDone before close.
 func TestExecRunnerLinesAndExit(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'
 exit 0`)
 	r := &execRunner{path: script}
-	lines, wait, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
+	events, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
 	if err != nil {
 		t.Fatalf("run = %v", err)
 	}
 	var got []string
-	for l := range lines {
-		got = append(got, l)
+	var runErr error
+	for ev := range events {
+		switch e := ev.(type) {
+		case procLine:
+			got = append(got, e.text)
+		case procDone:
+			runErr = e.err
+		}
 	}
-	if err := wait(); err != nil {
-		t.Fatalf("wait = %v, want nil", err)
+	if runErr != nil {
+		t.Fatalf("procDone = %v, want nil", runErr)
 	}
 	if len(got) != 1 || !strings.Contains(got[0], "MSG:1005") {
 		t.Errorf("lines = %q, want the banner line", got)
 	}
 }
 
-// The real exec adapter: a non-zero exit reaches wait(), not the caller's
+// The real exec adapter: a non-zero exit reaches procDone, not the caller's
 // imagination.
 func TestExecRunnerSurfacesExitCode(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'PRGV:0,1,1'; exit 7`)
 	r := &execRunner{path: script}
-	lines, wait, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
+	events, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
 	if err != nil {
 		t.Fatalf("run = %v", err)
 	}
-	for range lines {
+	var runErr error
+	for ev := range events {
+		if done, ok := ev.(procDone); ok {
+			runErr = done.err
+		}
 	}
-	if err := wait(); err == nil {
-		t.Fatal("wait = nil, want the non-zero exit status")
+	if runErr == nil {
+		t.Fatal("procDone = nil, want the non-zero exit status")
 	}
 }
 
-// Keep a real-process smoke proof that the seam's lines channel survives a
+// Keep a real-process smoke proof that the seam's event channel survives a
 // canceled context: the channel closes promptly.
 func TestExecRunnerCancelClosesLines(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'; exec sleep 30`)
 	r := &execRunner{path: script}
 	ctx, cancel := context.WithCancel(context.Background())
-	lines, _, err := r.run(ctx, []string{"-r", "info", "disc:0"})
+	events, err := r.run(ctx, []string{"-r", "info", "disc:0"})
 	if err != nil {
 		t.Fatalf("run = %v", err)
 	}
 	cancel()
-	for range lines {
+	for range events {
 	}
 }
 
@@ -167,13 +178,15 @@ func TestExecRunnerOversizedLineDrains(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &execRunner{path: f}
-	lines, _, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
+	events, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
 	if err != nil {
 		t.Fatalf("run = %v", err)
 	}
 	var got []string
-	for l := range lines {
-		got = append(got, l)
+	for ev := range events {
+		if line, ok := ev.(procLine); ok {
+			got = append(got, line.text)
+		}
 	}
 	if len(got) != 1 || !strings.Contains(got[0], "MSG:1005") {
 		t.Errorf("lines = %d, want exactly the banner (oversized line discarded)", len(got))

@@ -43,18 +43,19 @@ func main() {
 
 	// MakeMKV
 	var ripper rip.Ripper
+	var resolver rip.DiscResolver
 	makemkvPath := cfg.Makemkv
 	if makemkvPath == "" {
 		makemkvPath = "makemkvcon"
 	}
-	ripper = rip.NewMakeMKV(makemkvPath)
+	ripper, resolver = rip.NewMakeMKV(makemkvPath)
 
 	if !ripper.IsAvailable() {
 		// Fresh-machine offer: MakeMKV is missing, so suggest installing it.
 		// Interactive terminals get a Y/n prompt; anything else (a service
 		// launch, a piped stdin) only sees the manual steps, so an
 		// unattended server is never blocked on a TTY read.
-		ripper = maybeInstallMakeMKV(ripper, makemkvPath)
+		ripper, resolver = maybeInstallMakeMKV(ripper, resolver, makemkvPath)
 	}
 
 	if !ripper.IsAvailable() {
@@ -119,7 +120,7 @@ func main() {
 
 	// Feed events to scanner and handle disc title lookup. The ripcycle
 	// module is the event loop's one application hook.
-	go drive.NewEventLoop(ctx, scanner, ripper, sseMgr, server.Cycle(), eventCh).Run()
+	go drive.NewEventLoop(ctx, scanner, ripper, resolver, sseMgr, server.Cycle(), eventCh).Run()
 
 	// Start HTTP server
 	addr := net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort))
@@ -198,24 +199,24 @@ func main() {
 // offer, a non-interactive terminal, or a failed install it returns the
 // original ripper unchanged, so rip functionality stays disabled but the
 // server still starts.
-func maybeInstallMakeMKV(original rip.Ripper, makemkvPath string) rip.Ripper {
+func maybeInstallMakeMKV(original rip.Ripper, resolver rip.DiscResolver, makemkvPath string) (rip.Ripper, rip.DiscResolver) {
 	if makemkvinstall.Prompt() {
 		if err := makemkvinstall.RunInstall(); err != nil {
 			logger.Warn("MakeMKV install failed", "error", err)
 			fmt.Println()
 			fmt.Println(makemkvinstall.ManualInstructions())
-			return original
+			return original, resolver
 		}
 		logger.Info("MakeMKV installed — re-probing")
-		var fresh rip.Ripper = rip.NewMakeMKV(makemkvPath)
+		fresh, freshRes := rip.NewMakeMKV(makemkvPath)
 		if fresh.IsAvailable() {
-			return fresh
+			return fresh, freshRes
 		}
 		logger.Warn("MakeMKV still unavailable after install — check that makemkvcon is on PATH")
 	}
 	fmt.Println()
 	fmt.Println(makemkvinstall.ManualInstructions())
-	return original
+	return original, resolver
 }
 
 // isLoopbackHost reports whether the bind host only accepts connections from

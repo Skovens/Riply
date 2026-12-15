@@ -33,7 +33,10 @@ var (
 	probeTimeout = 3 * time.Second
 )
 
-// makeMKV implements the Ripper interface using the makemkvcon CLI.
+// makeMKV implements the Ripper interface using the makemkvcon CLI: the
+// availability probe, the rip pump and eject — the halves that start
+// processes that do work (ADR-0020). Disc reads (name, hash, index
+// mapping) live on its sibling discResolver.
 type makeMKV struct {
 	mu        sync.RWMutex
 	version   string
@@ -41,8 +44,13 @@ type makeMKV struct {
 	lastCheck time.Time
 	path      string
 	// proc is the process seam: every makemkvcon invocation goes through
-	// it (probe, drive enumeration, disc info, rip). Tests inject a fake.
+	// it (probe, rip). Tests inject a fake.
 	proc runner
+
+	// resolver maps device paths to MakeMKV drive indices; Rip needs the
+	// index before it can start a mkv job. Construction always pairs the
+	// two structs on one shared runner (NewMakeMKV), so this is never nil.
+	resolver *discResolver
 
 	// minTitleLenSec guards the --minlength value (seconds) passed to Rip
 	// invocations; written via SetMinTitleLength from the config PUT handler.
@@ -52,51 +60,89 @@ type makeMKV struct {
 	// probeMu serialises re-probes so concurrent IsAvailable calls share
 	// one exec instead of stampeding makemkvcon.
 	probeMu sync.Mutex
+}
 
-	// infoMu serialises the info-class invocations (availability probe,
-	// drive enumeration, disc-info). MakeMKV is a single-instance
-	// resource: two concurrent makemkvcon info runs can cross-read each
-	// other's disc (ADR-0018 — both drives resolving at once served one
-	// drive's title to the other card). Rip processes are NOT serialised:
-	// they run concurrently by design, and the mutex is held only for the
-	// short-lived info runs.
+// discResolver implements the DiscResolver interface: the info-class reads
+// that answer "what is in this drive" — drive-index mapping, the fast disc
+// name (~1.6s enumeration, no title scan) and the slow disc hash (full
+// title scan, ADR-0019). Split from makeMKV (ADR-0020) because this half is
+// where the cross-drive bugs clustered (4314b9a, be516c0, 1e82a42): fixing
+// them now lands in one module with its one invariant.
+type discResolver struct {
+	path string
+	proc runner
+
+	// infoMu serialises the info-class invocations (drive enumeration,
+	// disc-info). MakeMKV is a single-instance resource: two concurrent
+	// makemkvcon info runs can cross-read each other's disc (ADR-0018 —
+	// both drives resolving at once served one drive's title to the other
+	// card). Rip processes are NOT serialised: they run concurrently by
+	// design, and the mutex is held only for the short-lived info runs.
 	infoMu sync.Mutex
 }
 
 // collectInfo runs one info-class makemkvcon invocation under infoMu.
 // Every disc-info and enumeration call goes through this; the availability
-// probe and Rip's mkv invocations go through collect/proc.run directly and
-// stay concurrent. timeout, when positive, bounds only the invocation
+// probe and Rip's mkv invocations go through drainProc/proc.run directly
+// and stay concurrent. timeout, when positive, bounds only the invocation
 // itself: the context is created after the lock is held, so waiting behind
 // another drive's scan does not consume the budget (the 10s enumeration
 // budget once expired while merely waiting, forcing the lying /dev/srN
 // suffix fallback and cross-reading the other drive's disc).
-func (m *makeMKV) collectInfo(ctx context.Context, timeout time.Duration, args []string) (string, error) {
+func (r *discResolver) collectInfo(ctx context.Context, timeout time.Duration, args []string) (string, error) {
 	waited := time.Now()
-	m.infoMu.Lock()
+	r.infoMu.Lock()
 	if d := time.Since(waited); d > 500*time.Millisecond {
 		logger.Info("Info invocation waited for another makemkvcon info run", "waited_ms", d.Milliseconds(), "args", strings.Join(args, " "))
 	}
-	defer m.infoMu.Unlock()
+	defer r.infoMu.Unlock()
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	return m.collect(ctx, args)
+	return drainProc(ctx, r.proc, args)
 }
 
-// NewMakeMKV creates a new MakeMKV ripper.
-func NewMakeMKV(path string) *makeMKV {
-	m := &makeMKV{path: path, proc: capture(&execRunner{path: path})}
-	m.check()
-	return m
+// drainProc runs one makemkvcon invocation to completion and returns the
+// merged output as a string plus the exit status. A start failure returns
+// the error with empty output.
+func drainProc(ctx context.Context, r runner, args []string) (string, error) {
+	events, err := r.run(ctx, args)
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	var runErr error
+	for ev := range events {
+		switch e := ev.(type) {
+		case procLine:
+			out.WriteString(e.text)
+			out.WriteByte('\n')
+		case procDone:
+			runErr = e.err
+		}
+	}
+	return out.String(), runErr
 }
 
-// newMakeMKVWithRunner builds a makeMKV with an injected process runner —
-// the test adapter. Unlike NewMakeMKV it does not probe availability.
-func newMakeMKVWithRunner(path string, r runner) *makeMKV {
-	return &makeMKV{path: path, proc: capture(r)}
+// NewMakeMKV creates the MakeMKV rip process module pair: the Ripper (probe,
+// rip, eject) and its DiscResolver (name, hash, index mapping) share one
+// capture-decorated process runner.
+func NewMakeMKV(path string) (Ripper, DiscResolver) {
+	mk, res := newMakeMKVWithRunner(path, &execRunner{path: path})
+	mk.check()
+	return mk, res
+}
+
+// newMakeMKVWithRunner builds the rip/resolver pair with an injected process
+// runner — the test adapter. Unlike NewMakeMKV it does not probe
+// availability.
+func newMakeMKVWithRunner(path string, r runner) (*makeMKV, *discResolver) {
+	proc := capture(r)
+	res := &discResolver{path: path, proc: proc}
+	mk := &makeMKV{path: path, proc: proc, resolver: res}
+	return mk, res
 }
 
 // capture decorates a runner with the RIPLY_MAKEMKV_LOG raw capture — the
@@ -107,22 +153,6 @@ func capture(r runner) runner {
 		return r
 	}
 	return captureRunner{inner: r, capture: c}
-}
-
-// collect runs one makemkvcon invocation to completion and returns the
-// merged output as a string plus the exit status. A start failure returns
-// the error with empty output.
-func (m *makeMKV) collect(ctx context.Context, args []string) (string, error) {
-	lines, wait, err := m.proc.run(ctx, args)
-	if err != nil {
-		return "", err
-	}
-	var out strings.Builder
-	for line := range lines {
-		out.WriteString(line)
-		out.WriteByte('\n')
-	}
-	return out.String(), wait()
 }
 
 // SetMinTitleLength updates the minimum title length (seconds) passed as
@@ -158,7 +188,7 @@ func (m *makeMKV) probe() (available bool, version string) {
 	// version banner, so the MakeMKV single-instance cross-read (ADR-0018)
 	// cannot corrupt its verdict — and serialising it would make every
 	// IsAvailable caller (api handlers) block behind a 120s disc-info scan.
-	s, err := m.collect(ctx, []string{"-r", "info", "disc:0"})
+	s, err := drainProc(ctx, m.proc, []string{"-r", "info", "disc:0"})
 	if err != nil {
 		if ctx.Err() != nil && strings.Contains(s, "MSG:1005") {
 			// Timed out, but the banner proves the binary exists.
@@ -239,8 +269,8 @@ type driveEntry struct {
 // names. MakeMKV enumerates drives itself and the order is not guaranteed
 // to follow /dev/srN numbering (USB vs SATA attach order, non-contiguous
 // devices), so the numeric suffix of the path can be a lie (L4).
-func (m *makeMKV) enumerate(ctx context.Context) ([]driveEntry, error) {
-	out, err := m.collectInfo(ctx, enumerateTimeout, []string{"-r", "info", "disc:9999"})
+func (r *discResolver) enumerate(ctx context.Context) ([]driveEntry, error) {
+	out, err := r.collectInfo(ctx, enumerateTimeout, []string{"-r", "info", "disc:9999"})
 	if err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -268,9 +298,9 @@ func (m *makeMKV) enumerate(ctx context.Context) ([]driveEntry, error) {
 // entryForDevice picks the enumeration entry for an OS device path. A timed
 // out or failed enumeration returns nil; an unmatched device falls back to
 // the /dev/srN suffix index (L4, logged — the suffix can lie).
-func (m *makeMKV) entryForDevice(ctx context.Context, devPath string) *driveEntry {
+func (r *discResolver) entryForDevice(ctx context.Context, devPath string) *driveEntry {
 	fallback := DriveIndex(devPath)
-	entries, err := m.enumerate(ctx)
+	entries, err := r.enumerate(ctx)
 	if err != nil || entries == nil {
 		logger.Warn("enumerate failed; falling back to /dev/srN suffix",
 			"path", devPath, "fallback_index", fallback, "error", err)
@@ -292,8 +322,8 @@ func (m *makeMKV) entryForDevice(ctx context.Context, devPath string) *driveEntr
 
 // resolveDriveIndex maps an OS device path (e.g. /dev/sr1) to the MakeMKV
 // drive index. Kept as the index-only face of entryForDevice for Rip.
-func (m *makeMKV) resolveDriveIndex(ctx context.Context, devPath string) int {
-	return m.entryForDevice(ctx, devPath).Index
+func (r *discResolver) resolveDriveIndex(ctx context.Context, devPath string) int {
+	return r.entryForDevice(ctx, devPath).Index
 }
 
 // GetDiscName resolves the disc name for the drive at devPath from one
@@ -301,8 +331,8 @@ func (m *makeMKV) resolveDriveIndex(ctx context.Context, devPath string) int {
 // the raw volume label; "" when the line has none or the drive holds no
 // media. This is the fast half of disc resolution — the title metadata
 // scan (GetDiscHash) is the slow half and runs in the caller's own time.
-func (m *makeMKV) GetDiscName(ctx context.Context, devPath string) (string, error) {
-	entry := m.entryForDevice(ctx, devPath)
+func (r *discResolver) GetDiscName(ctx context.Context, devPath string) (string, error) {
+	entry := r.entryForDevice(ctx, devPath)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -319,12 +349,12 @@ func (m *makeMKV) GetDiscName(ctx context.Context, devPath string) (string, erro
 // which takes tens of seconds to minutes on a slow disc (#104); the caller
 // schedules that cost off the disc-name path. Empty string when the scan
 // yielded no TINFO metadata.
-func (m *makeMKV) GetDiscHash(ctx context.Context, devPath string) (string, error) {
-	idx := m.resolveDriveIndex(ctx, devPath)
+func (r *discResolver) GetDiscHash(ctx context.Context, devPath string) (string, error) {
+	idx := r.resolveDriveIndex(ctx, devPath)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	info, _ := m.readDiscInfo(ctx, idx)
+	info, _ := r.readDiscInfo(ctx, idx)
 	logger.Info("Disc hash computed", "path", devPath, "hash", info.Hash)
 	return info.Hash, nil
 }
@@ -338,10 +368,10 @@ const enumerateTimeout = 10 * time.Second
 // cap killed the scan before any TINFO line appeared.
 const discInfoTimeout = 120 * time.Second
 
-func (m *makeMKV) readDiscInfo(ctx context.Context, driveIdx int) (DiscInfo, bool) {
+func (r *discResolver) readDiscInfo(ctx context.Context, driveIdx int) (DiscInfo, bool) {
 	// Scan the whole output: cancelling on title would truncate the TINFO
 	// metadata the disc hash is computed from.
-	out, _ := m.collectInfo(ctx, discInfoTimeout, []string{"-r", "info", fmt.Sprintf("disc:%d", driveIdx)})
+	out, _ := r.collectInfo(ctx, discInfoTimeout, []string{"-r", "info", fmt.Sprintf("disc:%d", driveIdx)})
 
 	info := parseDiscInfo(out, driveIdx)
 	logger.Debug("readDiscInfo result", "drive", driveIdx, "disc", info.Title, "hash", info.Hash)
@@ -364,7 +394,7 @@ func hasMediaInOutput(output string) bool {
 
 func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalBytes int64) <-chan Event {
 	ch := make(chan Event, 16)
-	driveIdx := m.resolveDriveIndex(ctx, devPath)
+	driveIdx := m.resolver.resolveDriveIndex(ctx, devPath)
 
 	// Resolve the effective byte total for progress estimation.
 	const ripFactor = 0.75 // MKV output is typically 60-85% of raw media capacity; tunable
@@ -394,7 +424,7 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 	}
 	args = append(args, "-r", "mkv", fmt.Sprintf("disc:%d", driveIdx), "all", outDir)
 
-	lines, wait, err := m.proc.run(ctx, args)
+	events, err := m.proc.run(ctx, args)
 	if err != nil {
 		logger.Error("MakeMKV start failed", "error", err)
 		ch <- Failed{Message: fmt.Sprintf("start: %v", err)}
@@ -430,11 +460,22 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 
 		for {
 			select {
-			case line, ok := <-lines:
+			case ev, ok := <-events:
 				if !ok {
-					if err := wait(); err != nil && ctx.Err() == nil {
-						logger.Error("MakeMKV exited with error", "error", err, "output_tail", strings.Join(rawTail, "\n"))
-						msg := fmt.Sprintf("makemkvcon: %v", err)
+					return
+				}
+				switch e := ev.(type) {
+				case procLine:
+					appendRaw(e.text)
+					p := parseProgress(e.text)
+					if p != nil && tracker.onEvent(p) {
+						count, bytes := mkvStats(outDir)
+						ch <- tracker.sample(time.Now(), count, bytes)
+					}
+				case procDone:
+					if e.err != nil && ctx.Err() == nil {
+						logger.Error("MakeMKV exited with error", "error", e.err, "output_tail", strings.Join(rawTail, "\n"))
+						msg := fmt.Sprintf("makemkvcon: %v", e.err)
 						if hint := makemkvErrorHint(rawTail); hint != "" {
 							msg += fmt.Sprintf(" (%s)", hint)
 						}
@@ -466,12 +507,6 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 					}
 					logger.Info("Rip completed", "summary", msg)
 					return
-				}
-				appendRaw(line)
-				p := parseProgress(line)
-				if p != nil && tracker.onEvent(p) {
-					count, bytes := mkvStats(outDir)
-					ch <- tracker.sample(time.Now(), count, bytes)
 				}
 			case now := <-ticker.C:
 				count, bytes := mkvStats(outDir)

@@ -20,7 +20,7 @@ type countingRunner struct {
 	callDelay time.Duration
 }
 
-func (c *countingRunner) run(ctx context.Context, args []string) (<-chan string, func() error, error) {
+func (c *countingRunner) run(ctx context.Context, args []string) (<-chan procEvent, error) {
 	c.mu.Lock()
 	c.running++
 	if c.running > c.peak {
@@ -45,19 +45,20 @@ func (c *countingRunner) run(ctx context.Context, args []string) (<-chan string,
 
 	// An enumeration: both drives present with media; the DRV disc-name
 	// column is what GetDiscName reads.
-	ch := make(chan string, 4)
-	ch <- `MSG:1005,0,1,"1.17.0"`
-	ch <- `DRV:0,2,999,4,"BD-RE","SPEED","/dev/sr0"`
-	ch <- `DRV:1,2,999,4,"BD-RE","OTHER_MOVIE","/dev/sr1"`
+	ch := make(chan procEvent, 5)
+	ch <- procLine{text: `MSG:1005,0,1,"1.17.0"`}
+	ch <- procLine{text: `DRV:0,2,999,4,"BD-RE","SPEED","/dev/sr0"`}
+	ch <- procLine{text: `DRV:1,2,999,4,"BD-RE","OTHER_MOVIE","/dev/sr1"`}
+	ch <- procDone{err: nil}
 	close(ch)
-	return ch, func() error { return nil }, nil
+	return ch, nil
 }
 
 // Two drives resolving at once must serialise their info runs — the
 // cross-drive-disc bug (one drive's card showing the other drive's title).
 func TestGetDiscNameConcurrentRunsAreSerialised(t *testing.T) {
 	cr := &countingRunner{callDelay: 50 * time.Millisecond}
-	m := newMakeMKVWithRunner("", cr)
+	_, m := newMakeMKVWithRunner("", cr)
 
 	var wg sync.WaitGroup
 	res := make([]string, 2)
@@ -93,7 +94,7 @@ func TestGetDiscNameConcurrentRunsAreSerialised(t *testing.T) {
 // concurrently by design (the mutex is info-class only, ADR-0018).
 func TestRipInvocationsAreNotSerialised(t *testing.T) {
 	cr := &countingRunner{callDelay: 80 * time.Millisecond}
-	m := newMakeMKVWithRunner("", cr)
+	m, _ := newMakeMKVWithRunner("", cr)
 
 	var wg sync.WaitGroup
 	for _, dev := range []string{"/dev/sr0", "/dev/sr1"} {
