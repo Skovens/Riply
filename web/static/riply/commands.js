@@ -4,7 +4,8 @@
 // that holds that index right now), validates user input, and owns the
 // success/collision toast text. No renderer and no DOM handler knows a URL.
 //
-// Entry shape (all optional except method/url):
+// Entry shape (all optional except method/url; method may be a function of
+// (state, args) when one command spans two verbs):
 //   url(st, args)   → path (+ query) string
 //   body(st, args)  → request body object; returning null cancels the send
 //                     silently (e.g. the referenced title no longer exists)
@@ -116,10 +117,18 @@ export const COMMANDS = {
     success: () => 'Settings saved',
     after: (st, r, a, effects) => { effects.push({ kind: 'custom', name: 'clearProviderKeys' }); },
   },
-  'search.select': {
-    method: 'POST', url: searchSelectURL,
-    body: (st, a) => matchBody(a.result),
-    success: (r, st, a) => `Selected: ${a.result.title}`,
+  // The modal's result pick (render.js emits data-cmd="search.pick"
+  // data-idx): one command, two modes, two verbs — a drive naming pick
+  // PUTs the match onto the drive's naming position
+  // (PUT /api/drives/{index}/name); a rip pick POSTs the accept.
+  'search.pick': {
+    method: (st) => (st.search.mode === 'drive' ? 'PUT' : 'POST'),
+    url: searchSelectURL,
+    body: (st, a) => {
+      const r = (st.search.results || [])[a.idx];
+      return r ? matchBody(r) : null; // result gone after a refetch → silent no-op
+    },
+    success: (r, st, a) => `Selected: ${(st.search.results || [])[a.idx]?.title ?? 'match'}`,
     after: closeSearchAfter,
   },
 };

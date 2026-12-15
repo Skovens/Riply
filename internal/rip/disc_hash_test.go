@@ -24,9 +24,9 @@ func itoa(n int) string {
 }
 
 func TestParseDiscInfoHashStableAndDistinct(t *testing.T) {
-	a := parseDiscInfo(sampleInfo([]string{"2:10:16", "1:30:00"}))
-	b := parseDiscInfo(sampleInfo([]string{"2:10:16", "1:30:00"}))
-	c := parseDiscInfo(sampleInfo([]string{"2:10:16", "1:31:00"}))
+	a := parseDiscInfo(sampleInfo([]string{"2:10:16", "1:30:00"}), 0)
+	b := parseDiscInfo(sampleInfo([]string{"2:10:16", "1:30:00"}), 0)
+	c := parseDiscInfo(sampleInfo([]string{"2:10:16", "1:31:00"}), 0)
 
 	if a.Hash == "" {
 		t.Fatal("hash empty, want computed from TINFO metadata")
@@ -43,7 +43,7 @@ func TestParseDiscInfoHashStableAndDistinct(t *testing.T) {
 }
 
 func TestParseDiscInfoHashEmptyWithoutTINFO(t *testing.T) {
-	info := parseDiscInfo("DRV:0,2,999,4,\"BD-RE\",\"DVD_VIDEO\",\"/dev/sr0\"")
+	info := parseDiscInfo("DRV:0,2,999,4,\"BD-RE\",\"DVD_VIDEO\",\"/dev/sr0\"", 0)
 	if info.Hash != "" {
 		t.Errorf("hash = %q, want empty without TINFO metadata", info.Hash)
 	}

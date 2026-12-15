@@ -140,18 +140,42 @@ func acceptOutcome(res accept.Result) (Reply, error) {
 }
 
 // acceptDrive accepts a naming suggestion for a drive before or without a
-// rip. 409 while a rip runs on that drive (the rip's own accept endpoint is
-// the right surface); 400 when neither the request nor the stored match
-// names anything. The command validated itself at Apply (ADR-0009).
+// rip. While a rip runs on the drive the accept lands on that rip instead —
+// the same surface the rip row uses: the coordinator adopts the resolved
+// position (request > stored match) onto the session and queues it while
+// the rip runs, executing at completion (the old behaviour refused with
+// 409, losing the user's pick entirely). 400 when neither the request nor
+// the stored match names anything. The command validated itself at Apply
+// (ADR-0009).
 func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error) {
 	c.mu.Lock()
 
-	// 409 if a rip is already running for this drive
+	// An active rip on the drive: carry the resolved drive position onto
+	// the rip's accept (queued mid-rip, executed at completion).
 	for _, sess := range c.rips {
-		if sess.DrivePath == drivePath && sess.Active() {
-			c.mu.Unlock()
-			return nil, ErrRipActive
+		if sess.DrivePath != drivePath || !sess.Active() {
+			continue
 		}
+		var stored *naming.Result
+		if match, ok := c.positions.Match(drivePath); ok {
+			m := match
+			stored = &m
+		}
+		res, ok := req.MatchForDriveAccept(stored)
+		if !ok {
+			c.mu.Unlock()
+			return nil, ErrNoSuggestion
+		}
+		c.mu.Unlock()
+		ripReq := req
+		ripReq.Provider = res.Provider
+		ripReq.ExtID = res.ExtID
+		ripReq.Title = res.Title
+		ripReq.Year = res.Year
+		ripReq.Poster = res.Poster
+		ripReq.IsTV = res.IsTV
+		logger.Info("Drive accept routed to active rip", "drive", drivePath, "rip", sess.ID, "title", res.Title)
+		return c.acceptRip(sess.ID, ripReq)
 	}
 
 	// Resolve name: request title > stored match. On fallback the stored

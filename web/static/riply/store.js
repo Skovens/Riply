@@ -166,8 +166,11 @@ export function createStore() {
     },
 
     dispatch(name, args = {}) {
-      // pure UI intents (no HTTP) — handled right here
-      if (name.startsWith('search.') || name.startsWith('dir.') || name.startsWith('reset.')) {
+      // pure UI intents (no HTTP) — handled right here; search.pick is the
+      // exception: it is a real wire command (the modal's result pick), so
+      // it must not be swallowed by the intent switch.
+      if ((name.startsWith('search.') && name !== 'search.pick') ||
+          name.startsWith('dir.') || name.startsWith('reset.')) {
         return this.dispatchIntent(name, args);
       }
 
@@ -191,7 +194,8 @@ export function createStore() {
         s.rev.main++;
         effects.push({
           kind: 'send', key, name, args,
-          method: spec.method, url: spec.url(s, args), body,
+          method: typeof spec.method === 'function' ? spec.method(s, args) : spec.method,
+          url: spec.url(s, args), body,
         });
 
         result = createDeferred();

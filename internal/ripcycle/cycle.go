@@ -154,8 +154,6 @@ func New(deps Deps) *Cycle {
 var (
 	// ErrNoDiscReady: the drive is not StateReady.
 	ErrNoDiscReady = errors.New("no disc ready")
-	// ErrRipActive: a rip is running on that drive; accept the rip row.
-	ErrRipActive = errors.New("rip in progress, use /api/rips/{id}/accept")
 	// ErrNotFound: unknown rip id.
 	ErrNotFound = errors.New("rip not found")
 	// ErrRipNotActive: the rip exists but is no longer running.

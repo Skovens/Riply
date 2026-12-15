@@ -71,7 +71,6 @@ func classify(err error) error {
 		return &Error{Kind: KindNotFound, Err: err}
 
 	case errors.Is(err, ErrNoDiscReady),
-		errors.Is(err, ErrRipActive),
 		errors.Is(err, ErrRipNotActive),
 		errors.Is(err, ErrShuttingDown),
 		errors.Is(err, accept.ErrAlreadyAccepted),

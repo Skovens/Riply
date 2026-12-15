@@ -15,27 +15,27 @@ func TestParseDiscInfo(t *testing.T) {
 	// MASK disc name should be extracted from DRV line
 	input := `DRV:0,2,999,1,"DVD+R-DL TS8XDVDR Transcend 1.67 R8CK6GBBB12538","MASK","/dev/sr0"
 DRV:1,256,999,0,"","",""`
-	info := parseDiscInfo(input)
+	info := parseDiscInfo(input, 0)
 	if info.Title != "MASK" {
 		t.Errorf("parseDiscInfo(MASK) = %q, want %q", info.Title, "MASK")
 	}
 
 	// Empty disc name should not fall back to drive name
 	input2 := `DRV:0,2,999,1,"Some Drive Model","","/dev/sr0"`
-	info2 := parseDiscInfo(input2)
+	info2 := parseDiscInfo(input2, 0)
 	if info2.Title != "" {
 		t.Errorf("parseDiscInfo(empty disc) = %q, want %q", info2.Title, "")
 	}
 
 	// Generic placeholders should be skipped
 	input3 := `DRV:0,2,999,1,"Drive","DVDVolume","/dev/sr0"`
-	info3 := parseDiscInfo(input3)
+	info3 := parseDiscInfo(input3, 0)
 	if info3.Title != "" {
 		t.Errorf("parseDiscInfo(DVDVolume) = %q, want %q", info3.Title, "")
 	}
 
 	input4 := `DRV:0,2,999,1,"Drive","Blu-ray Disc","/dev/sr0"`
-	info4 := parseDiscInfo(input4)
+	info4 := parseDiscInfo(input4, 0)
 	if info4.Title != "" {
 		t.Errorf("parseDiscInfo(Blu-ray Disc) = %q, want %q", info4.Title, "")
 	}
@@ -46,9 +46,25 @@ TINFO:0,9,0,"1:36:47"
 TINFO:0,11,0,"4539170816"
 TINFO:1,9,0,"0:27:15"
 TINFO:1,11,0,"853141504"`
-	info5 := parseDiscInfo(input5)
+	info5 := parseDiscInfo(input5, 0)
 	if info5.Title != "MASK" {
 		t.Errorf("parseDiscInfo(MASK) title = %q, want MASK", info5.Title)
+	}
+}
+
+// The enumeration section of `info disc:N` output lists every drive's own
+// disc name; only the requested index's line may name the disc (ADR-0018).
+func TestParseDiscInfoSelectsRequestedDrive(t *testing.T) {
+	input := `DRV:0,2,999,4,"BD-RE","SPEED","/dev/sr0"
+DRV:1,2,999,4,"BD-RE","OTHER_MOVIE","/dev/sr1"`
+	if got := parseDiscInfo(input, 1).Title; got != "OTHER_MOVIE" {
+		t.Errorf("parseDiscInfo(drive 1) = %q, want OTHER_MOVIE", got)
+	}
+	if got := parseDiscInfo(input, 0).Title; got != "SPEED" {
+		t.Errorf("parseDiscInfo(drive 0) = %q, want SPEED", got)
+	}
+	if got := parseDiscInfo(input, 7).Title; got != "" {
+		t.Errorf("parseDiscInfo(unknown drive) = %q, want empty", got)
 	}
 }
 
