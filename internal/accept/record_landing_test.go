@@ -39,7 +39,7 @@ func TestRecordLandingOneEntryPerEpisode(t *testing.T) {
 	write("mid.mkv", 100)
 	write("ep.mkv", 1000)
 
-	sess := ripressession.New(1, "", "SERIES DISC", "hash-tv", ripDir, 0, nil, nil)
+	sess := ripressession.New(1, "", "SERIES DISC", ripDir, 0, nil, nil)
 	sess.SetMatch(&naming.Result{Provider: "tmdb", Title: "Solo Series", Year: 2020, IsTV: true})
 	sess.SetDecision(placement.Decision{Kind: placement.TV, Season: 1, Episode: 1}, nil)
 
@@ -59,8 +59,8 @@ func TestRecordLandingOneEntryPerEpisode(t *testing.T) {
 		if e.MediaType != "tv" || e.Season != 1 {
 			t.Errorf("entry %s media_type/season = (%q,%d), want (tv,1)", e.OutputPath, e.MediaType, e.Season)
 		}
-		if e.Source != "rip" || e.DiscHash != "hash-tv" || e.DiscName != "SERIES DISC" {
-			t.Errorf("entry %s identity = (%q,%q,%q), want (rip,hash-tv,SERIES DISC)", e.OutputPath, e.Source, e.DiscHash, e.DiscName)
+		if e.Source != "rip" || e.DiscName != "SERIES DISC" {
+			t.Errorf("entry %s identity = (%q,%q), want (rip,SERIES DISC)", e.OutputPath, e.Source, e.DiscName)
 		}
 		if !filepath.IsAbs(e.OutputPath) {
 			t.Errorf("entry path %q is relative, want absolute", e.OutputPath)

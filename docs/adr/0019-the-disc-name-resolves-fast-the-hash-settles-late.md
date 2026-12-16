@@ -1,3 +1,4 @@
+> **Superseded by ADR-0025** — the disc hash (and with it the background title scan) was removed entirely; the duplicate check is name-based only.
 # The disc name resolves fast; the disc hash settles late
 
 The old disc resolution made the drive card wait on the disc fingerprint: `GetDiscInfo` ran up to five full `info disc:N` title scans (120 s cap each) hunting the TINFO triples the hash is computed from, serialised behind the single-instance info mutex (ADR-0018). Measured on real hardware, one `info` title scan takes ~2 minutes and never finished within that budget on a region-mismatched disc — so a freshly inserted disc sat on "Reading disc…" for minutes, and two discs inserted together serialised into double-digit minutes. The disc name itself, though, is available in seconds: the `info disc:9999` enumeration (which drive-index resolution already ran) prints every drive's DRV line — disc name included — without scanning any title, in ~1.6 s.

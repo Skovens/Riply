@@ -107,7 +107,7 @@ var (
 // Session tracks an active or completed rip.
 //
 // The fields that are immutable after New (ID, DrivePath, DiscName,
-// DiscHash, OutputDir, DiscSizeBytes, Cancel, Done) are exported and may be
+// OutputDir, DiscSizeBytes, Cancel, Done) are exported and may be
 // read freely once the record is published. Everything else is unexported:
 // read it through Snapshot/Status or the accessors, and mutate it only
 // through the methods — the record guards itself.
@@ -123,7 +123,6 @@ type Session struct {
 	ID            int                `json:"id"`
 	DrivePath     string             `json:"drive_path"`
 	DiscName      string             `json:"disc_name"`
-	DiscHash      string             `json:"-"` // disc fingerprint; empty when unknown
 	OutputDir     string             `json:"-"` // path to the rip output directory
 	DiscSizeBytes int64              `json:"-"` // media capacity in bytes; drives progress total estimate
 	Cancel        context.CancelFunc `json:"-"`
@@ -150,12 +149,11 @@ type Session struct {
 // New creates a session in the Ripping state. Cancel/Done must be non-nil
 // for a real rip; tests may close a hand-made done channel to signal
 // completion without a goroutine.
-func New(id int, drivePath, discName, discHash, outputDir string, discSize int64, cancel context.CancelFunc, done chan struct{}) *Session {
+func New(id int, drivePath, discName, outputDir string, discSize int64, cancel context.CancelFunc, done chan struct{}) *Session {
 	return &Session{
 		ID:            id,
 		DrivePath:     drivePath,
 		DiscName:      discName,
-		DiscHash:      discHash,
 		state:         StateRipping,
 		OutputDir:     outputDir,
 		DiscSizeBytes: discSize,

@@ -221,7 +221,7 @@ func waitRipsIdle(c *Cycle, timeout time.Duration) error {
 // higher, mirroring what the Cycle itself assigns.
 func (tc *testCycle) seedSession(t *testing.T, id int, drivePath, discName, outDir string, prep func(*ripressession.Session)) int {
 	t.Helper()
-	sess := ripressession.New(id, drivePath, discName, "", outDir, 0, nil, make(chan struct{}))
+	sess := ripressession.New(id, drivePath, discName, outDir, 0, nil, make(chan struct{}))
 	if prep != nil {
 		prep(sess)
 	}

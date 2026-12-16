@@ -12,7 +12,7 @@ import (
 // advertised, and the drop is reported explicitly).
 func TestTakeQueuedRequest(t *testing.T) {
 	t.Run("pops and adopts match", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		m := &naming.Result{Title: "Inception", Year: 2010}
 		s.QueueRequest(&QueuedRequest{Match: m, Season: 2, Episode: 5})
 		// The queued request is authoritative at execution time.
@@ -28,7 +28,7 @@ func TestTakeQueuedRequest(t *testing.T) {
 	})
 
 	t.Run("drops when no match stored", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		s.QueueRequest(&QueuedRequest{Match: &naming.Result{Title: "Inception"}})
 		s.SetMatch(nil)
 
@@ -42,7 +42,7 @@ func TestTakeQueuedRequest(t *testing.T) {
 	})
 
 	t.Run("nothing pending", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		if _, ok, dropped := s.TakeQueuedRequest(); ok || dropped {
 			t.Error("TakeQueuedRequest with nothing pending, want nothing at all")
 		}
@@ -54,7 +54,7 @@ func TestTakeQueuedRequest(t *testing.T) {
 // flags come back so the caller skips its bookkeeping.
 func TestMarkCompleteGuards(t *testing.T) {
 	t.Run("complete wins", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		failed, cancelled, _ := s.MarkComplete()
 		if failed || cancelled {
 			t.Errorf("MarkComplete = (%v, %v), want clean completion", failed, cancelled)
@@ -65,7 +65,7 @@ func TestMarkCompleteGuards(t *testing.T) {
 	})
 
 	t.Run("cancelled not demoted", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		s.MarkCancelled()
 		failed, cancelled, _ := s.MarkComplete()
 		if !cancelled || failed {
@@ -77,7 +77,7 @@ func TestMarkCompleteGuards(t *testing.T) {
 	})
 
 	t.Run("error not demoted", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		s.Fail("boom")
 		failed, _, errMsg := s.MarkComplete()
 		if !failed || errMsg != "boom" {
@@ -93,7 +93,7 @@ func TestMarkCompleteGuards(t *testing.T) {
 // cancelled keeps its cancellation; the error must not win the terminal
 // state.
 func TestMarkErrorCancelledGuard(t *testing.T) {
-	s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+	s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 	s.MarkCancelled()
 	if s.MarkError("late error") {
 		t.Error("MarkError applied after cancellation, want false")
@@ -107,7 +107,7 @@ func TestMarkErrorCancelledGuard(t *testing.T) {
 // pending request reverts to ripping.
 func TestCancelQueued(t *testing.T) {
 	t.Run("queued reverts", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		s.QueueRequest(&QueuedRequest{Match: &naming.Result{Title: "Inception"}})
 		if !s.CancelQueued() {
 			t.Fatal("CancelQueued = false, want true")
@@ -119,7 +119,7 @@ func TestCancelQueued(t *testing.T) {
 	})
 
 	t.Run("complete refuses", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		s.MarkComplete()
 		if s.CancelQueued() {
 			t.Error("CancelQueued on completed session, want false")

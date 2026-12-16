@@ -25,7 +25,6 @@ import (
 type Entry struct {
 	ID         int64  `json:"id"`
 	DiscName   string `json:"disc_name,omitempty"`
-	DiscHash   string `json:"disc_hash,omitempty"` // disc fingerprint (SHA-256 of TINFO metadata)
 	Title      string `json:"title"`
 	Year       int    `json:"year,omitempty"`
 	MediaType  string `json:"media_type"` // "movie" | "tv"
@@ -82,11 +81,10 @@ type Store struct {
 }
 
 const upsertEntrySQL = `INSERT INTO library
-  (disc_name, disc_hash, title, year, media_type, season, episode, tmdb_id, provider, provider_id, output_path, source, missing, moved_at, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  (disc_name, title, year, media_type, season, episode, tmdb_id, provider, provider_id, output_path, source, missing, moved_at, created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(output_path) DO UPDATE SET
   disc_name   = CASE WHEN excluded.disc_name <> '' THEN excluded.disc_name ELSE library.disc_name END,
-  disc_hash   = CASE WHEN excluded.disc_hash <> '' THEN excluded.disc_hash ELSE library.disc_hash END,
   title       = excluded.title,
   year        = CASE WHEN excluded.year > 0 THEN excluded.year ELSE library.year END,
   media_type  = excluded.media_type,
@@ -260,7 +258,7 @@ func (s *Store) Add(ctx context.Context, e Entry) error {
 		e.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	_, err := s.db.ExecContext(ctx, upsertEntrySQL,
-		e.DiscName, e.DiscHash, e.Title, e.Year, e.MediaType, e.Season, e.Episode,
+		e.DiscName, e.Title, e.Year, e.MediaType, e.Season, e.Episode,
 		e.TMDBID, e.Provider, e.ProviderID, e.OutputPath, e.Source, 0, e.MovedAt, e.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("library: upsert entry %q: %w", e.OutputPath, err)
@@ -271,7 +269,7 @@ func (s *Store) Add(ctx context.Context, e Entry) error {
 // entryColumns is the one column list every full-entry query selects; a new
 // column means one edit here — migration v3 already paid the multi-copy
 // cost once (backfilling legacy columns across every query).
-const entryColumns = `id, disc_name, disc_hash, title, year, media_type, season, episode, tmdb_id, provider, provider_id, output_path, source, missing, moved_at, created_at`
+const entryColumns = `id, disc_name, title, year, media_type, season, episode, tmdb_id, provider, provider_id, output_path, source, missing, moved_at, created_at`
 
 // scanEntry scans one library row (entryColumns order) into an Entry.
 func scanEntry(scan func(dest ...any) error) (Entry, error) {
@@ -279,7 +277,7 @@ func scanEntry(scan func(dest ...any) error) (Entry, error) {
 		e       Entry
 		missing int
 	)
-	if err := scan(&e.ID, &e.DiscName, &e.DiscHash, &e.Title, &e.Year, &e.MediaType,
+	if err := scan(&e.ID, &e.DiscName, &e.Title, &e.Year, &e.MediaType,
 		&e.Season, &e.Episode, &e.TMDBID, &e.Provider, &e.ProviderID, &e.OutputPath, &e.Source,
 		&missing, &e.MovedAt, &e.CreatedAt); err != nil {
 		return Entry{}, err
@@ -290,7 +288,7 @@ func scanEntry(scan func(dest ...any) error) (Entry, error) {
 
 // queryEntries runs the store's one full-entry SELECT: SELECT
 // <entryColumns> FROM library <tail> — the tail carries WHERE/ORDER BY and
-// any args. Ordering (Snapshot) and dedup (RipMatches/HashMatches) stay
+// any args. Ordering (Snapshot) and dedup (RipMatches) stay
 // per-caller.
 func (s *Store) queryEntries(ctx context.Context, tail string, args ...any) ([]Entry, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+entryColumns+` FROM library `+tail, args...)
@@ -553,30 +551,6 @@ func (s *Store) RipMatches(ctx context.Context, name string) ([]Entry, error) {
 	entries, err := s.queryEntries(ctx, `WHERE disc_name LIKE ? ESCAPE '\' AND missing = 0 ORDER BY moved_at DESC, created_at DESC`, escapeLike(name))
 	if err != nil {
 		return nil, fmt.Errorf("library: rip matches: %w", err)
-	}
-	out := make([]Entry, 0)
-	seen := make(map[string]bool)
-	for _, e := range entries {
-		if seen[e.OutputPath] {
-			continue
-		}
-		seen[e.OutputPath] = true
-		out = append(out, e)
-	}
-	return out, nil
-}
-
-// HashMatches reports library entries whose disc_hash equals hash exactly
-// (missing entries excluded), newest first. This is the reliable duplicate
-// signal when the disc_name is generic.
-func (s *Store) HashMatches(ctx context.Context, hash string) ([]Entry, error) {
-	hash = strings.TrimSpace(hash)
-	if hash == "" {
-		return nil, nil
-	}
-	entries, err := s.queryEntries(ctx, `WHERE disc_hash = ? AND missing = 0 ORDER BY moved_at DESC, created_at DESC`, hash)
-	if err != nil {
-		return nil, fmt.Errorf("library: hash matches: %w", err)
 	}
 	out := make([]Entry, 0)
 	seen := make(map[string]bool)

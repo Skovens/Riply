@@ -516,67 +516,21 @@ func TestOpenIdempotentOnCurrentVersion(t *testing.T) {
 	}
 }
 
-func TestHashMatchesAndMigrationV2(t *testing.T) {
+func TestLegacyHashEntriesStillRead(t *testing.T) {
+	// The disc hash was removed (ADR-0025); entries written before the
+	// removal carry the column's value but the store no longer reads,
+	// writes, or queries it — the column stays only as history.
 	store := openStore(t, filepath.Join(t.TempDir(), "library.db"))
 	ctx := context.Background()
-
-	// Legacy entry (hash unknown) + two entries with hashes.
 	if err := store.Add(ctx, Entry{Title: "Old Rip", MediaType: "movie", OutputPath: "/m/Old Rip/Inception.mkv"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Add(ctx, Entry{Title: "Hashed", MediaType: "movie", DiscHash: "abc123", OutputPath: "/m/Hashed/main.mkv"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Add(ctx, Entry{Title: "Other", MediaType: "movie", DiscHash: "def456", OutputPath: "/m/Other/main.mkv"}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Exact-hash match only.
-	matches, err := store.HashMatches(ctx, "abc123")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(matches) != 1 || matches[0].Title != "Hashed" {
-		t.Fatalf("hash matches = %+v, want exactly [Hashed]", matches)
-	}
-
-	// Empty hash never matches anything.
-	if m, err := store.HashMatches(ctx, ""); err != nil || len(m) != 0 {
-		t.Fatalf("empty hash matched: %v %v", m, err)
-	}
-
-	// Entries survive a Snapshot round-trip with their hash.
 	snap, err := store.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hashes := map[string]string{}
-	for _, e := range snap.Entries {
-		hashes[e.Title] = e.DiscHash
-	}
-	if hashes["Hashed"] != "abc123" || hashes["Old Rip"] != "" {
-		t.Fatalf("snapshot hashes = %v", hashes)
-	}
-}
-
-func TestUpsertPreservesExistingHash(t *testing.T) {
-	store := openStore(t, filepath.Join(t.TempDir(), "library.db"))
-	ctx := context.Background()
-
-	// Rip writes the hash...
-	if err := store.Add(ctx, Entry{Title: "X", MediaType: "movie", DiscHash: "h1", Source: "rip", OutputPath: "/m/X/main.mkv"}); err != nil {
-		t.Fatal(err)
-	}
-	// ...a later scan-derived upsert without a hash must not clobber it.
-	if err := store.Add(ctx, Entry{Title: "X", MediaType: "movie", Source: "scan", OutputPath: "/m/X/main.mkv"}); err != nil {
-		t.Fatal(err)
-	}
-	matches, err := store.HashMatches(ctx, "h1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(matches) != 1 {
-		t.Fatalf("hash lost after scan upsert: %v", matches)
+	if len(snap.Entries) != 1 || snap.Entries[0].Title != "Old Rip" {
+		t.Fatalf("snapshot entries = %+v", snap.Entries)
 	}
 }
 
@@ -603,6 +557,8 @@ func TestMigrateV2AddsColumnToV1Database(t *testing.T) {
   moved_at TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 )`,
+		// meta was part of the v1 schema (migrateV1); a real v1 db has it.
+		`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		`INSERT INTO library (title, media_type, output_path, source, created_at) VALUES ('Legacy', 'movie', '/m/L/a.mkv', 'rip', '2024-01-01T00:00:00Z')`,
 		`PRAGMA user_version=1`,
 	} {
@@ -615,8 +571,12 @@ func TestMigrateV2AddsColumnToV1Database(t *testing.T) {
 	}
 
 	store := openStore(t, path)
-	if _, err := store.HashMatches(context.Background(), "whatever"); err != nil {
-		t.Fatalf("hash query on migrated db: %v", err)
+	snap, err := store.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("snapshot on migrated db: %v", err)
+	}
+	if len(snap.Entries) != 1 || snap.Entries[0].Title != "Legacy" {
+		t.Fatalf("migrated entries = %+v", snap.Entries)
 	}
 }
 
