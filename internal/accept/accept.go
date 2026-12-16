@@ -104,6 +104,13 @@ func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) Result {
 				Season:  req.TvSeason,
 				Episode: req.TvEpisode,
 			})
+			// The queued request's match is a UI-visible fact (ADR-0021).
+			c.publish(sse.Event{
+				Type:    "accept_queued",
+				RipID:   sess.ID,
+				Drive:   sess.DrivePath,
+				Message: "Queued accept updated",
+			})
 		}
 		return Queued{Updated: true}
 	case rs.StateRipping:
@@ -111,6 +118,14 @@ func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) Result {
 			Match:   sess.CurrentMatch(),
 			Season:  req.TvSeason,
 			Episode: req.TvEpisode,
+		})
+		// Queue-time is otherwise silent: the row's "queued" badge appears
+		// only through this event (ADR-0021).
+		c.publish(sse.Event{
+			Type:    "accept_queued",
+			RipID:   sess.ID,
+			Drive:   sess.DrivePath,
+			Message: "Accept queued — will run when the rip completes",
 		})
 		return Queued{Updated: false}
 	}
@@ -539,6 +554,14 @@ func (c *Coordinator) UndoQueued(sess *rs.Session) error {
 		return ErrNoQueuedAccept
 	}
 	logger.Info("Undo accept", "id", sess.ID, "message", "queued accept cancelled")
+	// The row returns from "queued" to pending only through this event
+	// (ADR-0021).
+	c.publish(sse.Event{
+		Type:    "accept_undone",
+		RipID:   sess.ID,
+		Drive:   sess.DrivePath,
+		Message: "Queued accept cancelled",
+	})
 	return nil
 }
 

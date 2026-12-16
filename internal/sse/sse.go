@@ -25,11 +25,11 @@ type Event struct {
 func AllTypes() []string {
 	return []string{
 		"drive_loading", "drive_ready", "drive_ejected", "rip_progress",
-		"rip_complete", "rip_failed", "rip_cancelled", "rip_accepted",
+		"rip_started", "rip_complete", "rip_failed", "rip_cancelled", "rip_accepted",
 		"rip_duplicate", "naming_started", "naming_match", "naming_failed",
 		"drive_accepted", "library_scanned", "library_scan_failed",
 		"library_reset", "shutdown", "transfer_progress", "transfer_canceled",
-		"accept_collision",
+		"accept_collision", "accept_queued", "accept_undone",
 	}
 }
 
