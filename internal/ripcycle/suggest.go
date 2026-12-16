@@ -85,7 +85,11 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 		return nil
 	}
 
-	m := results[0]
+	// The provider's top hit is its relevance opinion, not ours: the
+	// adoption rule prefers a title the disc label accounts for tightly
+	// (a junk title sharing one token scores low). Manual search never
+	// ranks — the user picks from the full list.
+	m, _ := naming.PickBest(results, cleanName)
 	if sess != nil {
 		sess.AdoptMatchIfUnnamed(m)
 	} else {
