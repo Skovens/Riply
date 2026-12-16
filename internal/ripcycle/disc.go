@@ -57,7 +57,7 @@ func (c *Cycle) discReady(n drive.DiscNotice) {
 				c.sse.Publish(sse.Event{
 					Type:    "naming_started",
 					Drive:   n.Drive,
-					Message: fmt.Sprintf("Searching metadata providers for %q...", cleanName),
+					Message: fmt.Sprintf("Searching metadata providers for %q%s...", cleanName, c.coverageSuffix("")),
 				})
 				go c.autoNamingSearch(n.Drive, n.DiscName, cleanName)
 			} else {

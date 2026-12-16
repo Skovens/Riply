@@ -89,3 +89,7 @@ The closed vocabulary a running rip publishes on its progress channel: `rip.Even
 ## Library scan
 
 The asynchronous walk of `movies_dir` / `tv_shows_dir` that records every parseable media file as an Existing (title) entry and flags entries whose file vanished as Missing (entry); `POST /api/library/scan` starts one, `POST /api/library/reset` clears the index. One engine owns the lifecycle — the scan-spec validation, scan/reset serialisation (neither overlaps the other), shutdown cancellation, and the `library_scanned`/`library_scan_failed`/`library_reset` events (ADR-0011); the store stays pure storage, applying the found-files diff in one transaction while the walk runs outside its lock. Lives in `internal/scan`. Contrast the scan's **Collect** (walk+parse, unlocked) with its **ApplyScan** (the tx under the store lock).
+
+## Query ladder
+
+The ranked candidate queries one naming search derives from a disc label: the label as it was read first, then progressively cleaned variants (studio prefixes and trailing tokens dropped, punctuation normalized). The search walks the ladder per provider in the provider's try-order and stops at the first variant a provider answers with results; a manual search sends the user's own query and never walks the ladder. Contrast the **Search seed** (the modal's initial state — a frontend concern) and the **Naming position** (the match the ladder's outcome adopts).
