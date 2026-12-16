@@ -3,6 +3,11 @@
 All notable changes to Riply are documented here. Tags mark rollback points;
 `git log` has the full history.
 
+## Unreleased
+
+### Changed
+- Drive cards show at most one suggestion line (explicit episode marker "Suggested for this disc" wins over library continuation "Up next"), it follows the Auto-Sequence toggles, and the global "Last rip" line is gone — the last ripped title still pre-fills the search modal for an unnamed disc, but only when that title is a TV episode (the box-set workflow); a movie last rip is never a hint.
+
 ## v0.0.1 (alpha) — 2026-11-25
 
 First public release. Everything in the private v0.4/v0.5 history plus:

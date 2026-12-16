@@ -70,23 +70,13 @@ function driveCard(st, d, index) {
       discInfoHtml = `<div class="disc-info">No disc</div>`;
   }
 
-  let nextUpHtml = '';
-  if (d.next_up) {
-    nextUpHtml = `<div class="next-up">Up next: S${String(d.next_up.season).padStart(2, '0')}E${String(d.next_up.episode).padStart(2, '0')}</div>`;
-  }
-
-  let lastRipHtml = '';
-  if (d.last_rip) {
-    const lr = d.last_rip;
-    const lrLabel = lr.media_type === 'tv' && lr.season > 0
-      ? `S${String(lr.season).padStart(2, '0')}E${String(lr.episode || 1).padStart(2, '0')}`
-      : '';
-    lastRipHtml = `<div class="next-up">Last rip: ${esc(lr.title)}${lr.year ? ` (${esc(String(lr.year))})` : ''}${lrLabel ? ` ${lrLabel}` : ''}</div>`;
-  }
-
-  let suggestHtml = '';
-  if (d.suggest) {
-    suggestHtml = `<div class="next-up">Suggested for this disc: S${String(d.suggest.season).padStart(2, '0')}E${String(d.suggest.episode).padStart(2, '0')}</div>`;
+  // One suggestion line, decided server-side (Suggestion disposition): the
+  // renderer prints copy per kind and never re-derives a position.
+  let suggestionHtml = '';
+  if (d.suggestion) {
+    const pos = `S${String(d.suggestion.season).padStart(2, '0')}E${String(d.suggestion.episode).padStart(2, '0')}`;
+    const label = d.suggestion.kind === 'suggested' ? 'Suggested for this disc' : 'Up next';
+    suggestionHtml = `<div class="next-up">${esc(label)}: ${pos}</div>`;
   }
 
   // Needs your input: the server decided (View's ShowNeedsInput — naming was
@@ -124,9 +114,7 @@ function driveCard(st, d, index) {
         <span class="state-badge ${stateClass}">${stateLabel}</span>
       </div>
       ${discInfoHtml}
-      ${nextUpHtml}
-      ${lastRipHtml}
-      ${suggestHtml}
+      ${suggestionHtml}
       ${needsInputHtml}
       <label class="auto-naming-toggle">
         <input type="checkbox" ${d.auto_naming_enabled ? 'checked' : ''} data-cmd="drive.autoNaming" data-drive-index="${index}">

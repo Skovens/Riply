@@ -59,21 +59,8 @@
         "canonical_provider": "tmdb",
         "canonical_ext_id": "7",
         "accepted_name": "Show",
-        "next_up": {
-          "series": "Show",
-          "season": 2,
-          "episode": 1
-        },
-        "last_rip": {
-          "title": "Show",
-          "year": 2020,
-          "media_type": "tv",
-          "season": 1,
-          "episode": 9,
-          "provider": "tmdb",
-          "match_id": "7"
-        },
-        "suggest": {
+        "suggestion": {
+          "kind": "up_next",
           "season": 2,
           "episode": 1
         },

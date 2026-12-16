@@ -215,7 +215,7 @@ func addKlovEntry(t *testing.T, st *library.Store) {
 	}
 }
 
-func TestDrivesLastRipPayload(t *testing.T) {
+func TestDrivesSuggestionPayload(t *testing.T) {
 	s, st, _, _ := newSeqServer(t)
 	addKlovEntry(t, st)
 
@@ -238,22 +238,18 @@ func TestDrivesLastRipPayload(t *testing.T) {
 		return out[0]
 	}
 
-	// AutoSequence default true: last_rip present with the newest entry.
+	// AutoSequence default true: the disc has TV library history and no
+	// SxxEyy marker, so the suggestion continues the series (up_next).
 	d := get()
-	lr, ok := d["last_rip"].(map[string]any)
-	if !ok || lr["title"] != "KLOVN" {
-		t.Fatalf("last_rip = %v, want KLOVN", d["last_rip"])
-	}
 	if d["auto_sequence_enabled"] != true {
 		t.Errorf("auto_sequence_enabled = %v, want true", d["auto_sequence_enabled"])
 	}
-	// Disc has a TV library history and no SxxEyy marker: suggestion continues.
-	sg, ok := d["suggest"].(map[string]any)
-	if !ok || sg["season"] != float64(1) || sg["episode"] != float64(2) {
-		t.Errorf("suggest = %v, want S1E2", d["suggest"])
+	sg, ok := d["suggestion"].(map[string]any)
+	if !ok || sg["kind"] != "up_next" || sg["season"] != float64(1) || sg["episode"] != float64(2) {
+		t.Errorf("suggestion = %v, want up_next S1E2", d["suggestion"])
 	}
 
-	// Global off: last_rip absent. Toggled through the settings interface
+	// Global off: no suggestion. Toggled through the settings interface
 	// (ADR-0004: no reaching under the config store).
 	toggleSeq := func(t *testing.T, on bool) {
 		t.Helper()
@@ -270,12 +266,12 @@ func TestDrivesLastRipPayload(t *testing.T) {
 		}
 	}
 	toggleSeq(t, false)
-	if _, ok := get()["last_rip"]; ok {
-		t.Fatal("last_rip present with AutoSequence disabled")
+	if _, ok := get()["suggestion"]; ok {
+		t.Fatal("suggestion present with AutoSequence disabled")
 	}
 	toggleSeq(t, true)
 
-	// Per-drive off: last_rip absent for that drive.
+	// Per-drive off: no suggestion for that drive.
 	mux := http.NewServeMux()
 	s.RegisterRoutes(mux)
 	rec := httptest.NewRecorder()
@@ -284,8 +280,8 @@ func TestDrivesLastRipPayload(t *testing.T) {
 		t.Fatalf("toggle = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
 	d = get()
-	if _, ok := d["last_rip"]; ok {
-		t.Fatal("last_rip present with per-drive Auto-Sequence disabled")
+	if _, ok := d["suggestion"]; ok {
+		t.Fatal("suggestion present with per-drive Auto-Sequence disabled")
 	}
 	if d["auto_sequence_enabled"] != false {
 		t.Errorf("auto_sequence_enabled = %v, want false after toggle", d["auto_sequence_enabled"])

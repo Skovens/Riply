@@ -3,11 +3,9 @@ package ripcycle
 import (
 	"context"
 	"sort"
-	"strconv"
 	"strings"
 
 	"riply/internal/drive"
-	"riply/internal/library"
 	"riply/internal/naming"
 	"riply/internal/placement"
 	rs "riply/internal/ripressession"
@@ -36,35 +34,22 @@ type SearchMatch struct {
 // SearchSeed answers "what should the search box say" for one row: the
 // display title and, when a match backs it, the pre-selected result. The
 // fallback order is decided here, once — active rip's match → canonical
-// match → disc name → last rip → "Movie" — so the frontend reads the seed
-// instead of re-deriving the canonical-or-active-rip fallback.
+// match → disc name → last rip (TV entries only, the box-set workflow) →
+// "Movie" — so the frontend reads the seed instead of re-deriving the
+// canonical-or-active-rip fallback.
 type SearchSeed struct {
 	Title   string        `json:"title"`
 	Results []SearchMatch `json:"results,omitempty"`
 }
 
-// NextUpInfo is the inline next-up suggestion on a drive card.
-type NextUpInfo struct {
-	Series  string `json:"series"`
+// SuggestionInfo is the drive card's one suggestion line (GLOSSARY.md:
+// Suggestion disposition): kind "suggested" when an explicit episode marker
+// on the disc decided the position, "up_next" when library continuation
+// did. Kinds cross the wire, sentences don't.
+type SuggestionInfo struct {
+	Kind    string `json:"kind"`
 	Season  int    `json:"season"`
 	Episode int    `json:"episode"`
-}
-
-// LastRipInfo is the global last-rip suggestion for the search modal.
-type LastRipInfo struct {
-	Title     string `json:"title"`
-	Year      int    `json:"year"`
-	MediaType string `json:"media_type"`
-	Season    int    `json:"season"`
-	Episode   int    `json:"episode"`
-	Provider  string `json:"provider,omitempty"`
-	MatchID   string `json:"match_id,omitempty"`
-}
-
-// SuggestInfo is the per-disc episode suggestion on a drive card.
-type SuggestInfo struct {
-	Season  int `json:"season"`
-	Episode int `json:"episode"`
 }
 
 // ActiveRip is the rip occupying a drive: ripping, queued, or
@@ -86,21 +71,19 @@ type ActiveRip struct {
 // the same wire shape the /api/drives handler has always served.
 type DriveRow struct {
 	drive.Drive
-	CanonicalName     string       `json:"canonical_name,omitempty"`     // provider/manual canonical name
-	CanonicalYear     int          `json:"canonical_year,omitempty"`     // canonical-match year
-	CanonicalProvider string       `json:"canonical_provider,omitempty"` // provider of the canonical match ("tmdb", "omdb", …)
-	CanonicalExtID    string       `json:"canonical_ext_id,omitempty"`   // provider-native id of the canonical match
-	AcceptedName      string       `json:"accepted_name,omitempty"`      // name accepted before rip
-	AcceptedYear      int          `json:"accepted_year,omitempty"`      // year of accepted year
-	Poster            string       `json:"poster,omitempty"`             // TMDb poster URL from the naming match
-	NextUp            *NextUpInfo  `json:"next_up,omitempty"`
-	LastRip           *LastRipInfo `json:"last_rip,omitempty"`
-	Suggest           *SuggestInfo `json:"suggest,omitempty"`
-	ActiveRip         *ActiveRip   `json:"active_rip,omitempty"`       // the rip occupying this drive, if any
-	SearchSeed        *SearchSeed  `json:"search_seed,omitempty"`      // what the search box says for this card
-	MediaType         string       `json:"media_type,omitempty"`       // "movie" or "tv" from the naming match
-	DiscInfo          *DiscInfo    `json:"disc_info,omitempty"`        // the card's title line, decided here
-	ShowNeedsInput    bool         `json:"show_needs_input,omitempty"` // naming tried, nothing derivable, no input affordance
+	CanonicalName     string          `json:"canonical_name,omitempty"`     // provider/manual canonical name
+	CanonicalYear     int             `json:"canonical_year,omitempty"`     // canonical-match year
+	CanonicalProvider string          `json:"canonical_provider,omitempty"` // provider of the canonical match ("tmdb", "omdb", …)
+	CanonicalExtID    string          `json:"canonical_ext_id,omitempty"`   // provider-native id of the canonical match
+	AcceptedName      string          `json:"accepted_name,omitempty"`      // name accepted before rip
+	AcceptedYear      int             `json:"accepted_year,omitempty"`      // year of accepted year
+	Poster            string          `json:"poster,omitempty"`             // TMDb poster URL from the naming match
+	Suggestion        *SuggestionInfo `json:"suggestion,omitempty"`         // the card's one suggestion line, decided here
+	ActiveRip         *ActiveRip      `json:"active_rip,omitempty"`         // the rip occupying this drive, if any
+	SearchSeed        *SearchSeed     `json:"search_seed,omitempty"`        // what the search box says for this card
+	MediaType         string          `json:"media_type,omitempty"`         // "movie" or "tv" from the naming match
+	DiscInfo          *DiscInfo       `json:"disc_info,omitempty"`          // the card's title line, decided here
+	ShowNeedsInput    bool            `json:"show_needs_input,omitempty"`   // naming tried, nothing derivable, no input affordance
 }
 
 // DiscInfo is the drive card's title line: one display decision made once in
@@ -141,7 +124,7 @@ func seedTitle(parts ...string) string {
 // card's match is the active rip's match; otherwise the canonical naming
 // match — and only a match produces a pre-selected result, mirroring the
 // fallback the frontend used to re-derive.
-func driveSearchSeed(a *ActiveRip, canon naming.Result, d drive.Drive, last *LastRipInfo) *SearchSeed {
+func driveSearchSeed(a *ActiveRip, canon naming.Result, d drive.Drive, lastSeed string) *SearchSeed {
 	if a != nil {
 		seed := &SearchSeed{Title: seedTitle(a.Title, canon.Title, d.DiscName)}
 		if a.Title != "" {
@@ -149,7 +132,7 @@ func driveSearchSeed(a *ActiveRip, canon naming.Result, d drive.Drive, last *Las
 		}
 		return seed
 	}
-	seed := &SearchSeed{Title: seedTitle(canon.Title, d.DiscName, lastTitle(last))}
+	seed := &SearchSeed{Title: seedTitle(canon.Title, d.DiscName, lastSeed)}
 	if canon.Title != "" {
 		seed.Results = []SearchMatch{{Provider: canon.Provider, ExtID: canon.MatchID(), Title: canon.Title, Year: canon.Year, Poster: canon.Poster}}
 	}
@@ -157,13 +140,13 @@ func driveSearchSeed(a *ActiveRip, canon naming.Result, d drive.Drive, last *Las
 }
 
 // ripSearchSeed seeds a rip row's search: the row's match, falling back to
-// the parsed title, the disc name, and the library's last rip.
-func ripSearchSeed(row rs.Snapshot, last *LastRipInfo) *SearchSeed {
+// the parsed title, the disc name, and the library's last (TV) rip.
+func ripSearchSeed(row rs.Snapshot, lastSeed string) *SearchSeed {
 	title := ""
 	if row.Match != nil {
 		title = row.Match.Title
 	}
-	seed := &SearchSeed{Title: seedTitle(title, row.ParsedTitle, row.DiscName, lastTitle(last))}
+	seed := &SearchSeed{Title: seedTitle(title, row.ParsedTitle, row.DiscName, lastSeed)}
 	if row.Match != nil {
 		m := *row.Match
 		seed.Results = []SearchMatch{{Provider: m.Provider, ExtID: m.ExtID, Title: m.Title, Year: m.Year, Poster: m.Poster}}
@@ -171,31 +154,11 @@ func ripSearchSeed(row rs.Snapshot, last *LastRipInfo) *SearchSeed {
 	return seed
 }
 
-// lastTitle is the seed's library fallback: empty without AutoSequence or
-// a library — no suggestion from nothing.
-func lastTitle(last *LastRipInfo) string {
-	if last == nil {
-		return ""
-	}
-	return last.Title
-}
-
-// matchIDOrLegacy returns lr.ProviderID, falling back to the legacy numeric
-// tmdb_id for entries stored before the provider columns existed.
-func matchIDOrLegacy(lr library.LastRip) string {
-	if lr.ProviderID != "" {
-		return lr.ProviderID
-	}
-	if lr.TMDBID > 0 {
-		return strconv.Itoa(lr.TMDBID)
-	}
-	return ""
-}
-
 // View renders everything the UI draws from ripcycle-owned state. The whole
 // enrichment the /api/drives handler does today lives here: canonical match
-// fields, accepted name, media-type preview, NextUp, Suggest, the DiscInfo
-// disposition (kind, display strings, action) and the LastRip merge for
+// fields, accepted name, media-type preview, the Suggestion disposition
+// (one line, marker > library continuation), the DiscInfo disposition
+// (kind, display strings, action) and the last-rip seed merge for
 // auto-sequence.
 func (c *Cycle) View(ctx context.Context) View {
 	drives := c.scanner.All()
@@ -224,10 +187,14 @@ func (c *Cycle) View(ctx context.Context) View {
 
 	snap := c.cfg()
 
-	var lastRip *LastRipInfo
+	// The search seed's library fallback: the most recent TV entry — the
+	// box-set workflow, where the next disc's label is unusable and the last
+	// ripped episode is the hint. A movie last rip is never a hint, and
+	// without AutoSequence or a library there is no suggestion from nothing.
+	var lastSeed string
 	if snap.AutoSequence && c.lib != nil {
-		if lr, ok, err := c.lib.LastRip(ctx); err == nil && ok {
-			lastRip = &LastRipInfo{Title: lr.Title, Year: lr.Year, MediaType: lr.MediaType, Season: lr.Season, Episode: lr.Episode, Provider: lr.Provider, MatchID: matchIDOrLegacy(lr)}
+		if lr, ok, err := c.lib.LastRip(ctx); err == nil && ok && lr.MediaType == "tv" {
+			lastSeed = lr.Title
 		}
 	}
 
@@ -310,24 +277,17 @@ func (c *Cycle) View(ctx context.Context) View {
 			m := match
 			matchPtr = &m
 		}
-		if c.lib != nil {
-			// Up next: pure library continuation for the series on this disc.
-			if pos, ok := placement.NextUp(ctx, c.lib, d.DiscName, matchPtr); ok {
-				resp.NextUp = &NextUpInfo{
-					Series:  placement.SeriesName(d.DiscName, matchPtr),
-					Season:  pos.Season,
-					Episode: pos.Episode,
+		// The Suggestion disposition: one line, under the Auto-Sequence
+		// toggles like every suggestion (marker > library continuation —
+		// the Placement trust order's explicit signal first). No basis
+		// means no line, never floored.
+		if snap.AutoSequence && resp.AutoSequenceEnabled && d.HasDisc {
+			if sug, ok := placement.Suggest(ctx, placement.LibraryFiller(c.lib), d.DiscName, matchPtr); ok {
+				kind := "up_next"
+				if sug.Basis == placement.BasisMarker {
+					kind = "suggested"
 				}
-			}
-		}
-		if lastRip != nil && resp.AutoSequenceEnabled {
-			resp.LastRip = lastRip
-			if d.HasDisc {
-				// Suggested for this disc: episode marker or library next-up,
-				// never floored — no basis means no suggestion.
-				if pos, ok := placement.Suggest(ctx, c.lib, d.DiscName, matchPtr); ok {
-					resp.Suggest = &SuggestInfo{Season: pos.Season, Episode: pos.Episode}
-				}
+				resp.Suggestion = &SuggestionInfo{Kind: kind, Season: sug.Position.Season, Episode: sug.Position.Episode}
 			}
 		}
 		// Needs your input: the naming position was attempted and landed
@@ -337,10 +297,10 @@ func (c *Cycle) View(ctx context.Context) View {
 		// A drive still resolving its name or mid-search never asks.
 		resp.ShowNeedsInput = d.HasDisc && d.State == drive.StateReady &&
 			!pendings[d.Path] && kind != "ask_name" &&
-			resp.MediaType == "" && resp.Suggest == nil && resp.NextUp == nil
+			resp.MediaType == "" && resp.Suggestion == nil
 		// The search seed: what the search box says for this card, decided
 		// once with the same facts the projection already holds.
-		resp.SearchSeed = driveSearchSeed(active[d.Path], canon[i], d, lastRip)
+		resp.SearchSeed = driveSearchSeed(active[d.Path], canon[i], d, lastSeed)
 		out[i] = resp
 	}
 
@@ -353,7 +313,7 @@ func (c *Cycle) View(ctx context.Context) View {
 		if row.State == rs.StateAccepted {
 			continue
 		}
-		rips = append(rips, RipRow{Snapshot: row, SearchSeed: ripSearchSeed(row, lastRip)})
+		rips = append(rips, RipRow{Snapshot: row, SearchSeed: ripSearchSeed(row, lastSeed)})
 	}
 	c.mu.Unlock()
 	sort.Slice(rips, func(i, j int) bool { return rips[i].ID > rips[j].ID })

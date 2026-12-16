@@ -202,13 +202,21 @@ func TestSuggest(t *testing.T) {
 	ctx := context.Background()
 	tvMatch := &naming.Result{Title: "KLOVN", IsTV: true}
 
-	// Explicit episode marker wins.
-	if pos, ok := Suggest(ctx, lib, "KLOVN - S02E05 - X", tvMatch); !ok || pos != (Position{2, 5}) {
-		t.Errorf("Suggest(episode marker) = %+v, %v; want S02E05, ok", pos, ok)
+	// Explicit episode marker wins outright.
+	sug, ok := Suggest(ctx, lib, "KLOVN - S02E05 - X", tvMatch)
+	if !ok || sug != (Suggestion{Basis: BasisMarker, Position: Position{2, 5}}) {
+		t.Errorf("Suggest(episode marker) = %+v, %v; want marker S02E05, ok", sug, ok)
 	}
-	// Season-only marker continues after the highest stored episode.
-	if pos, ok := Suggest(ctx, lib, "KLOVN S02", tvMatch); !ok || pos != (Position{2, 5}) {
-		t.Errorf("Suggest(season-only) = %+v, %v; want S02E05, ok", pos, ok)
+	// Season-only marker continues after the highest stored episode: the
+	// library picked the episode, so the basis is library continuation.
+	sug, ok = Suggest(ctx, lib, "KLOVN S02", tvMatch)
+	if !ok || sug != (Suggestion{Basis: BasisLibrary, Position: Position{2, 5}}) {
+		t.Errorf("Suggest(season-only) = %+v, %v; want library S02E05, ok", sug, ok)
+	}
+	// No marker, library history present: continuation, library basis.
+	sug, ok = Suggest(ctx, lib, "KLOVN", tvMatch)
+	if !ok || sug != (Suggestion{Basis: BasisLibrary, Position: Position{2, 5}}) {
+		t.Errorf("Suggest(continuation) = %+v, %v; want library S02E05, ok", sug, ok)
 	}
 	// No marker, no history: nothing to base a suggestion on.
 	if _, ok := Suggest(ctx, lib, "Brand New Show", &naming.Result{Title: "Brand New Show", IsTV: true}); ok {
@@ -221,29 +229,6 @@ func TestSuggest(t *testing.T) {
 	// nil library: no suggestion.
 	if _, ok := Suggest(ctx, nil, "KLOVN", tvMatch); ok {
 		t.Error("Suggest(nil library) = ok, want not-ok")
-	}
-}
-
-func TestNextUp(t *testing.T) {
-	lib := newFakeFiller()
-	ctx := context.Background()
-
-	// Pure library continuation: ignores an episode marker beyond the
-	// season hint.
-	if pos, ok := NextUp(ctx, lib, "KLOVN - S02E03 - X", &naming.Result{Title: "KLOVN", IsTV: true}); !ok || pos != (Position{2, 5}) {
-		t.Errorf("NextUp(marker) = %+v, %v; want S02E05, ok", pos, ok)
-	}
-	// No history for the series: not ok.
-	if _, ok := NextUp(ctx, lib, "Brand New Show", nil); ok {
-		t.Error("NextUp(unknown series) = ok, want not-ok")
-	}
-	// Generic disc name: not ok.
-	if _, ok := NextUp(ctx, lib, "UNKNOWN", nil); ok {
-		t.Error("NextUp(generic name) = ok, want not-ok")
-	}
-	// nil library: not ok.
-	if _, ok := NextUp(ctx, nil, "KLOVN", nil); ok {
-		t.Error("NextUp(nil library) = ok, want not-ok")
 	}
 }
 
@@ -303,9 +288,6 @@ func TestLibraryErrorFloorsNeverStalls(t *testing.T) {
 	}
 	if _, ok := Suggest(ctx, lib, "Brand New Show", tvMatch); ok {
 		t.Error("Suggest on library error = ok, want not-ok")
-	}
-	if _, ok := NextUp(ctx, lib, "Brand New Show", tvMatch); ok {
-		t.Error("NextUp on library error = ok, want not-ok")
 	}
 }
 
