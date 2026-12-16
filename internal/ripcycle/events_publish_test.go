@@ -40,6 +40,10 @@ func TestStartRipPublishesRipStarted(t *testing.T) {
 	if ev.Drive != "/dev/sr0" || ev.RipID != id {
 		t.Errorf("rip_started = %+v, want drive /dev/sr0 rip %d", ev, id)
 	}
+
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatalf("rip goroutine did not exit: %v", err)
+	}
 }
 
 // Queue-time and undo are otherwise silent: the "queued" badge and the
@@ -120,5 +124,9 @@ func TestDeclinedCollisionPublishesAcceptUndone(t *testing.T) {
 	}
 	if ev := waitEvent(t, sub, "accept_undone"); ev.RipID != id {
 		t.Errorf("accept_undone rip = %d, want %d", ev.RipID, id)
+	}
+
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatalf("rip goroutine did not exit: %v", err)
 	}
 }
