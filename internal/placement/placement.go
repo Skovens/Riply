@@ -269,41 +269,47 @@ func fill(ctx context.Context, lib Filler, discName string, match *naming.Result
 	return Position{Season: season, Episode: episode}
 }
 
-// Suggest resolves the search-suggestion shape: an explicit episode marker
-// wins; otherwise continue after the library's highest episode. Unlike Fill
-// it does not floor: a suggestion with nothing to base it on reports
-// ok=false instead of inventing S01E01 — a modal suggestion for an unknown
-// show is noise.
-func Suggest(ctx context.Context, lib Filler, discName string, match *naming.Result) (Position, bool) {
-	seasonHint, episodeHint := naming.ParseSeasonEpisode(discName)
-	if episodeHint > 0 {
-		return Position{Season: seasonHint, Episode: episodeHint}, true
-	}
-	if lib == nil {
-		return Position{}, false
-	}
-	series := SeriesName(discName, match)
-	if !naming.Searchable(series) {
-		return Position{}, false
-	}
-	season, episode, ok, err := lib.NextUp(ctx, series, matchProvider(match), matchID(match), seasonHint)
-	return Position{Season: season, Episode: episode}, err == nil && ok
+// Basis records what drove a suggestion: the disc's own episode marker, or
+// the library's continuation of the disc's series.
+type Basis int
+
+const (
+	// BasisMarker: the disc label carries an explicit SxxEyy marker and it
+	// decided the position outright.
+	BasisMarker Basis = iota
+	// BasisLibrary: the library's continuation decided the position.
+	BasisLibrary
+)
+
+// Suggestion is the drive-card suggestion (GLOSSARY.md: Suggestion
+// disposition): one position plus what decided it. Resolved once per disc
+// in the View's read projection.
+type Suggestion struct {
+	Basis    Basis
+	Position Position
 }
 
-// NextUp resolves the drive-card "up next" line: pure library continuation
-// (disc markers are ignored beyond the season hint), ok=false when the
-// library has no history for the series.
-func NextUp(ctx context.Context, lib Filler, discName string, match *naming.Result) (Position, bool) {
+// Suggest resolves the drive-card suggestion: an explicit episode marker on
+// the disc wins (BasisMarker — the Placement trust order's explicit signal);
+// otherwise the library continues the disc's series (BasisLibrary). A
+// season-only marker feeds the season hint but the library still picks the
+// episode, so it reports BasisLibrary. Unlike fill it does not floor: a
+// suggestion with nothing to base it on reports ok=false instead of
+// inventing S01E01 — a suggestion for an unknown show is noise.
+func Suggest(ctx context.Context, lib Filler, discName string, match *naming.Result) (Suggestion, bool) {
+	seasonHint, episodeHint := naming.ParseSeasonEpisode(discName)
+	if episodeHint > 0 {
+		return Suggestion{Basis: BasisMarker, Position: Position{Season: seasonHint, Episode: episodeHint}}, true
+	}
 	if lib == nil {
-		return Position{}, false
+		return Suggestion{}, false
 	}
 	series := SeriesName(discName, match)
 	if !naming.Searchable(series) {
-		return Position{}, false
+		return Suggestion{}, false
 	}
-	hint, _ := naming.ParseSeasonEpisode(discName)
-	season, episode, ok, err := lib.NextUp(ctx, series, matchProvider(match), matchID(match), hint)
-	return Position{Season: season, Episode: episode}, err == nil && ok
+	season, episode, ok, err := lib.NextUp(ctx, series, matchProvider(match), matchID(match), seasonHint)
+	return Suggestion{Basis: BasisLibrary, Position: Position{Season: season, Episode: episode}}, err == nil && ok
 }
 
 func matchProvider(match *naming.Result) string {

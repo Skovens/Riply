@@ -58,9 +58,7 @@ func TestWireContract(t *testing.T) {
 		CanonicalName: "Show", CanonicalYear: 2020,
 		CanonicalProvider: "tmdb", CanonicalExtID: "7",
 		AcceptedName: "Show",
-		NextUp:       &ripcycle.NextUpInfo{Series: "Show", Season: 2, Episode: 1},
-		LastRip:      &ripcycle.LastRipInfo{Title: "Show", Year: 2020, MediaType: "tv", Season: 1, Episode: 9, Provider: "tmdb", MatchID: "7"},
-		Suggest:      &ripcycle.SuggestInfo{Season: 2, Episode: 1},
+		Suggestion:   &ripcycle.SuggestionInfo{Kind: "up_next", Season: 2, Episode: 1},
 		ActiveRip:    &active,
 		MediaType:    "tv",
 		DiscInfo: &ripcycle.DiscInfo{

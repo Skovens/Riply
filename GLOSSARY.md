@@ -56,7 +56,11 @@ The drive card's movie/TV label for the disc's current naming match: `placement.
 
 ## Search seed
 
-The search modal's initial state for one row: the display title and, when a match backs it, the pre-selected result. Decided once in the `View`'s read projection — active rip's match → canonical match → disc name → last rip → "Movie" — and served as `search_seed` on both drive cards and rip rows; the frontend reads the seed and never re-derives the canonical-or-active-rip fallback. What the frontend still owns is only the command routing (which row was clicked). Contrast the **Disc-info disposition** (the card's title line, the other display decision the View owns).
+The search modal's initial state for one row: the display title and, when a match backs it, the pre-selected result. Decided once in the `View`'s read projection — active rip's match → canonical match → disc name → last rip (TV entries only — the box-set workflow; a movie last rip is never a hint) → "Movie" — and served as `search_seed` on both drive cards and rip rows; the frontend reads the seed and never re-derives the canonical-or-active-rip fallback. What the frontend still owns is only the command routing (which row was clicked). Contrast the **Disc-info disposition** (the card's title line, the other display decision the View owns).
+
+## Suggestion disposition
+
+The drive card's one suggestion line, decided once in the View's read projection beside the Disc-info disposition: an explicit episode marker on the disc wins, otherwise library continuation for the disc's series, and nothing prints when neither basis exists. The whole block belongs to Auto-Sequence: with the toggles off, no suggestion line prints. The last rip seeds the search modal for the next unnamed disc but never prints a line — the card shows where the disc's series continues, not where the library's pointer happens to stand. Contrast the **Search seed** (what the modal pre-fills — where the last rip lives on) and the **Placement decision** (where a rip lands, per rip).
 
 ## Disc-info disposition
 
