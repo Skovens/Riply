@@ -87,7 +87,8 @@ test('the five disposition kinds print their branch', () => {
     ...base,
     drives: [drive({ disc_info: { kind: 'ask_name', raw: 'MOVIE' } })],
   });
-  assert.ok(ask.includes('name-input'), 'ask_name renders the name input');
+  assert.ok(!ask.includes('name-input'), 'ask_name renders no inline input (ADR-0024: one naming affordance)');
+  assert.ok(ask.includes('data-cmd="search.open"'), 'ask_name renders the search button');
 
   const reading = renderDrives({
     ...base,

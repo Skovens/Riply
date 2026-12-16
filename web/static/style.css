@@ -186,22 +186,6 @@ h2 {
   font-weight: 400;
 }
 
-.disc-info .name-input {
-  flex: 1;
-  min-width: 120px;
-  padding: 0.35rem 0.5rem;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--text);
-  font-size: 0.85rem;
-}
-
-.disc-info .name-input:focus {
-  outline: none;
-  border-color: var(--primary);
-}
-
 .btn-small {
   padding: 0.35rem 0.75rem;
   font-size: 0.8rem;

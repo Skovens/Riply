@@ -56,8 +56,7 @@ function driveCard(st, d, index) {
       discInfoHtml = `
         <div class="disc-info">
           ${rawPart}
-          <input type="text" class="name-input" id="name-input-${index}" placeholder="Enter name..." value="">
-          <button class="btn btn-small" data-cmd="drive.setName" data-drive-index="${index}" data-name-input="name-input-${index}" ${busy(st, 'drive.setName', { driveIndex: index }) ? 'disabled' : ''}>Save</button>
+          <button class="btn btn-primary" data-cmd="search.open" data-mode="drive" data-drive-index="${index}">Search</button>
         </div>`;
       break;
     case 'reading':
@@ -378,7 +377,12 @@ export function formatEpisodes(eps) {
 export function renderSearchResults(st) {
   const results = st.search.results || [];
   if (st.search.busy) return '<p style="color: var(--text-secondary); text-align: center;">Searching…</p>';
-  if (!results.length) return '<p style="color: var(--text-secondary); text-align: center;">No results found</p>';
+  if (!results.length) {
+    // Copy only: the naming design has no manual-name escape (ADR-0024) —
+    // say what happens instead of dead-ending.
+    const hint = st.search.mode === 'drive' ? ' — the disc keeps its raw name' : '';
+    return `<p style="color: var(--text-secondary); text-align: center;">No results found${hint}</p>`;
+  }
   return results.map((r, i) => `
     <div class="search-result" data-idx="${i}" data-cmd="search.pick" role="button">
       ${r.poster ? `<img src="${esc(r.poster)}" class="poster" alt="">` : '<div class="poster"></div>'}
