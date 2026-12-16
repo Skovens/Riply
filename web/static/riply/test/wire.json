@@ -15,7 +15,9 @@
       "phase": "saving",
       "title_index": 3,
       "title_total": 12,
-      "rip_phase": "saving"
+      "rip_phase": "saving",
+      "detail": "waiting_info",
+      "phase_started": 1734336000
     }
   },
   "event_types": [
@@ -71,7 +73,20 @@
           "year": 2010,
           "poster": "http://p/1.jpg",
           "provider": "tmdb",
-          "ext_id": "27205"
+          "ext_id": "27205",
+          "progress": {
+            "title": 3,
+            "percent": 42.5,
+            "speed_mbps": 6.1,
+            "total_bytes": 1048576000,
+            "estimated_total": 2411724,
+            "phase": "saving",
+            "title_index": 3,
+            "title_total": 12,
+            "rip_phase": "saving",
+            "detail": "waiting_info",
+            "phase_started": 1734336000
+          }
         },
         "search_seed": {
           "title": "Show",

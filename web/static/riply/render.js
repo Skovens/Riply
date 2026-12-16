@@ -90,8 +90,11 @@ function driveCard(st, d, index) {
   let progressHtml = '';
   if (isRipping) {
     const p = st.progress[d.path];
-    const isScanning = p && p.rip_phase === 'scanning';
-    const bar = isScanning
+    // Preparing and Analyzing have no honest percent (nothing is written
+    // yet): the bar stays indeterminate and the stage line names the phase
+    // with its elapsed time (ADR-0023).
+    const isTimed = p && (p.rip_phase === 'preparing' || p.rip_phase === 'analyzing');
+    const bar = isTimed
       ? `<div class="progress-bar indeterminate"><div class="fill" id="progress-${esc(d.path)}"></div></div>`
       : `<div class="progress-bar"><div class="fill" style="width: ${p ? p.percent : 0}%" id="progress-${esc(d.path)}"></div></div>`;
     progressHtml = `
@@ -142,6 +145,14 @@ function driveCard(st, d, index) {
 
 // --- progress formatting (client-side by decision; the port carries raw numbers)
 
+// elapsedSuffix formats how long the current phase has run, from the
+// server-declared phase_started (unix seconds); empty when the phase start
+// is unknown (the line then carries no time and never lies).
+function elapsedSuffix(p) {
+  if (!p.phase_started) return '';
+  return formatETA(Math.max(0, Date.now() / 1000 - p.phase_started));
+}
+
 function formatETA(sec) {
   if (sec < 60) return `${Math.round(sec)}s`;
   const min = Math.floor(sec / 60);
@@ -151,8 +162,14 @@ function formatETA(sec) {
 
 export function formatProgress(p) {
   if (!p) return '';
-  if (p.rip_phase === 'scanning') {
-    return p.phase || 'Scanning disc...';
+  if (p.rip_phase === 'preparing') {
+    if (p.detail === 'waiting_info') {
+      return 'Waiting for disc info — another disc is being read';
+    }
+    return `Preparing… ${elapsedSuffix(p)}`;
+  }
+  if (p.rip_phase === 'analyzing') {
+    return `Analyzing disc… ${elapsedSuffix(p)}`;
   }
   const parts = [];
   if (p.title_total > 0) parts.push(`Saving title ${p.title_index} of ${p.title_total}`);

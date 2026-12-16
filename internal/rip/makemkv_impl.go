@@ -31,6 +31,18 @@ var (
 	// probeTimeout bounds one makemkvcon availability probe; vars so tests
 	// can exercise the timeout path quickly.
 	probeTimeout = 3 * time.Second
+	// resolveWaitHint bounds how long a rip's drive-index resolution may
+	// run silently before the stage line reports the queue behind another
+	// info-class run (ADR-0018); var so tests can shrink it.
+	resolveWaitHint = time.Second
+	// startSilenceTimeout bounds how long a spawned makemkvcon may run
+	// without emitting a single output line: a wedged instance used to
+	// hang a rip invisibly forever; now it fails visibly (ADR-0023). var
+	// so tests can shrink it.
+	startSilenceTimeout = 2 * time.Minute
+	// sampleInterval is the consumer's emit cadence; var so tests can
+	// shrink it.
+	sampleInterval = time.Second
 )
 
 // makeMKV implements the Ripper interface using the makemkvcon CLI: the
@@ -394,7 +406,38 @@ func hasMediaInOutput(output string) bool {
 
 func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalBytes int64) <-chan Event {
 	ch := make(chan Event, 16)
+
+	// The Preparing stage opens the rip's visible lifecycle (ADR-0023): the
+	// first progress event is the rip's own, published before any makemkvcon
+	// invocation, so the drive card's stage line appears within a second of
+	// the click. resolveDriveIndex below can queue behind another drive's
+	// info run (ADR-0018); past resolveWaitHint the stage line says so
+	// instead of a bare "Preparing…", and the queue's end clears it again.
+	// The emitMu/resolved pair makes the hint exactly-once and its clear
+	// strictly later than the hint.
+	started := time.Now()
+	ch <- Progress{RipPhase: RipPreparing, PhaseStarted: started.Unix()}
+
+	var emitMu sync.Mutex
+	resolved, waitingSent := false, false
+	waitTimer := time.AfterFunc(resolveWaitHint, func() {
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		if resolved {
+			return
+		}
+		waitingSent = true
+		ch <- Progress{RipPhase: RipPreparing, Detail: DetailWaitingInfo, PhaseStarted: started.Unix()}
+	})
 	driveIdx := m.resolver.resolveDriveIndex(ctx, devPath)
+	waitTimer.Stop()
+	emitMu.Lock()
+	resolved = true
+	sent := waitingSent
+	emitMu.Unlock()
+	if sent {
+		ch <- Progress{RipPhase: RipPreparing, PhaseStarted: started.Unix()}
+	}
 
 	// Resolve the effective byte total for progress estimation.
 	const ripFactor = 0.75 // MKV output is typically 60-85% of raw media capacity; tunable
@@ -424,8 +467,16 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 	}
 	args = append(args, "-r", "mkv", fmt.Sprintf("disc:%d", driveIdx), "all", outDir)
 
-	events, err := m.proc.run(ctx, args)
+	// runCtx is the rip's own cancellation handle: the start-silence
+	// watchdog in the consumer below kills a wedged makemkvcon through it
+	// without touching the caller's ctx (whose cancellation means "user
+	// cancelled", a different outcome). The cancel lives with the
+	// consumer — Rip returns before the rip ends, so a defer here would
+	// kill a healthy rip at return.
+	runCtx, cancelRun := context.WithCancel(ctx)
+	events, err := m.proc.run(runCtx, args)
 	if err != nil {
+		cancelRun()
 		logger.Error("MakeMKV start failed", "error", err)
 		ch <- Failed{Message: fmt.Sprintf("start: %v", err)}
 		close(ch)
@@ -440,6 +491,7 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 	// writes.
 	go func() {
 		defer close(ch)
+		defer cancelRun()
 
 		tracker := newTracker(estTotal)
 
@@ -455,7 +507,15 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 			}
 		}
 
-		ticker := time.NewTicker(time.Second)
+		// Start-silence watchdog: a spawned makemkvcon that never emits a
+		// single line (the wedged-instance failure mode, ADR-0018) used to
+		// hang the rip invisibly; it now fails visibly with its output
+		// tail in the log. Any output line arms the rip for the regular
+		// completion path.
+		firstLine := time.Now()
+		sawOutput := false
+
+		ticker := time.NewTicker(sampleInterval)
 		defer ticker.Stop()
 
 		for {
@@ -466,6 +526,7 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 				}
 				switch e := ev.(type) {
 				case procLine:
+					sawOutput = true
 					appendRaw(e.text)
 					p := parseProgress(e.text)
 					if p != nil && tracker.onEvent(p) {
@@ -509,6 +570,13 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 					return
 				}
 			case now := <-ticker.C:
+				if !sawOutput && now.Sub(firstLine) > startSilenceTimeout {
+					logger.Error("MakeMKV produced no output since spawn",
+						"timeout", startSilenceTimeout, "output_tail", strings.Join(rawTail, "\n"))
+					ch <- Failed{Message: fmt.Sprintf("makemkvcon started but produced no output for %s", startSilenceTimeout)}
+					cancelRun()
+					return
+				}
 				count, bytes := mkvStats(outDir)
 				ch <- tracker.sample(now, count, bytes)
 			}

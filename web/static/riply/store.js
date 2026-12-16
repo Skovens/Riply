@@ -82,12 +82,23 @@ export function createStore() {
 
   function applyView(effects, name, data) {
     switch (name) {
-      case 'main':
+      case 'main': {
         s.drives = data.drives || [];
         s.rips = data.rips || [];
+        // Snapshot-carried progress (ADR-0023): the View seeds the live
+        // progress state from each ripping drive's active rip, so a page
+        // reload rebuilds every bar; rip_progress events patch it from
+        // here, and terminal events / a state flip drop it again.
+        const seeded = {};
+        for (const d of s.drives) {
+          const ap = d.active_rip && d.active_rip.progress;
+          if (d.state === 'ripping' && ap) seeded[d.path] = ap;
+        }
+        s.progress = seeded;
         applyStatusData(effects, data.status);
         s.rev.main++;
         break;
+      }
       case 'library':
         s.library = data || s.library;
         s.rev.library++;

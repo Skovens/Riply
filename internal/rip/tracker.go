@@ -21,6 +21,11 @@ type ripTracker struct {
 
 	currentPhase string
 	rippingPhase RipPhase
+	// phaseStart is when the current RipPhase began (stamped at the first
+	// emit after a phase switch, reset when "saving" arrives). Its unix
+	// value travels on every Progress so the stage line's elapsed readout
+	// survives a page reload (ADR-0023).
+	phaseStart time.Time
 
 	prgvFrac        float64
 	havePRGV        bool
@@ -49,7 +54,7 @@ type ripTracker struct {
 func newTracker(estTotal int64) *ripTracker {
 	return &ripTracker{
 		estTotal:     estTotal,
-		rippingPhase: RipScanning,
+		rippingPhase: RipAnalyzing,
 	}
 }
 
@@ -79,6 +84,7 @@ func (t *ripTracker) onEvent(p *robotEvent) bool {
 		t.totalTitles = p.title
 		t.announcedTitles = p.title
 		t.rippingPhase = RipSaving
+		t.phaseStart = time.Time{} // restamped at the next emit: the elapsed readout restarts with the phase
 		logger.Info("Saving titles", "count", t.totalTitles)
 		return true
 	case "save_result":
@@ -161,6 +167,9 @@ func (t *ripTracker) sample(now time.Time, count int, bytes int64) Progress {
 		speed = sum / float64(t.speedSampleCount)
 	}
 
+	if t.phaseStart.IsZero() {
+		t.phaseStart = now
+	}
 	logger.Debug("emit", "bytes", bytes, "est_total", t.estTotal, "pct", pct, "speed", speed)
 	return Progress{
 		Title:          count,
@@ -170,6 +179,7 @@ func (t *ripTracker) sample(now time.Time, count int, bytes int64) Progress {
 		EstimatedTotal: t.estTotal,
 		Phase:          t.currentPhase,
 		RipPhase:       t.rippingPhase,
+		PhaseStarted:   t.phaseStart.Unix(),
 		TitleIndex:     t.savedIdx,
 		TitleTotal:     t.savedTotal,
 	}

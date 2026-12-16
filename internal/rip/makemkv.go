@@ -16,13 +16,25 @@ type DiscInfo struct {
 
 // RipPhase is the closed set of stages a running rip reports. The strings
 // are the SSE wire vocabulary (see sse.Progress.RipPhase); the frontend
-// keys on "scanning" to hold the progress overlay.
+// holds the progress overlay indeterminate through "preparing" and
+// "analyzing" and shows real percent only for "saving" (ADR-0023).
 type RipPhase string
 
 const (
-	RipScanning RipPhase = "scanning"
-	RipSaving   RipPhase = "saving"
+	// RipPreparing: the drive is being made ready for MakeMKV — the
+	// device→index mapping, which can queue behind another drive's
+	// info-class run (ADR-0018). Detail marks the honest waiting sub-state.
+	RipPreparing RipPhase = "preparing"
+	// RipAnalyzing: MakeMKV is reading the disc's structure. Can take
+	// minutes with no bytes written; percent stays 0 by design.
+	RipAnalyzing RipPhase = "analyzing"
+	RipSaving    RipPhase = "saving"
 )
+
+// DetailWaitingInfo marks a Preparing rip queued behind another drive's
+// info-class makemkvcon run (ADR-0018): the stage line says so instead of
+// a bare "Preparing…".
+const DetailWaitingInfo = "waiting_info"
 
 // Progress is the rip's running progress: everything a caller needs to
 // render the rip row, and nothing from MakeMKV's wire format. MakeMKV's
@@ -37,8 +49,10 @@ type Progress struct {
 	EstimatedTotal int64   // estimated total bytes to write (0 when unknown); drives ETA
 	Phase          string  // human-readable MakeMKV phase label
 	RipPhase       RipPhase
-	TitleIndex     int // MSG:5017: 1-based index of the just-saved title (0 when unknown)
-	TitleTotal     int // MSG:5017: total titles in this rip (0 when unknown)
+	Detail         string // Preparing sub-state hint, e.g. DetailWaitingInfo
+	PhaseStarted   int64  // unix seconds when the current RipPhase began; drives the stage line's elapsed readout
+	TitleIndex     int    // MSG:5017: 1-based index of the just-saved title (0 when unknown)
+	TitleTotal     int    // MSG:5017: total titles in this rip (0 when unknown)
 }
 
 // Event is the closed union a rip's progress channel carries. A channel

@@ -197,6 +197,30 @@ test('stale main fetch is dropped after rip_complete (state never moves backward
   assert.equal(state().progress['/dev/sr0'], undefined, 'rip_complete cleared progress');
 });
 
+// ADR-0023: progress is snapshot-carried — a main view seeds the live
+// progress state from each ripping drive's active rip, so a reload rebuilds
+// every bar; a snapshot without it (rip gone) drops the seed again.
+test('main view seeds progress from active_rip; a later view drops it', () => {
+  const { store, effects, state } = setup();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  const rippingWithProgress = {
+    ...driveRipping,
+    active_rip: { id: 12, state: 'ripping', progress: { percent: 42.5, rip_phase: 'saving', phase_started: 100 } },
+  };
+  store.view('main', mainView([rippingWithProgress]), f.seq);
+  assert.equal(state().progress['/dev/sr0'].percent, 42.5, 'seeded from the snapshot');
+  assert.equal(state().progress['/dev/sr0'].phase_started, 100);
+
+  // the next snapshot (rip no longer ripping) drops the seed again — mint a
+  // real fetch through an event that invalidates main (ADR-0022)
+  store.event({ type: 'naming_match', drive: '/dev/sr0', message: 'Matched: Movie (2019)', views: ['main'] });
+  const fresh = lastFetch(effects, 'main');
+  assert.notEqual(fresh.seq, f.seq, 'a fresh main fetch was minted');
+  store.view('main', mainView([driveComplete]), fresh.seq);
+  assert.equal(state().progress['/dev/sr0'], undefined, 'seed dropped when the rip is gone');
+});
+
 // bug 2: a second accept while the first is in flight must not hit the wire —
 // the store swallows it (this was the duplicate-accept-on-reconnect bug).
 test('duplicate accept while in flight produces no second send', async () => {
