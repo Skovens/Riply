@@ -183,6 +183,7 @@ func (c *Cycle) maybeStartAutoRip(drivePath, discName string) {
 		Type:    "drive_loading",
 		Drive:   drivePath,
 		Message: "Autorip starting...",
+		Views:   []string{"main"},
 	})
 	if _, err := c.startRipForPath(drivePath); err != nil {
 		logger.Warn("Autorip failed to start rip", "drive", drivePath, "error", err)

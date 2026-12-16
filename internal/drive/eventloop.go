@@ -109,6 +109,7 @@ func (l *EventLoop) Run() {
 					Type:    "drive_ejected",
 					Drive:   event.Path,
 					Message: "Disc ejected",
+					Views:   []string{"main"},
 				})
 			}
 		}
@@ -144,6 +145,7 @@ func (l *EventLoop) resolveDiscName(path string) {
 			Type:    "drive_loading",
 			Drive:   d.Path,
 			Message: "Loading disc...",
+			Views:   []string{"main"},
 		})
 
 		// Fast name: one MakeMKV enumeration (~1.6s, no title scan).
@@ -193,6 +195,7 @@ func (l *EventLoop) resolveDiscName(path string) {
 			Type:    "drive_ready",
 			Drive:   d.Path,
 			Message: fmt.Sprintf("Disc detected: %s", discName),
+			Views:   []string{"main"},
 		})
 		// The hash needs a full MakeMKV title scan (minutes on a slow disc) —
 		// settle it in the background so the card is ready in seconds. The

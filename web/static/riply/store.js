@@ -75,6 +75,11 @@ export function createStore() {
     }
   }
 
+  // The view vocabulary the Store can apply — applyView handles each one.
+  // ADR-0022: events carry the views they invalidate; an event naming
+  // anything else is a bug, surfaced like an unknown command.
+  const KNOWN_VIEWS = new Set(['main', 'library', 'config', 'paths', 'status', 'search', 'browse']);
+
   function applyView(effects, name, data) {
     switch (name) {
       case 'main':
@@ -142,7 +147,12 @@ export function createStore() {
           if (evt.type === 'library_reset') s.resetConfirm = false;
         }
         if (spec.toast) toast(effects, evt.message, spec.toast);
-        refetch(effects, spec.refresh);
+        // ADR-0022: the event carries the views it invalidated; the Store
+        // just obeys. An unknown view name is a bug — toast, never silence.
+        for (const v of evt.views || []) {
+          if (!KNOWN_VIEWS.has(v)) { toast(effects, `Unknown view: ${v}`, 'error'); continue; }
+          effects.push(fetchEffectOf(s, v));
+        }
       });
     },
 

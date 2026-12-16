@@ -80,7 +80,7 @@ The one synchronous state machine every UI fact flows through: `web/static/riply
 
 ## Display policy
 
-The table of what each SSE event does to the screen — toast level, which views to refetch, whether a progress overlay clears — as data: `web/static/riply/policy.js`, consulted by the Store (frontend). One row per event type the server publishes (`sse.AllTypes()` pins the vocabulary via the wire contract); a new event type cannot ship without a row here. Overlay events (`rip_progress`, `transfer_progress`) and the connection lifecycle are the store's own handling, not table rows. The old `EVENTS` table with per-event action closures was the same idea; the policy is now data instead of closures, and no renderer or connection closure owns a display rule.
+The table of what each SSE event does to the screen — toast level, whether a progress overlay clears, whether the library busy flag settles — as data: `web/static/riply/policy.js`, consulted by the Store (frontend). One row per event type the server publishes (`sse.AllTypes()` pins the vocabulary via the wire contract); a new event type cannot ship without a row here, and an empty row is a declared decision (silent, refetch-only). Since ADR-0022 the table holds display decisions only: which views to refetch travels on the event itself (`Event.Views` — the publisher declares what it invalidated, the Store obeys). Overlay events (`rip_progress`, `transfer_progress`) and the connection lifecycle are the store's own handling, not table rows, and no renderer or connection closure owns a display rule.
 
 ## Rip progress (event)
 

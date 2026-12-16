@@ -175,13 +175,13 @@ test('stale main fetch is dropped after rip_complete (state never moves backward
   store.view('main', mainView([driveRipping]), fetch.seq);
 
   // a main refetch is issued (naming match), still in flight
-  store.event({ type: 'naming_match', drive: '/dev/sr0', message: 'Matched: Movie (2019)' });
+  store.event({ type: 'naming_match', drive: '/dev/sr0', message: 'Matched: Movie (2019)', views: ['main'] });
   const stale = lastFetch(effects, 'main');
 
   // live progress, then the rip completes while the refetch is in flight
   store.event({ type: 'rip_progress', drive: '/dev/sr0',
     progress: { percent: 50, speed_mbps: 6, title_index: 3, title_total: 12 } });
-  store.event({ type: 'rip_complete', drive: '/dev/sr0', message: 'Rip complete' });
+  store.event({ type: 'rip_complete', drive: '/dev/sr0', message: 'Rip complete', views: ['main'] });
 
   // the rip_complete refresh resolves with post-completion truth
   const fresh = lastFetch(effects, 'main');
@@ -248,7 +248,7 @@ test('rip_complete policy: toast + main refresh + progress clear', () => {
   const f = lastFetch(effects, 'main');
   store.view('main', mainView([driveRipping]), f.seq);
   store.event({ type: 'rip_progress', drive: '/dev/sr0', progress: { percent: 10 } });
-  store.event({ type: 'rip_complete', drive: '/dev/sr0', message: 'Rip complete' });
+  store.event({ type: 'rip_complete', drive: '/dev/sr0', message: 'Rip complete', views: ['main'] });
 
   const toasts = effects.filter(e => e.kind === 'toast');
   assert.ok(toasts.some(e => e.message === 'Rip complete' && e.level === 'success'));
@@ -323,14 +323,14 @@ test('undo reply no longer refetches; the new event rows do', () => {
   assert.ok(!lastFetchSince(effects, 'main', base), 'undo reply no longer refetches');
 
   const evBase = effects.length;
-  store.event({ type: 'accept_undone', drive: '/dev/sr0' });
+  store.event({ type: 'accept_undone', drive: '/dev/sr0', views: ['main'] });
   assert.ok(lastFetchSince(effects, 'main', base), 'accept_undone refetches main');
   assert.ok(!effects.slice(evBase).some(e => e.kind === 'toast'), 'accept_undone is a silent row');
 
-  store.event({ type: 'rip_started', drive: '/dev/sr0', rip_id: 12 });
+  store.event({ type: 'rip_started', drive: '/dev/sr0', rip_id: 12, views: ['main'] });
   assert.ok(lastFetchSince(effects, 'main', base), 'rip_started refetches main');
 
-  store.event({ type: 'accept_queued', rip_id: 12, drive: '/dev/sr0' });
+  store.event({ type: 'accept_queued', rip_id: 12, drive: '/dev/sr0', views: ['main'] });
   assert.ok(lastFetchSince(effects, 'main', base), 'accept_queued refetches main');
 });
 
@@ -349,9 +349,13 @@ test('heartbeat refreshes the status view; makemkv flip toasts once', () => {
   assert.ok(effects.some(e => e.kind === 'toast' && /MakeMKV detected/.test(e.message)));
 });
 
-test('policy table rows are non-empty decisions', () => {
+test('policy rows carry only display decisions (invalidation rides on the event)', () => {
+  const allowed = new Set(['toast', 'clearProgress', 'transferDelete', 'librarySettle']);
+  const levels = new Set(['info', 'success', 'warning', 'error']);
   for (const [type, spec] of Object.entries(POLICY)) {
-    assert.ok(spec.toast !== undefined || spec.refresh !== undefined || spec.clearProgress || spec.transferDelete || spec.librarySettle,
-      `${type} has a non-empty policy row`);
+    for (const k of Object.keys(spec)) {
+      assert.ok(allowed.has(k), `${type}: field '${k}' is not a display decision — invalidation travels on the event (ADR-0022)`);
+    }
+    if (spec.toast !== undefined) assert.ok(levels.has(spec.toast), `${type}: bad toast level`);
   }
 });

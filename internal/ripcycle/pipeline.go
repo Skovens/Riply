@@ -122,6 +122,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 		RipID:   session.ID,
 		Drive:   drivePath,
 		Message: "Rip started",
+		Views:   []string{"main"},
 	})
 
 	return session, nil
@@ -177,14 +178,14 @@ func (c *Cycle) runRip(ripCtx context.Context, session *ripressession.Session, d
 	if failed {
 		logger.Warn("Rip failed", "drive", drivePath, "error", errMsg)
 		c.scanner.MarkRipEnded(drivePath, drive.RipFailed, session.DiscName)
-		c.sse.Publish(sse.Event{Type: "rip_failed", Drive: drivePath, Message: fmt.Sprintf("Rip failed: %s", errMsg)})
+		c.sse.Publish(sse.Event{Type: "rip_failed", Drive: drivePath, Message: fmt.Sprintf("Rip failed: %s", errMsg), Views: []string{"main"}})
 		return
 	}
 
 	if cancelled {
 		logger.Info("Rip cancelled", "drive", drivePath)
 		c.scanner.MarkRipEnded(drivePath, drive.RipCanceled, session.DiscName)
-		c.sse.Publish(sse.Event{Type: "rip_cancelled", Drive: drivePath, Message: "Rip cancelled"})
+		c.sse.Publish(sse.Event{Type: "rip_cancelled", Drive: drivePath, Message: "Rip cancelled", Views: []string{"main"}})
 		return
 	}
 
@@ -292,6 +293,7 @@ func (c *Cycle) completeRip(session *ripressession.Session, drivePath, outDir, d
 		Type:    "rip_complete",
 		Drive:   drivePath,
 		Message: "Rip completed",
+		Views:   []string{"main"},
 	})
 }
 

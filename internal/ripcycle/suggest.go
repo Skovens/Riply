@@ -66,6 +66,7 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 				Type:    "naming_failed",
 				Drive:   drivePath,
 				Message: fmt.Sprintf("Auto-naming failed: %v", err),
+				Views:   []string{"main"},
 			})
 		}
 		return nil
@@ -77,6 +78,7 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 				Type:    "naming_failed",
 				Drive:   drivePath,
 				Message: "Auto-naming: no metadata match found",
+				Views:   []string{"main"},
 			})
 		}
 		return nil
@@ -102,6 +104,7 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 			Type:    "naming_match",
 			Drive:   drivePath,
 			Message: fmt.Sprintf("Found match: %s (%d)", m.Title, m.Year),
+			Views:   []string{"main"},
 		})
 	}
 	return &m
