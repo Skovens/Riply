@@ -584,7 +584,6 @@ type entryFile struct {
 // invariants (source "rip", absolute path, CreatedAt).
 func (c *Coordinator) recordLanding(sess *rs.Session, e library.Entry, files []entryFile) {
 	e.DiscName = sess.DiscName
-	e.DiscHash = sess.DiscHash
 	e.MovedAt = time.Now().UTC().Format(time.RFC3339)
 	for _, f := range files {
 		landed := e

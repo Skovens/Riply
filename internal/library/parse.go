@@ -249,7 +249,7 @@ func (s *Store) ApplyScan(ctx context.Context, found map[string]Entry, absRoots 
 	for _, p := range paths {
 		e := found[p]
 		if _, err := tx.ExecContext(ctx, upsertEntrySQL,
-			e.DiscName, e.DiscHash, e.Title, e.Year, e.MediaType, e.Season, e.Episode,
+			e.DiscName, e.Title, e.Year, e.MediaType, e.Season, e.Episode,
 			e.TMDBID, e.Provider, e.ProviderID, e.OutputPath, e.Source, 0, e.MovedAt, e.CreatedAt); err != nil {
 			return ScanResult{}, fmt.Errorf("library: upsert %q: %w", p, err)
 		}

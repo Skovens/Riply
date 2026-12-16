@@ -32,9 +32,8 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 	}
 	discSize := d.MediaSize
 	discName := d.DiscName
-	discHash := d.DiscHash
 	// Warn (without blocking) if library history shows a previous rip of this disc.
-	c.duplicateWarning(c.baseCtx, drivePath, discName, discHash)
+	c.duplicateWarning(c.baseCtx, drivePath, discName)
 
 	// Fill-limit check (#101): block the rip when temp_dir usage plus the
 	// estimated disc size would exceed temp_fill_limit_percent. Runs before
@@ -94,7 +93,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 	// Create rip session
 	c.mu.Lock()
 	c.ripCount++
-	session := ripressession.New(c.ripCount, drivePath, discName, discHash, outDir, discSize, ripCancel, done)
+	session := ripressession.New(c.ripCount, drivePath, discName, outDir, discSize, ripCancel, done)
 	if match, ok := c.positions.Match(drivePath); ok {
 		session.SetMatch(&match)
 	}

@@ -26,21 +26,8 @@ func (c *Cycle) Disc(n drive.DiscNotice) drive.DiscPlan {
 		return drive.DiscPlan{AutoSequence: snap.AutoSequence, AutoRip: snap.AutoRip}
 	case drive.NoticeReady:
 		c.discReady(n)
-	case drive.NoticeHash:
-		c.discHashSettled(n)
 	}
 	return drive.DiscPlan{}
-}
-
-// discHashSettled reacts to the background title scan that settled the
-// disc fingerprint: the duplicate warning (hash-based when one resolved,
-// name-based otherwise — the old at-ready check) runs here, once per
-// resolved disc, gated on the drive's Auto-Sequence toggle as before.
-// It runs after the card is ready, so a slow scan never delays naming.
-func (c *Cycle) discHashSettled(n drive.DiscNotice) {
-	if d, ok := c.scanner.Snapshot(n.Drive); ok && d.AutoSequenceEnabled {
-		go c.duplicateWarning(c.baseCtx, n.Drive, n.DiscName, n.DiscHash)
-	}
 }
 
 // discReady handles one resolved disc: the auto-naming gate checks and the
@@ -86,33 +73,12 @@ func (c *Cycle) autoNamingSearch(drivePath, discName, cleanName string) {
 }
 
 // duplicateWarning checks library history for a previous rip of this disc
-// and publishes a warning SSE event. A non-empty disc hash is checked first
-// — it is reliable even when the disc name is generic ("DVD_VIDEO"); the
-// name-based check is the fallback. Failures are logged, never fatal.
-func (c *Cycle) duplicateWarning(ctx context.Context, drivePath, discName, discHash string) {
+// and publishes a warning SSE event. The name-based check is the only one
+// since the disc hash was removed (ADR-0025) — generic disc names
+// ("DVD_VIDEO") are skipped, identically-named siblings can false-positive.
+// Failures are logged, never fatal.
+func (c *Cycle) duplicateWarning(ctx context.Context, drivePath, discName string) {
 	if c.lib == nil {
-		return
-	}
-	if discHash != "" {
-		hashMatches, err := c.lib.HashMatches(ctx, discHash)
-		if err != nil {
-			logger.Warn("Duplicate hash check failed", "disc", discName, "error", err)
-			return
-		}
-		if len(hashMatches) == 0 {
-			return
-		}
-		m := hashMatches[0]
-		label := m.Title
-		if label == "" {
-			label = m.DiscName
-		}
-		logger.Info("Disc was ripped before (hash match)", "disc", discName, "hash", discHash, "title", m.Title, "path", m.OutputPath)
-		c.sse.Publish(sse.Event{
-			Type:    "rip_duplicate",
-			Drive:   drivePath,
-			Message: fmt.Sprintf("Disc already ripped (hash match): %q → %s", label, m.OutputPath),
-		})
 		return
 	}
 	if !naming.Searchable(discName) {

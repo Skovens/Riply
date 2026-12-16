@@ -4,16 +4,6 @@ import (
 	"context"
 )
 
-// DiscInfo holds information about a disc in a drive.
-type DiscInfo struct {
-	Title string
-	// Hash is a deterministic fingerprint of the disc's title metadata
-	// (SHA-256 of the sorted TINFO code/value pairs). Identically-named
-	// discs with different contents produce different hashes. Empty when
-	// the info output carried no TINFO metadata.
-	Hash string
-}
-
 // RipPhase is the closed set of stages a running rip reports. The strings
 // are the SSE wire vocabulary (see sse.Progress.RipPhase); the frontend
 // holds the progress overlay indeterminate through "preparing" and
@@ -104,12 +94,6 @@ type DiscResolver interface {
 	// one drive enumeration (~1.6s, no title scan). Empty when the drive
 	// holds no media or MakeMKV printed no disc name.
 	GetDiscName(ctx context.Context, devPath string) (string, error)
-
-	// GetDiscHash computes the disc fingerprint (SHA-256 over the disc's
-	// title metadata) with one full `info` run. The title scan is slow —
-	// tens of seconds to minutes on a disc — so callers run it off the
-	// disc-name path. Empty when the scan yields no title metadata.
-	GetDiscHash(ctx context.Context, devPath string) (string, error)
 }
 
 // MinLengthSetter is implemented by rippers that can change the minimum

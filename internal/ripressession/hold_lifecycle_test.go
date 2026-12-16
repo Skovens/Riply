@@ -24,7 +24,7 @@ func seedTitles(s *Session) {
 // pending. The question never outlives its request.
 func TestHoldLifecycle(t *testing.T) {
 	t.Run("parks and refuses a second hold", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		seedTitles(s)
 		if err := s.Hold(Hold{
 			Request:    QueuedRequest{Match: &naming.Result{Title: "KLOVN"}},
@@ -47,7 +47,7 @@ func TestHoldLifecycle(t *testing.T) {
 	})
 
 	t.Run("take pops request and question together", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		seedTitles(s)
 		if _, ok := s.TakeHold(); ok {
 			t.Fatal("TakeHold with nothing parked, want not-ok")
@@ -74,7 +74,7 @@ func TestHoldLifecycle(t *testing.T) {
 	})
 
 	t.Run("decline drops both and resets the title row", func(t *testing.T) {
-		s := New(1, "/dev/sr0", "DISC", "", "/tmp/out", 0, nil, nil)
+		s := New(1, "/dev/sr0", "DISC", "/tmp/out", 0, nil, nil)
 		seedTitles(s)
 		if s.DeclineHold() {
 			t.Fatal("DeclineHold with nothing parked, want false")

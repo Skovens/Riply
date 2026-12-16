@@ -31,9 +31,6 @@ const (
 	NoticeReady
 	// NoticeGone: eject / re-insert — naming positions cleared.
 	NoticeGone
-	// NoticeHash: the background title scan settled the disc fingerprint —
-	// the duplicate check reacts here, exactly once per resolved disc.
-	NoticeHash
 )
 
 // DiscNotice is one disc-lifecycle fact handed to DiscHooks.Disc.
@@ -41,7 +38,6 @@ type DiscNotice struct {
 	Kind     NoticeKind
 	Drive    string
 	DiscName string // NoticeReady only
-	DiscHash string // NoticeReady only
 }
 
 // DiscPlan is what the event loop seeds into the scanner for a freshly
@@ -118,9 +114,7 @@ func (l *EventLoop) Run() {
 
 // resolveDiscName resolves the drive's disc name fast (MakeMKV enumeration
 // first, then the filesystem volume label), commits Ready, starts
-// auto-naming, and publishes drive_ready. The disc hash — a full MakeMKV
-// title scan that takes minutes on a slow disc — is settled in the
-// background afterwards and feeds the duplicate check via NoticeHash.
+// auto-naming, and publishes drive_ready.
 func (l *EventLoop) resolveDiscName(path string) {
 	logger.Info("Disc name resolution started", "path", path)
 	gen := l.scanner.InsertGeneration(path)
@@ -197,41 +191,9 @@ func (l *EventLoop) resolveDiscName(path string) {
 			Message: fmt.Sprintf("Disc detected: %s", discName),
 			Views:   []string{"main"},
 		})
-		// The hash needs a full MakeMKV title scan (minutes on a slow disc) —
-		// settle it in the background so the card is ready in seconds. The
-		// NoticeHash hook carries the duplicate check; the settled hash is
-		// also what a later rip start reads.
-		go l.settleDiscHash(d.Path, gen, discName)
 		break
 	}
 	logger.Info("Disc name resolution completed", "path", path)
-}
-
-// settleDiscHash computes the disc fingerprint with one full MakeMKV title
-// scan (bounded by the ripper's own info timeout) and stores it when the
-// generation still matches — an eject or hotswap during the scan drops it.
-// It then notifies the application once with the settled result (hash, or
-// empty when the scan yielded none) so the duplicate check runs exactly
-// once per resolved disc.
-func (l *EventLoop) settleDiscHash(path string, gen uint64, discName string) {
-	if l.ripper == nil || l.resolver == nil || !l.ripper.IsAvailable() {
-		return
-	}
-	logger.Info("Disc hash scan started", "path", path)
-	hash, err := l.resolver.GetDiscHash(l.ctx, path)
-	if err != nil {
-		logger.Warn("Disc hash scan failed", "path", path, "error", err)
-		hash = ""
-	}
-	if l.scanner.InsertGeneration(path) != gen {
-		logger.Info("Disc hash discarded", "path", path, "message", "stale generation (ejected or re-inserted)")
-		return
-	}
-	if hash != "" {
-		l.scanner.SetDiscHash(path, hash, gen)
-	}
-	logger.Info("Disc hash settled", "path", path, "hash", hash)
-	l.hooks.Disc(DiscNotice{Kind: NoticeHash, Drive: path, DiscName: discName, DiscHash: hash})
 }
 
 // discLabel returns the filesystem volume label for devPath, or "" when it

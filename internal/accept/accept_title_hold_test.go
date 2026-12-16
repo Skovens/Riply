@@ -19,7 +19,7 @@ import (
 // question is answered.
 func seedTitleSession(t *testing.T, ripDir string, sources ...string) *ripressession.Session {
 	t.Helper()
-	sess := ripressession.New(1, "/dev/sr0", "TEST DISC", "", ripDir, 0, nil, nil)
+	sess := ripressession.New(1, "/dev/sr0", "TEST DISC", ripDir, 0, nil, nil)
 	var rows []*ripressession.Title
 	for _, src := range sources {
 		if err := os.WriteFile(filepath.Join(ripDir, src), []byte("data"), 0o644); err != nil {

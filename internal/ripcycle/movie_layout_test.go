@@ -24,10 +24,6 @@ func (r *movieRipper) GetDiscName(_ context.Context, _ string) (string, error) {
 	return "MASK", nil
 }
 
-func (r *movieRipper) GetDiscHash(_ context.Context, _ string) (string, error) {
-	return "", nil
-}
-
 func (r *movieRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
 	ch := make(chan rip.Event, 8)
 	go func() {

@@ -2,13 +2,10 @@ package rip
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -341,8 +338,8 @@ func (r *discResolver) resolveDriveIndex(ctx context.Context, devPath string) in
 // GetDiscName resolves the disc name for the drive at devPath from one
 // enumeration run (~1.6s, no title scan). The DRV disc-name column carries
 // the raw volume label; "" when the line has none or the drive holds no
-// media. This is the fast half of disc resolution — the title metadata
-// scan (GetDiscHash) is the slow half and runs in the caller's own time.
+// media. This is the whole of disc resolution — the old slow half (the
+// disc-hash title scan) was removed with the disc fingerprint (ADR-0025).
 func (r *discResolver) GetDiscName(ctx context.Context, devPath string) (string, error) {
 	entry := r.entryForDevice(ctx, devPath)
 	if err := ctx.Err(); err != nil {
@@ -355,54 +352,8 @@ func (r *discResolver) GetDiscName(ctx context.Context, devPath string) (string,
 	return "", nil
 }
 
-// GetDiscHash computes the disc fingerprint (SHA-256 over the sorted TINFO
-// triples) for the drive at devPath with one full `info disc:N` run — no
-// retry loop. MakeMKV emits TINFO only after its title scan finishes,
-// which takes tens of seconds to minutes on a slow disc (#104); the caller
-// schedules that cost off the disc-name path. Empty string when the scan
-// yielded no TINFO metadata.
-func (r *discResolver) GetDiscHash(ctx context.Context, devPath string) (string, error) {
-	idx := r.resolveDriveIndex(ctx, devPath)
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	info, _ := r.readDiscInfo(ctx, idx)
-	logger.Info("Disc hash computed", "path", devPath, "hash", info.Hash)
-	return info.Hash, nil
-}
-
 // enumerateTimeout bounds one `info disc:9999` drive enumeration.
 const enumerateTimeout = 10 * time.Second
-
-// discInfoTimeout bounds one `info` run. MakeMKV prints DRV/title lines early
-// but only emits TINFO metadata (the disc-hash input, #104) after its title
-// scan finishes, which can take tens of seconds on a slow disc — the old 10s
-// cap killed the scan before any TINFO line appeared.
-const discInfoTimeout = 120 * time.Second
-
-func (r *discResolver) readDiscInfo(ctx context.Context, driveIdx int) (DiscInfo, bool) {
-	// Scan the whole output: cancelling on title would truncate the TINFO
-	// metadata the disc hash is computed from.
-	out, _ := r.collectInfo(ctx, discInfoTimeout, []string{"-r", "info", fmt.Sprintf("disc:%d", driveIdx)})
-
-	info := parseDiscInfo(out, driveIdx)
-	logger.Debug("readDiscInfo result", "drive", driveIdx, "disc", info.Title, "hash", info.Hash)
-	return info, hasMediaInOutput(out)
-}
-
-// hasMediaInOutput checks if any DRV line has a non-zero media flag (4th field).
-func hasMediaInOutput(output string) bool {
-	lines := strings.Split(output, "\n")
-	for _, line := range lines {
-		if m := drvRegex.FindStringSubmatch(line); m != nil {
-			// m[4] is the flags field (AP_DskFsFlagXXX bitmask)
-			if flags, err := strconv.Atoi(m[4]); err == nil && flags != 0 {
-				return true
-			}
-		}
-	}
-	return false
-}
 
 func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalBytes int64) <-chan Event {
 	ch := make(chan Event, 16)
@@ -614,98 +565,6 @@ func tryEjectCmd(ctx context.Context, devName string) error {
 
 // drvRegex matches MakeMKV v2.0.0 DRV lines: DRV:index,visible,enabled,flags,"drive name","disc name","device"
 var drvRegex = regexp.MustCompile(`^DRV:(\d+),(\d+),(\d+),(\d+),"([^"]+)","([^"]+)","([^"]*)"`)
-
-// tinfoRegex matches title metadata: TINFO:titleIndex,code,flags,"value"
-var tinfoRegex = regexp.MustCompile(`^TINFO:(\d+),(\d+),\d+,"(.*)"`)
-
-// parseDiscInfo parses makemkvcon info output to extract disc info.
-// MakeMKV v2.0.0 changed output format: DRV lines now contain disc name.
-// Only the v2 robot-mode DRV format is supported; an older TITLE:/STREO:
-// fallback once lived here but never matched real output and was removed.
-//
-// The disc hash is SHA-256 over the sorted (titleIndex, code, value) TINFO
-// triples, so identically-named discs with different title structure hash
-// differently while the same disc hashes stably across runs.
-// parseDriveIndex selects the DRV line whose MakeMKV drive index equals
-// driveIdx: `info disc:N` output carries DRV lines for ALL drives, each
-// with that drive's own disc name, so the old first-valid-DVR-line pick
-// served one drive's title to the other drive's card when both drives
-// held discs. Returns -1 when no DRV line carries the index (older or
-// degenerate output) so the caller can fall back.
-func parseDriveIndex(line string) int {
-	matches := drvRegex.FindStringSubmatch(line)
-	if matches == nil {
-		return -1
-	}
-	idx, err := strconv.Atoi(matches[1])
-	if err != nil {
-		return -1
-	}
-	return idx
-}
-
-func parseDiscInfo(output string, driveIdx int) DiscInfo {
-	lines := strings.Split(output, "\n")
-
-	var title string
-	type titleMeta struct {
-		pairs []string
-	}
-	metas := map[string]*titleMeta{}
-
-	for _, line := range lines {
-		// DRV format: DRV:index,visible,enabled,flags,"drive name","disc name","/dev/sr0"
-		// matches[5]=drive name, matches[6]=disc name, matches[7]=device
-		if matches := drvRegex.FindStringSubmatch(line); matches != nil {
-			driveName := matches[5]
-			discName := matches[6]
-			if discName != "" {
-				logger.Debug("parseDiscInfo DRV", "drive", driveName, "disc", discName)
-			}
-			// Only the requested drive's DRV line names this disc; the
-			// enumeration section lists every drive's own disc name.
-			if idx := parseDriveIndex(line); idx == driveIdx {
-				if title == "" && discName != "" && discName != "DVDVolume" && discName != "Blu-ray Disc" {
-					title = discName
-					logger.Info("parseDiscInfo using disc name", "title", title, "drive_index", idx)
-				}
-			}
-			continue
-		}
-		// TINFO:2,28,0,"0" — collect every (code,value) pair per title.
-		if matches := tinfoRegex.FindStringSubmatch(line); matches != nil {
-			idx, code := matches[1], matches[2]
-			meta, ok := metas[idx]
-			if !ok {
-				meta = &titleMeta{}
-				metas[idx] = meta
-			}
-			meta.pairs = append(meta.pairs, code+"="+matches[3])
-		}
-	}
-
-	var hash string
-	if len(metas) > 0 {
-		ids := make([]string, 0, len(metas))
-		for id := range metas {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		var b strings.Builder
-		for _, id := range ids {
-			meta := metas[id]
-			sort.Strings(meta.pairs)
-			b.WriteString(fmt.Sprintf("T%s;%s\n", id, strings.Join(meta.pairs, ";")))
-		}
-		sum := sha256.Sum256([]byte(b.String()))
-		hash = hex.EncodeToString(sum[:])
-	}
-
-	return DiscInfo{
-		Title: title,
-		Hash:  hash,
-	}
-}
 
 // titleAddedRegex matches MSG:3028 title-added lines.
 // Example: MSG:3028,0,3,"Title #1 was added (18 cell(s), 2:10:16)",...

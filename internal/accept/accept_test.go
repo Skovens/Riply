@@ -83,7 +83,7 @@ func TestAcceptTVOverrideMatrix(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			sess := ripressession.New(1, "", "TEST DISC", "hash-1", ripDir, 0, nil, nil)
+			sess := ripressession.New(1, "", "TEST DISC", ripDir, 0, nil, nil)
 			sess.SetMatch(tc.match)
 			sess.SetDecision(placement.Decision{Kind: placement.Movie, Season: tc.sessionSeason, Episode: tc.sessionEpi}, nil)
 
@@ -139,9 +139,6 @@ func TestAcceptTVOverrideMatrix(t *testing.T) {
 			if e.Source != "rip" {
 				t.Errorf("entry source = %q, want rip", e.Source)
 			}
-			if e.DiscHash != "hash-1" {
-				t.Errorf("entry disc_hash = %q, want hash-1", e.DiscHash)
-			}
 		})
 	}
 }
@@ -160,7 +157,7 @@ func TestEntryPathsAreAbsolute(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sess := ripressession.New(1, "", "RELATIVE RIP", "", ripDir, 0, nil, nil)
+	sess := ripressession.New(1, "", "RELATIVE RIP", ripDir, 0, nil, nil)
 	sess.SetMatch(&naming.Result{Provider: "tmdb", Title: "Relative Rip", Year: 2001})
 	if _, err := c.Execute(sess, Signals{}, Dirs{
 		MoviesDir: filepath.Join("movies", "Relative Rip (2001)"),
@@ -195,7 +192,7 @@ func TestAcceptMoveFailureRecordsNothing(t *testing.T) {
 	ripDir := filepath.Join(t.TempDir(), "ripout")
 	// No files in ripDir: move.Move has nothing to move and must fail.
 
-	sess := ripressession.New(1, "", "TEST DISC", "", ripDir, 0, nil, nil)
+	sess := ripressession.New(1, "", "TEST DISC", ripDir, 0, nil, nil)
 	sess.SetMatch(&naming.Result{Provider: "tmdb", Title: "Solo Movie", Year: 2021})
 	sess.SetDecision(placement.Decision{Kind: placement.Movie}, nil)
 	_, err := c.Execute(sess, Signals{}, Dirs{MoviesDir: t.TempDir(), TVDir: t.TempDir()})

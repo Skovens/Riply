@@ -15,7 +15,7 @@ import (
 // naming match, ready for Execute.
 func newTransferSession(t *testing.T, moviesDir, ripDir string) (*ripressession.Session, *naming.Result) {
 	t.Helper()
-	sess := ripressession.New(1, "", "TEST DISC", "", ripDir, 0, nil, nil)
+	sess := ripressession.New(1, "", "TEST DISC", ripDir, 0, nil, nil)
 	sess.MarkComplete()
 	match := &naming.Result{Provider: "tmdb", Title: "Solo Movie", Year: 2021}
 	sess.SetMatch(match)
@@ -159,6 +159,6 @@ func TestResolveCollisionDecline(t *testing.T) {
 // cancel-and-rollback contract is pinned in internal/move.
 func TestCancelTransferNoInFlight(t *testing.T) {
 	c, _ := newCoordinator(t)
-	sess := ripressession.New(1, "", "TEST DISC", "", t.TempDir(), 0, nil, nil)
+	sess := ripressession.New(1, "", "TEST DISC", t.TempDir(), 0, nil, nil)
 	c.CancelTransfer(sess) // must not panic
 }
