@@ -10,3 +10,5 @@ Two concurrent `makemkvcon info` runs can cross-read each other's disc: with dis
 ## Consequences
 
 An info probe may wait for another drive's probe to finish (logged at Info when the wait exceeds 500 ms); a probe running while another drive's rip is in flight is still concurrent and was not observed to misbehave.
+
+Later evidence (2026-12-16, real hardware): two `mkv` runs started a minute apart (CHRONICLES_OF_RIDDICK on disc:1, SERENITY on disc:0) both analysed and wrote concurrently — the later starter's files grew while the earlier's analysis ran. The earlier starter spent its first minutes in analysis with zero bytes, which reads as slow title analysis, not a wedged instance. Concurrent rips remain the design; the single-instance claim above is upheld for info-class runs only.
