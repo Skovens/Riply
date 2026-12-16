@@ -3,6 +3,7 @@ package ripcycle
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"riply/internal/logger"
 	"riply/internal/naming"
@@ -65,7 +66,7 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 			c.sse.Publish(sse.Event{
 				Type:    "naming_failed",
 				Drive:   drivePath,
-				Message: fmt.Sprintf("Auto-naming failed: %v", err),
+				Message: fmt.Sprintf("Auto-naming failed: %v%s", err, c.coverageSuffix(mediaType)),
 				Views:   []string{"main"},
 			})
 		}
@@ -77,14 +78,18 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 			c.sse.Publish(sse.Event{
 				Type:    "naming_failed",
 				Drive:   drivePath,
-				Message: "Auto-naming: no metadata match found",
+				Message: fmt.Sprintf("Auto-naming: no metadata match found%s", c.coverageSuffix(mediaType)),
 				Views:   []string{"main"},
 			})
 		}
 		return nil
 	}
 
-	m := results[0]
+	// The provider's top hit is its relevance opinion, not ours: the
+	// adoption rule prefers a title the disc label accounts for tightly
+	// (a junk title sharing one token scores low). Manual search never
+	// ranks — the user picks from the full list.
+	m, _ := naming.PickBest(results, cleanName)
 	if sess != nil {
 		sess.AdoptMatchIfUnnamed(m)
 	} else {
@@ -110,12 +115,34 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 	return &m
 }
 
-// searchPasses runs the provider passes for one suggestion: a classified
+// searchPasses runs the provider passes for one suggestion: the Query
+// ladder derived from the disc label, walked per provider. A classified
 // media type runs exactly that type's order; unclassified runs the auto
-// path (movie pass first, TV pass immediately on shortfall).
+// path (movie pass first, TV pass immediately on shortfall). The disc
+// label is marketing text — the ladder is what turns it into findable
+// queries; a manual search never comes through here.
 func (c *Cycle) searchPasses(ctx context.Context, cleanName, mediaType string) ([]naming.Result, error) {
-	if mediaType == "" {
-		return c.namer.SearchAuto(ctx, cleanName)
+	mt, _ := naming.MediaTypeOf(mediaType)
+	return c.namer.SearchDisc(ctx, cleanName, mt)
+}
+
+// coverageSuffix renders who will run the search and who was skipped, for
+// the naming events: " (searching OMDb; skipped: tmdb (no API key))" —
+// parenthesised, or empty when nothing is skipped or the namer cannot
+// report. The unlabeled media type reads the movie order, the auto path's
+// first leg.
+func (c *Cycle) coverageSuffix(mediaType string) string {
+	mt, _ := naming.MediaTypeOf(mediaType)
+	running, skipped := c.namer.Coverage(mt)
+	if len(skipped) == 0 {
+		return ""
 	}
-	return c.namer.Search(ctx, cleanName, naming.MediaType(mediaType))
+	parts := make([]string, 0, len(running)+len(skipped))
+	if len(running) > 0 {
+		parts = append(parts, "searching "+strings.Join(running, ", "))
+	}
+	for _, s := range skipped {
+		parts = append(parts, "skipped: "+s.Name+" ("+s.Reason+")")
+	}
+	return " (" + strings.Join(parts, "; ") + ")"
 }
