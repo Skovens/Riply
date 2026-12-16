@@ -9,6 +9,7 @@ import (
 	"riply/internal/naming"
 	"riply/internal/placement"
 	rs "riply/internal/ripressession"
+	"riply/internal/sse"
 )
 
 // RipRow is one /api/rips entry: the session snapshot inlines unchanged,
@@ -65,6 +66,11 @@ type ActiveRip struct {
 	Poster   string `json:"poster,omitempty"`
 	Provider string `json:"provider,omitempty"`
 	ExtID    string `json:"ext_id,omitempty"`
+	// Progress is the session's latest rip progress, snapshot-carried
+	// (ADR-0023): a page reload rebuilds every drive card's bar from it
+	// instead of waiting for the next progress event. Set only while the
+	// rip is actually ripping.
+	Progress *sse.Progress `json:"progress,omitempty"`
 }
 
 // DriveRow decorates a drive with its naming match and library positions —
@@ -217,6 +223,9 @@ func (c *Cycle) View(ctx context.Context) View {
 			a.Poster = snap.Match.Poster
 			a.Provider = snap.Match.Provider
 			a.ExtID = snap.Match.MatchID()
+		}
+		if st == rs.StateRipping {
+			a.Progress = snap.Progress
 		}
 		active[s.DrivePath] = a
 	}

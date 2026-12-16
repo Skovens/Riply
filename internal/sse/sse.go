@@ -42,9 +42,11 @@ type Progress struct {
 	TotalBytes     int64   `json:"total_bytes,omitempty"`     // bytes written so far; lets the client estimate remaining time
 	EstimatedTotal int64   `json:"estimated_total,omitempty"` // estimated total bytes to write; more accurate than total/pct
 	Phase          string  `json:"phase,omitempty"`
-	TitleIndex     int     `json:"title_index,omitempty"` // N3: MSG:5017 index of the last saved title
-	TitleTotal     int     `json:"title_total,omitempty"` // N3: total titles in this rip
-	RipPhase       string  `json:"rip_phase,omitempty"`   // "scanning" | "saving" | "complete"
+	TitleIndex     int     `json:"title_index,omitempty"`   // N3: MSG:5017 index of the last saved title
+	TitleTotal     int     `json:"title_total,omitempty"`   // N3: total titles in this rip
+	RipPhase       string  `json:"rip_phase,omitempty"`     // "preparing" | "analyzing" | "saving"
+	Detail         string  `json:"detail,omitempty"`        // preparing sub-state hint, e.g. "waiting_info"
+	PhaseStarted   int64   `json:"phase_started,omitempty"` // unix seconds when the current rip phase began (ADR-0023)
 }
 
 // Subscriber represents an SSE client connection.

@@ -14,6 +14,40 @@ const drive = (over = {}) => ({
   autorip_enabled: false, ...over,
 });
 
+// ADR-0023 stage lines: the renderer owns the copy per server-declared
+// RipPhase. Preparing/Analyzing hold the bar indeterminate; the elapsed
+// time derives from the server's phase_started.
+test('stage lines: preparing, waiting, analyzing, saving', () => {
+  const card = (p) => renderDrives({
+    ...base,
+    drives: [drive({ state: 'ripping' })],
+    progress: { '/dev/sr0': p },
+  });
+
+  // Preparing with a phase start: named stage + elapsed, indeterminate bar.
+  let html = card({ rip_phase: 'preparing', phase_started: Math.floor(Date.now() / 1000) - 12 });
+  assert.ok(/Preparing… 1[23]s/.test(html), 'preparing stage line with elapsed seconds');
+  assert.ok(html.includes('indeterminate'), 'preparing bar is indeterminate');
+
+  // Preparing queued behind another drive's info run: the honest sentence.
+  html = card({ rip_phase: 'preparing', detail: 'waiting_info', phase_started: Math.floor(Date.now() / 1000) - 60 });
+  assert.ok(html.includes('Waiting for disc info — another disc is being read'), 'waiting sentence');
+  assert.ok(html.includes('indeterminate'));
+
+  // Analyzing: named stage + elapsed.
+  html = card({ rip_phase: 'analyzing', phase_started: Math.floor(Date.now() / 1000) - 92 });
+  assert.ok(html.includes('Analyzing disc…'), 'analyzing stage line');
+  assert.ok(/1m 3[23]s/.test(html), 'elapsed minutes shown');
+  assert.ok(html.includes('indeterminate'));
+
+  // Saving: real percent bar, saving copy — no indeterminate.
+  html = card({ rip_phase: 'saving', percent: 42.5, speed_mbps: 6.1, total_bytes: 1000, estimated_total: 2000, title_index: 3, title_total: 12 });
+  assert.ok(html.includes('Saving title 3 of 12'));
+  assert.ok(html.includes('43%'));
+  assert.ok(html.includes('width: 42.5%'));
+  assert.ok(!html.includes('indeterminate'), 'saving bar is determinate');
+});
+
 test('queued accept renders the rip-level Undo on the drive card', () => {
   const html = renderDrives({
     ...base,

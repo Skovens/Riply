@@ -141,12 +141,33 @@ func TestOnEventEmitsAndState(t *testing.T) {
 
 	t.Run("rippingPhase flips on saving", func(t *testing.T) {
 		tr := newTracker(0)
-		if p := tr.sample(time.Now(), 0, 0); p.RipPhase != RipScanning {
-			t.Errorf("RipPhase = %q, want %q", p.RipPhase, RipScanning)
+		if p := tr.sample(time.Now(), 0, 0); p.RipPhase != RipAnalyzing {
+			t.Errorf("RipPhase = %q, want %q", p.RipPhase, RipAnalyzing)
 		}
 		tr.onEvent(&robotEvent{status: "saving", title: 2})
 		if p := tr.sample(time.Now(), 0, 0); p.RipPhase != RipSaving {
 			t.Errorf("RipPhase = %q, want %q", p.RipPhase, RipSaving)
+		}
+	})
+
+	// The phase start stamps at the first emit of a phase, stays put within
+	// it and restarts when saving arrives (ADR-0023's elapsed readout).
+	t.Run("phaseStarted stamps and restarts", func(t *testing.T) {
+		tr := newTracker(0)
+		base := time.Unix(1000, 0)
+		if p := tr.sample(base, 0, 0); p.PhaseStarted != base.Unix() {
+			t.Errorf("PhaseStarted = %d, want %d", p.PhaseStarted, base.Unix())
+		}
+		if p := tr.sample(base.Add(30*time.Second), 0, 0); p.PhaseStarted != base.Unix() {
+			t.Errorf("PhaseStarted within phase = %d, want %d", p.PhaseStarted, base.Unix())
+		}
+		tr.onEvent(&robotEvent{status: "saving", title: 2})
+		saveStart := base.Add(60 * time.Second)
+		if p := tr.sample(saveStart, 1, 100); p.PhaseStarted != saveStart.Unix() {
+			t.Errorf("PhaseStarted after saving = %d, want %d", p.PhaseStarted, saveStart.Unix())
+		}
+		if p := tr.sample(saveStart.Add(10*time.Second), 1, 200); p.PhaseStarted != saveStart.Unix() {
+			t.Errorf("PhaseStarted within saving = %d, want %d", p.PhaseStarted, saveStart.Unix())
 		}
 	})
 

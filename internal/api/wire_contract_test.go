@@ -34,6 +34,8 @@ func TestWireContract(t *testing.T) {
 		TitleIndex:     3,
 		TitleTotal:     12,
 		RipPhase:       "saving",
+		Detail:         "waiting_info",
+		PhaseStarted:   1734336000,
 	}
 	event := sse.Event{
 		Type:       "rip_progress",
@@ -47,7 +49,10 @@ func TestWireContract(t *testing.T) {
 
 	// One composite view response with every field the frontend renders.
 	match := naming.Result{Provider: "tmdb", ExtID: "27205", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg"}
-	active := ripcycle.ActiveRip{ID: 12, State: "ripping", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg", Provider: "tmdb", ExtID: "27205"}
+	// Progress rides the active rip so the frontend's reload path is pinned
+	// too (ADR-0023: snapshot-carried progress) — the fixture is a shape,
+	// not a realistic moment.
+	active := ripcycle.ActiveRip{ID: 12, State: "ripping", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg", Provider: "tmdb", ExtID: "27205", Progress: &progress}
 	driveRow := ripcycle.DriveRow{
 		Drive: drive.Drive{
 			Name: "BD-RE", Path: "/dev/sr0", State: "complete",

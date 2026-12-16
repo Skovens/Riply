@@ -257,8 +257,10 @@ echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'`)
 	}
 }
 
-// The consumer must tag early progress events with RipPhase RipScanning and
-// switch to RipSaving once MSG:5014 arrives; a clean close ends the rip.
+// The rip opens with a Preparing event before any makemkvcon run (ADR-0023:
+// the first progress event is the rip's own), tags the MakeMKV-driven events
+// with RipAnalyzing, and switches to RipSaving once MSG:5014 arrives; a clean
+// close ends the rip.
 func TestRipPipelineRipPhase(t *testing.T) {
 	script := writeFakeMakemkv(t, `out="$6"
 echo 'PRGT:3120,0,"Scanning contents"'
@@ -271,22 +273,106 @@ echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
 `)
 	m, _ := NewMakeMKV(script)
 	outDir := filepath.Join(t.TempDir(), "out")
-	var sawScanning, sawSaving bool
+	var events []Event
 	for ev := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
+		events = append(events, ev)
+	}
+	if len(events) == 0 {
+		t.Fatal("no events")
+	}
+	first, ok := events[0].(Progress)
+	if !ok {
+		t.Fatalf("first event = %T, want Progress", events[0])
+	}
+	if first.RipPhase != RipPreparing || first.Detail != "" || first.PhaseStarted == 0 {
+		t.Errorf("first event = %+v, want preparing with a phase start and no detail", first)
+	}
+	var sawAnalyzing, sawSaving bool
+	for _, ev := range events {
 		if p, ok := ev.(Progress); ok {
-			if p.RipPhase == RipScanning {
-				sawScanning = true
+			if p.RipPhase == RipAnalyzing {
+				sawAnalyzing = true
 			}
 			if p.RipPhase == RipSaving {
 				sawSaving = true
 			}
 		}
 	}
-	if !sawScanning {
-		t.Error("expected at least one ripping event with RipPhase=scanning")
+	if !sawAnalyzing {
+		t.Error("expected at least one event with RipPhase=analyzing")
 	}
 	if !sawSaving {
-		t.Error("expected at least one ripping event with RipPhase=saving")
+		t.Error("expected at least one event with RipPhase=saving")
+	}
+}
+
+// A drive-index resolution that queues behind another info-class run
+// (simulated by a slow enumeration) is reported honestly: a preparing event
+// with the waiting detail, then a preparing event without it once the
+// resolution lands (ADR-0018 / ADR-0023).
+func TestRipPipelinePreparingWaitsForInfo(t *testing.T) {
+	oldHint := resolveWaitHint
+	resolveWaitHint = 100 * time.Millisecond
+	t.Cleanup(func() { resolveWaitHint = oldHint })
+
+	script := filepath.Join(t.TempDir(), "fake-makemkvcon")
+	body := `case "$3" in
+  disc:0) echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'; exit 0;;
+  disc:9999) sleep 0.4; echo 'DRV:0,2,999,1,"Fake Drive","X","/dev/sr0"'; exit 0;;
+esac
+out="$6"
+echo 'PRGT:3120,0,"Scanning contents"'
+echo 'MSG:5014,0,2,"Saving 2 titles into directory x"'
+head -c 500 /dev/zero > "$out/title_t00.mkv"
+echo 'MSG:5004,0,2,"2 titles saved, 0 failed"'
+`
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := NewMakeMKV(script)
+	outDir := filepath.Join(t.TempDir(), "out")
+	var sawWaiting, sawCleared bool
+	for ev := range m.Rip(context.Background(), "/dev/sr0", outDir, 0) {
+		p, ok := ev.(Progress)
+		if !ok || p.RipPhase != RipPreparing {
+			continue
+		}
+		if p.Detail == DetailWaitingInfo {
+			sawWaiting = true
+		} else if sawWaiting {
+			sawCleared = true
+		}
+	}
+	if !sawWaiting {
+		t.Error("expected a preparing event with the waiting detail during the slow enumeration")
+	}
+	if !sawCleared {
+		t.Error("expected the waiting detail to clear once the resolution landed")
+	}
+}
+
+// A spawned makemkvcon that never emits a single line fails visibly instead
+// of hanging the rip invisibly forever (the wedged-instance failure mode,
+// ADR-0018).
+func TestRipPipelineStartSilence(t *testing.T) {
+	oldSilence, oldTick, oldProbe := startSilenceTimeout, sampleInterval, probeTimeout
+	startSilenceTimeout = 150 * time.Millisecond
+	sampleInterval = 40 * time.Millisecond
+	probeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { startSilenceTimeout, sampleInterval, probeTimeout = oldSilence, oldTick, oldProbe })
+
+	script := writeFakeMakemkv(t, `sleep 5`)
+	m, _ := NewMakeMKV(script)
+	var last Event
+	for ev := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
+		last = ev
+	}
+	f, ok := last.(Failed)
+	if !ok {
+		t.Fatalf("last event = %T, want Failed", last)
+	}
+	if !strings.Contains(f.Message, "no output") {
+		t.Errorf("message = %q, want a no-output failure", f.Message)
 	}
 }
 
@@ -748,11 +834,13 @@ echo 'MSG:5004,1,0,"1 title saved, 0 failed"'`)
 	// the 1s ticker fires emit — giving predictable byte-driven samples.
 	const mediaBytes = int64(12 << 20)
 
+	// Preparing is the rip's own opener (ADR-0023), not a byte-driven
+	// sample — it carries no estimate and is not part of these assertions.
 	var rippingEvents []Progress
 	var last Event
 	for ev := range m.Rip(context.Background(), "/dev/sr0", outDir, mediaBytes) {
 		last = ev
-		if p, ok := ev.(Progress); ok {
+		if p, ok := ev.(Progress); ok && p.RipPhase != RipPreparing {
 			rippingEvents = append(rippingEvents, p)
 		}
 	}

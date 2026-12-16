@@ -178,7 +178,7 @@ export function mountUI(root, store) {
     for (const [path, p] of Object.entries(state.progress)) {
       const fill = document.getElementById(`progress-${path}`);
       const speed = document.getElementById(`speed-${path}`);
-      if (fill && p.rip_phase !== 'scanning') fill.style.width = `${p.percent}%`;
+      if (fill && p.rip_phase !== 'preparing' && p.rip_phase !== 'analyzing') fill.style.width = `${p.percent}%`;
       if (speed) speed.textContent = formatProgress(p);
     }
   }

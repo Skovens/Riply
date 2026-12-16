@@ -23,7 +23,9 @@ import (
 // It is used by both the manual StartRip command and the autorip attempt.
 func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error) {
 	// Reject non-ready drives before doing any work. This check must not sit
-	// behind a makemkvcon probe: that probe retries for up to ~54s.
+	// behind a makemkvcon probe: an IsAvailable re-probe can block the
+	// handler for up to one probeTimeout, and the drive state is already
+	// the authority here.
 	d, ok := c.scanner.Snapshot(drivePath)
 	if !ok || d.State != drive.StateReady {
 		return nil, ErrNoDiscReady
@@ -147,6 +149,7 @@ func (c *Cycle) runRip(ripCtx context.Context, session *ripressession.Session, d
 			logger.Debug("Rip progress", "phase", e.Phase, "percent", fmt.Sprintf("%.1f", e.Percent), "title_index", e.TitleIndex, "title_total", e.TitleTotal)
 			c.sse.Publish(sse.Event{
 				Type:     "rip_progress",
+				RipID:    session.ID,
 				Drive:    drivePath,
 				Message:  msg,
 				Progress: p,
@@ -303,9 +306,14 @@ func (c *Cycle) completeRip(session *ripressession.Session, drivePath, outDir, d
 // rip.Progress is threaded in one place.
 func progressPayload(e rip.Progress) (*sse.Progress, string) {
 	msg := fmt.Sprintf("Ripping: %.0f%%", e.Percent)
-	if e.RipPhase == rip.RipScanning {
-		msg = fmt.Sprintf("Scanning disc: %s", e.Phase)
-	} else {
+	switch {
+	case e.RipPhase == rip.RipPreparing && e.Detail == rip.DetailWaitingInfo:
+		msg = "Waiting for disc info"
+	case e.RipPhase == rip.RipPreparing:
+		msg = "Preparing to rip"
+	case e.RipPhase == rip.RipAnalyzing:
+		msg = "Analyzing disc"
+	default:
 		if e.Phase != "" {
 			msg = fmt.Sprintf("%s: %.0f%%", e.Phase, e.Percent)
 		}
@@ -323,6 +331,8 @@ func progressPayload(e rip.Progress) (*sse.Progress, string) {
 		TitleIndex:     e.TitleIndex,
 		TitleTotal:     e.TitleTotal,
 		RipPhase:       string(e.RipPhase),
+		Detail:         e.Detail,
+		PhaseStarted:   e.PhaseStarted,
 	}, msg
 }
 
