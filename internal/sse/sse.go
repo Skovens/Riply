@@ -15,6 +15,7 @@ type Event struct {
 	TitleIndex int       `json:"title_index,omitempty"`
 	TitleName  string    `json:"title_name,omitempty"` // non-empty: a per-title Collision hold parked
 	Message    string    `json:"message,omitempty"`
+	Views      []string  `json:"views,omitempty"`    // ADR-0022: the views this event invalidates; the Store refetches what an event names
 	Progress   *Progress `json:"progress,omitempty"` // for rip/transfer progress events
 }
 

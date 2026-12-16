@@ -4,36 +4,39 @@
 // publishes (internal/sse.Event) must have a row here or be an overlay/lifecycle
 // type handled in the store — an unlisted type is a silent no-op.
 //
+// Since ADR-0022 the invalidation travels on the event itself (Event.Views):
+// the publisher declares the views it invalidated and the Store refetches
+// whatever an event names. This table keeps only the display decision.
+//
 // Row shape:
 //   toast          toast level for event.message ('info'|'success'|'warning'|'error')
-//   refresh        view names to refetch (resolved by the transport
-//                  adapter's view-path map, adapters/sse.js VIEW_PATHS)
 //   clearProgress  delete the event drive's live rip progress overlay
 //   transferDelete delete the event rip's Transfer overlay
 //   librarySettle  clear the scan-busy flag (library_* events settle it)
+//   {}             a declared decision: silent, refetch comes from the event's views
 
 export const POLICY = {
-  drive_ready:         { toast: 'info',    refresh: ['main'], clearProgress: true },
-  drive_loading:       { toast: 'info',    refresh: ['main'] },
-  drive_ejected:       { toast: 'info',    refresh: ['main'], clearProgress: true },
-  drive_accepted:      { toast: 'success', refresh: ['main'] },
+  drive_ready:         { toast: 'info',    clearProgress: true },
+  drive_loading:       { toast: 'info' },
+  drive_ejected:       { toast: 'info',    clearProgress: true },
+  drive_accepted:      { toast: 'success' },
   rip_duplicate:       { toast: 'warning' },
   naming_started:      { toast: 'info' },
-  naming_match:        { toast: 'success', refresh: ['main'] },
-  naming_failed:       { toast: 'warning', refresh: ['main'] },
-  rip_complete:        { toast: 'success', refresh: ['main'], clearProgress: true },
-  rip_failed:          { toast: 'error',   refresh: ['main'], clearProgress: true },
-  rip_cancelled:       { toast: 'info',    refresh: ['main'], clearProgress: true },
-  rip_started:         { refresh: ['main'] },
-  accept_collision:    { toast: 'info',    refresh: ['main'] },
-  accept_queued:       { refresh: ['main'] },
-  accept_undone:       { refresh: ['main'] },
-  library_scanned:     { toast: 'success', refresh: ['library'], librarySettle: true },
-  library_scan_failed: { toast: 'error',   refresh: ['library'], librarySettle: true },
-  library_reset:       { toast: 'info',    refresh: ['library'], librarySettle: true },
+  naming_match:        { toast: 'success' },
+  naming_failed:       { toast: 'warning' },
+  rip_complete:        { toast: 'success', clearProgress: true },
+  rip_failed:          { toast: 'error',   clearProgress: true },
+  rip_cancelled:       { toast: 'info',    clearProgress: true },
+  rip_started:         {},
+  accept_collision:    { toast: 'info' },
+  accept_queued:       {},
+  accept_undone:       {},
+  library_scanned:     { toast: 'success', librarySettle: true },
+  library_scan_failed: { toast: 'error',   librarySettle: true },
+  library_reset:       { toast: 'info',    librarySettle: true },
   // Transfer bookkeeping keyed on rip_id, not drive:
-  rip_accepted:        { toast: 'success', refresh: ['main', 'library'], transferDelete: true },
-  transfer_canceled:   { toast: 'info',    refresh: ['main'], transferDelete: true },
+  rip_accepted:        { toast: 'success', transferDelete: true },
+  transfer_canceled:   { toast: 'info',    transferDelete: true },
 };
 
 // Overlay events: state mutations without toast or refresh. The server sends

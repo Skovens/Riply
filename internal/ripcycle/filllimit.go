@@ -56,6 +56,7 @@ func (c *Cycle) checkTempFillLimit(drivePath string, discSize int64) error {
 		Type:    "rip_failed",
 		Drive:   drivePath,
 		Message: fmt.Sprintf("Rip blocked: temp volume would exceed %d%% fill limit (%d%% projected)", snap.TempFillLimit, projected),
+		Views:   []string{"main"},
 	})
 	return fmt.Errorf("temp dir would exceed %d%% fill limit (%d%% projected with this disc)", snap.TempFillLimit, projected)
 }
@@ -82,6 +83,7 @@ func (c *Cycle) checkMoveFillLimit(drivePath, moviesDir, ripDir string) error {
 		Type:    "rip_failed",
 		Drive:   drivePath,
 		Message: fmt.Sprintf("Move blocked: destination volume would exceed %d%% fill limit (%d%% projected)", snap.MoveFillLimit, projected),
+		Views:   []string{"main"},
 	})
 	return fmt.Errorf("destination would exceed %d%% fill limit (%d%% projected)", snap.MoveFillLimit, projected)
 }

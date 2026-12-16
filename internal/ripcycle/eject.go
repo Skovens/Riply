@@ -71,6 +71,7 @@ func (c *Cycle) ejectDrive(ctx context.Context, drivePath string) error {
 		Type:    "drive_ejected",
 		Drive:   drivePath,
 		Message: "Disc ejected",
+		Views:   []string{"main"},
 	})
 
 	return nil
@@ -110,6 +111,7 @@ func (c *Cycle) setName(drivePath string, match naming.Result) (Reply, error) {
 		Type:    "naming_match",
 		Drive:   drivePath,
 		Message: fmt.Sprintf("Name set: %s", match.Title),
+		Views:   []string{"main"},
 	})
 	logger.Info("Manual name set", "drive", drivePath, "name", match.Title)
 	return Done{}, nil
@@ -205,6 +207,7 @@ func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error)
 		Type:    "drive_accepted",
 		Drive:   drivePath,
 		Message: fmt.Sprintf("Name accepted: %s", res.Title),
+		Views:   []string{"main"},
 	})
 	logger.Info("Drive accept", "drive", drivePath, "title", res.Title)
 	return Accepted{Title: res.Title}, nil
@@ -221,6 +224,7 @@ func (c *Cycle) undoDriveAccept(drivePath string) (Reply, error) {
 		Type:    "accept_undone",
 		Drive:   drivePath,
 		Message: "Name accept cancelled",
+		Views:   []string{"main"},
 	})
 	logger.Info("Drive undo-accept", "drive", drivePath)
 	return Done{}, nil
@@ -287,6 +291,7 @@ func (c *Cycle) resolveCollision(id int, override bool) (Reply, error) {
 			RipID:   id,
 			Drive:   session.DrivePath,
 			Message: "Collision declined — nothing moved",
+			Views:   []string{"main"},
 		})
 		return Declined{}, nil
 	}

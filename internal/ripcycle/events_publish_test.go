@@ -40,6 +40,9 @@ func TestStartRipPublishesRipStarted(t *testing.T) {
 	if ev.Drive != "/dev/sr0" || ev.RipID != id {
 		t.Errorf("rip_started = %+v, want drive /dev/sr0 rip %d", ev, id)
 	}
+	if len(ev.Views) != 1 || ev.Views[0] != "main" {
+		t.Errorf("rip_started views = %v, want [main]", ev.Views)
+	}
 
 	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
 		t.Fatalf("rip goroutine did not exit: %v", err)

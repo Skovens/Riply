@@ -110,6 +110,7 @@ func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) Result {
 				RipID:   sess.ID,
 				Drive:   sess.DrivePath,
 				Message: "Queued accept updated",
+				Views:   []string{"main"},
 			})
 		}
 		return Queued{Updated: true}
@@ -126,6 +127,7 @@ func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) Result {
 			RipID:   sess.ID,
 			Drive:   sess.DrivePath,
 			Message: "Accept queued — will run when the rip completes",
+			Views:   []string{"main"},
 		})
 		return Queued{Updated: false}
 	}
@@ -339,6 +341,7 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 		RipID:   sess.ID,
 		Drive:   sess.DrivePath,
 		Message: fmt.Sprintf("Moved to %s", result.Destination),
+		Views:   []string{"main", "library"},
 	})
 	c.afterAccept(sess.DrivePath, sess.DiscName)
 
@@ -561,6 +564,7 @@ func (c *Coordinator) UndoQueued(sess *rs.Session) error {
 		RipID:   sess.ID,
 		Drive:   sess.DrivePath,
 		Message: "Queued accept cancelled",
+		Views:   []string{"main"},
 	})
 	return nil
 }
@@ -637,6 +641,7 @@ func (c *Coordinator) triageCanceled(sess *rs.Session, err error) bool {
 		RipID:   sess.ID,
 		Drive:   sess.DrivePath,
 		Message: "Transfer canceled — destination file(s) cleaned up",
+		Views:   []string{"main"},
 	})
 	return true
 }
@@ -657,6 +662,7 @@ func (c *Coordinator) holdCollision(sess *rs.Session, h rs.Hold) error {
 		TitleIndex: h.TitleIndex,
 		TitleName:  h.TitleName,
 		Message:    "Destination file(s) already exist — override?",
+		Views:      []string{"main"},
 	})
 	return nil
 }

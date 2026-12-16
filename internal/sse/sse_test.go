@@ -1,6 +1,7 @@
 package sse
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -16,7 +17,9 @@ func TestPublishReachesSubscribers(t *testing.T) {
 	for i, sub := range []*Subscriber{a, b} {
 		select {
 		case got := <-sub.Chan():
-			if got != want {
+			// Event carries a slice (Views, ADR-0022): compare with
+			// DeepEqual; == no longer compiles on the struct.
+			if !reflect.DeepEqual(got, want) {
 				t.Errorf("subscriber %d got %+v, want %+v", i, got, want)
 			}
 		case <-time.After(time.Second):

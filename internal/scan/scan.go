@@ -95,6 +95,7 @@ func (e *Engine) Start(moviesDir, tvDir string) error {
 			e.publish(sse.Event{
 				Type:    "library_scan_failed",
 				Message: fmt.Sprintf("Library scan failed: %v", err),
+				Views:   []string{"library"},
 			})
 			return
 		}
@@ -102,6 +103,7 @@ func (e *Engine) Start(moviesDir, tvDir string) error {
 		e.publish(sse.Event{
 			Type:    "library_scanned",
 			Message: fmt.Sprintf("Scanned %d files: %d added, %d updated, %d missing", res.Added+res.Updated, res.Added, res.Updated, res.Missing),
+			Views:   []string{"library"},
 		})
 	}()
 	return nil
@@ -121,7 +123,7 @@ func (e *Engine) Reset(ctx context.Context) error {
 		return err
 	}
 	logger.Info("Library database reset")
-	e.publish(sse.Event{Type: "library_reset", Message: "Library database reset"})
+	e.publish(sse.Event{Type: "library_reset", Message: "Library database reset", Views: []string{"library"}})
 	return nil
 }
 
