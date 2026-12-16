@@ -215,6 +215,13 @@ func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error)
 func (c *Cycle) undoDriveAccept(drivePath string) (Reply, error) {
 	c.positions.ClearAccept(drivePath)
 
+	// The naming position's accepted state is a UI-visible fact: the card
+	// returns to the Accept affordance only through this event (ADR-0021).
+	c.sse.Publish(sse.Event{
+		Type:    "accept_undone",
+		Drive:   drivePath,
+		Message: "Name accept cancelled",
+	})
 	logger.Info("Drive undo-accept", "drive", drivePath)
 	return Done{}, nil
 }
@@ -273,6 +280,14 @@ func (c *Cycle) resolveCollision(id int, override bool) (Reply, error) {
 	// The declined override is an arm of the reply (ADR-0017), not a nil
 	// inside a typed sum.
 	if result == nil {
+		// A declined hold parks nothing and moves nothing; the row returns
+		// to pending only through this event (ADR-0021).
+		c.sse.Publish(sse.Event{
+			Type:    "accept_undone",
+			RipID:   id,
+			Drive:   session.DrivePath,
+			Message: "Collision declined — nothing moved",
+		})
 		return Declined{}, nil
 	}
 	return Moved{Result: result}, nil

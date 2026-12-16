@@ -20,16 +20,19 @@ export const POLICY = {
   rip_duplicate:       { toast: 'warning' },
   naming_started:      { toast: 'info' },
   naming_match:        { toast: 'success', refresh: ['main'] },
-  naming_failed:       { toast: 'warning' },
+  naming_failed:       { toast: 'warning', refresh: ['main'] },
   rip_complete:        { toast: 'success', refresh: ['main'], clearProgress: true },
   rip_failed:          { toast: 'error',   refresh: ['main'], clearProgress: true },
   rip_cancelled:       { toast: 'info',    refresh: ['main'], clearProgress: true },
+  rip_started:         { refresh: ['main'] },
   accept_collision:    { toast: 'info',    refresh: ['main'] },
+  accept_queued:       { refresh: ['main'] },
+  accept_undone:       { refresh: ['main'] },
   library_scanned:     { toast: 'success', refresh: ['library'], librarySettle: true },
   library_scan_failed: { toast: 'error',   refresh: ['library'], librarySettle: true },
   library_reset:       { toast: 'info',    refresh: ['library'], librarySettle: true },
   // Transfer bookkeeping keyed on rip_id, not drive:
-  rip_accepted:        { toast: 'success', refresh: ['main'], transferDelete: true },
+  rip_accepted:        { toast: 'success', refresh: ['main', 'library'], transferDelete: true },
   transfer_canceled:   { toast: 'info',    refresh: ['main'], transferDelete: true },
 };
 

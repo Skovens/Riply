@@ -112,6 +112,18 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 		c.runRip(ripCtx, session, drivePath, outDir, discName, ripCounter, done)
 	}()
 
+	// The start is a UI-visible state change: the drive card flips to
+	// ripping and the rip row appears only through this event — every path
+	// into this spine (manual StartRip, autorip) publishes it (ADR-0021).
+	// Without it the first progress overlays patch a card that still
+	// reads Ready, and the row never exists until an unrelated refetch.
+	c.sse.Publish(sse.Event{
+		Type:    "rip_started",
+		RipID:   session.ID,
+		Drive:   drivePath,
+		Message: "Rip started",
+	})
+
 	return session, nil
 }
 

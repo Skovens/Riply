@@ -308,9 +308,9 @@ test('command failure with a collision body toasts info and refetches main', () 
   assert.ok(lastFetch(effects, 'main'), 'collision refetches main');
 });
 
-// the undo commands publish no SSE event server-side; the reply itself must
-// own the refetch or the card/row keeps the cancelled accept forever
-test('undo-accept success refetches main so the card returns to Accept', () => {
+// ADR-0021: the server owns refresh. The undo reply carries no refetch —
+// the accept_undone event drives it, as do rip_started and accept_queued.
+test('undo reply no longer refetches; the new event rows do', () => {
   const { store, effects } = setup();
   store.start();
   const f = lastFetch(effects, 'main');
@@ -320,13 +320,18 @@ test('undo-accept success refetches main so the card returns to Accept', () => {
   const send = effects[effects.length - 1];
   const base = effects.length;
   store.commandResult(send.key, true, {});
-  assert.ok(lastFetchSince(effects, 'main', base), 'undo reply refetches main');
+  assert.ok(!lastFetchSince(effects, 'main', base), 'undo reply no longer refetches');
 
-  store.dispatch('rip.undo', { ripId: 12 });
-  const send2 = effects[effects.length - 1];
-  const base2 = effects.length;
-  store.commandResult(send2.key, true, {});
-  assert.ok(lastFetchSince(effects, 'main', base2), 'rip undo reply refetches main');
+  const evBase = effects.length;
+  store.event({ type: 'accept_undone', drive: '/dev/sr0' });
+  assert.ok(lastFetchSince(effects, 'main', base), 'accept_undone refetches main');
+  assert.ok(!effects.slice(evBase).some(e => e.kind === 'toast'), 'accept_undone is a silent row');
+
+  store.event({ type: 'rip_started', drive: '/dev/sr0', rip_id: 12 });
+  assert.ok(lastFetchSince(effects, 'main', base), 'rip_started refetches main');
+
+  store.event({ type: 'accept_queued', rip_id: 12, drive: '/dev/sr0' });
+  assert.ok(lastFetchSince(effects, 'main', base), 'accept_queued refetches main');
 });
 
 test('heartbeat refreshes the status view; makemkv flip toasts once', () => {
