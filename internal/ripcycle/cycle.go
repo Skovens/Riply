@@ -54,6 +54,10 @@ type Deps struct {
 	Lib     *library.Store
 	SSE     *sse.Manager
 	Metrics *metrics.Metrics
+	// Activity is the MakeMKV activity source (ADR-0026): the View seeds
+	// each drive card's activity line from it. Nil-guarded — a nil tracker
+	// just leaves every card's line empty.
+	Activity rip.ActivityTracker
 }
 
 // Snapshot is the point-in-time config read ripcycle makes per decision.
@@ -67,13 +71,14 @@ type Snapshot struct {
 
 // Cycle owns the rip lifecycle behind the three entry points.
 type Cycle struct {
-	cfg     func() Snapshot
-	scanner *drive.Scanner
-	ripper  rip.Ripper
-	namer   *naming.Chain
-	sse     *sse.Manager
-	metrics *metrics.Metrics
-	lib     *library.Store
+	cfg      func() Snapshot
+	scanner  *drive.Scanner
+	ripper   rip.Ripper
+	namer    *naming.Chain
+	sse      *sse.Manager
+	metrics  *metrics.Metrics
+	lib      *library.Store
+	activity rip.ActivityTracker // MakeMKV activity (ADR-0026); may be nil
 
 	// accepts owns the Accept (a rip) state machine; constructed and owned
 	// here — the fill-limit policy and the auto-eject hook are ripcycle
@@ -129,6 +134,7 @@ func New(deps Deps) *Cycle {
 		sse:                 deps.SSE,
 		metrics:             deps.Metrics,
 		lib:                 deps.Lib,
+		activity:            deps.Activity,
 		rips:                make(map[int]*ripressession.Session),
 		positions:           newPositions(),
 		lastAutoEjectedDisc: make(map[string]string),

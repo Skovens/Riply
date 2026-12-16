@@ -1,0 +1,15 @@
+# MakeMKV activity is observable; liveness publishes at the process seam
+
+A slow disc load used to be indistinguishable from a hung one: the server published exactly one event (`drive_loading`) on the whole insert path and then silence, because every info-class makemkvcon invocation swallowed its own output through `drainProc` and the unbounded `infoMu` wait was logger-only. MakeMKV activity now exists as its own fact: an activity tracker at the process seam (inside `internal/rip`, beside the raw capture) observes every info-class invocation — the drive-index enumeration and the wait behind another drive's info run — and publishes a closed vocabulary (`state` reading/waiting, `detail`, `started_at`, `holder`) that the drive card renders with its own copy. The availability probe and rip invocations stay out of the activity vocabulary: probes are not attributable to a disc, and the running rip already has the richer Rip-phase channel (ADR-0023), which this deliberately does not re-cover.
+
+## Considered Options
+
+- Snapshot-carried with heartbeat patches (chosen) — the View seeds each drive card's activity from the tracker's snapshot (a page reload rebuilds the line, the ADR-0023 shape), and while a run is active the tracker re-publishes every ~5 s so the elapsed time ticks without any timer in the Store; the line vanishes the moment the run ends.
+- Client-side clock from `started_at` alone — rejected: nothing re-renders between activity transitions, so the seconds freeze exactly when the user is watching; a ticking render loop would break the Store's synchronous, timer-free test contract.
+- Raw MSG passthrough ("last line verbatim") — rejected: unbounded, version-dependent text on the wire leaks makemkvcon's implementation into the renderer, which must never re-derive a server decision; raw lines already live in the logs and `RIPLY_MAKEMKV_LOG`.
+- Publish at each mutation site (ADR-0021's letter) — the tracker publishes from the process seam instead: process liveness is not any one module's state change, and the event still routes through `internal/sse` with a Display policy row like every other type (the wire contract pins it).
+- One activity stream covering rip invocations too — rejected for now: it would re-touch ADR-0023's settled shape for no user-visible gain; the tracker's vocabulary is designed so rips could flow through later without reopening the interface.
+
+## Consequences
+
+The elapsed seconds in the card copy are computed at render time from the server-declared `started_at` (the same rule the rip row uses), so a heartbeat, any other event or a refetch re-ages it; between heartbeats it may briefly lag, never lie. A waiter's card names the holder drive ("Waiting for MakeMKV to free up — /dev/sr0's info run"), which the tracker learns from the run that holds `infoMu` (ADR-0018), not from makemkvcon. The tracker's update feed is best-effort: sends are non-blocking and drop when the consumer lags, because the snapshot the View reads is the source of truth — a dropped heartbeat costs at most 5 s of frozen seconds, never state.

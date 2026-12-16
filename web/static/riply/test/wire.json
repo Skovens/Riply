@@ -1,4 +1,14 @@
 {
+  "activity_event": {
+    "type": "makemkv_activity",
+    "drive": "/dev/sr0",
+    "activity": {
+      "state": "waiting",
+      "detail": "waiting_info",
+      "started_at": 1734336000,
+      "holder": "/dev/sr1"
+    }
+  },
   "event": {
     "type": "rip_progress",
     "drive": "/dev/sr0",
@@ -43,7 +53,8 @@
     "transfer_canceled",
     "accept_collision",
     "accept_queued",
-    "accept_undone"
+    "accept_undone",
+    "makemkv_activity"
   ],
   "view": {
     "drives": [
@@ -99,6 +110,11 @@
               "poster": "http://p/1.jpg"
             }
           ]
+        },
+        "activity": {
+          "state": "reading",
+          "detail": "asking_makemkv",
+          "started_at": 1734336000
         },
         "media_type": "tv",
         "disc_info": {

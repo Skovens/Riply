@@ -31,6 +31,7 @@ function driveCard(st, d, index) {
   const isComplete = d.state === 'complete';
   const isRipping = d.state === 'ripping';
   const activeRip = d.active_rip || null;
+  const act = d.activity || null; // MakeMKV activity (ADR-0026), server-declared
 
   // The card's title line: the server decided (View's DiscInfo disposition —
   // kind, display strings, action). This renderer prints the decision and
@@ -60,7 +61,9 @@ function driveCard(st, d, index) {
         </div>`;
       break;
     case 'reading':
-      discInfoHtml = `<div class="disc-info">Reading disc...</div>`;
+      // A live MakeMKV activity line (ADR-0026) takes the placeholder's
+      // place: it names the same wait, with the elapsed time ticking.
+      discInfoHtml = act ? activityLine(st, act) : `<div class="disc-info">Reading disc...</div>`;
       break;
     case 'plain':
       discInfoHtml = `<div class="disc-info">Disc present</div>`;
@@ -69,6 +72,10 @@ function driveCard(st, d, index) {
       discInfoHtml = `<div class="disc-info">No disc</div>`;
   }
 
+  // A live activity line for the other card kinds: the placeholder copy
+  // above covers the reading card; everywhere else the line joins the card
+  // (e.g. a ripping drive queued behind another disc's info run).
+  const activityHtml = act && info.kind !== 'reading' ? activityLine(st, act) : '';
   // One suggestion line, decided server-side (Suggestion disposition): the
   // renderer prints copy per kind and never re-derives a position.
   let suggestionHtml = '';
@@ -116,6 +123,7 @@ function driveCard(st, d, index) {
         <span class="state-badge ${stateClass}">${stateLabel}</span>
       </div>
       ${discInfoHtml}
+      ${activityHtml}
       ${suggestionHtml}
       ${needsInputHtml}
       <label class="auto-naming-toggle">
@@ -140,6 +148,29 @@ function driveCard(st, d, index) {
       </div>
     </div>
   `;
+}
+
+// --- MakeMKV activity copy (ADR-0026): the card's answer to "what is
+// makemkvcon doing". The server decides state/detail/holder/started_at;
+// this is only the sentences for them, never a re-derivation.
+
+// activityLine renders one MakeMKV activity line. Elapsed ages from the
+// server-declared started_at (the rip row's rule); the holder drive's name
+// is a display lookup on the drives the state already holds.
+function activityLine(st, act) {
+  const holder = st.drives.find(x => x.path === act.holder);
+  const holderName = holder ? holder.name : act.holder;
+  const secs = Math.max(0, Date.now() / 1000 - act.started_at);
+  const suffix = act.started_at ? ` (${formatETA(secs)})` : '';
+  let text;
+  if (act.state === 'waiting' && act.detail === 'waiting_info') {
+    text = holderName
+      ? `Waiting for MakeMKV to free up — ${holderName}'s info run${suffix}`
+      : `Waiting for MakeMKV to free up${suffix}`;
+  } else {
+    text = `Reading disc — asking MakeMKV${suffix}`;
+  }
+  return `<div class="disc-info activity-line">${esc(text)}</div>`;
 }
 
 // --- progress formatting (client-side by decision; the port carries raw numbers)

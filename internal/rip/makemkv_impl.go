@@ -88,6 +88,12 @@ type discResolver struct {
 	// card). Rip processes are NOT serialised: they run concurrently by
 	// design, and the mutex is held only for the short-lived info runs.
 	infoMu sync.Mutex
+
+	// act publishes the resolver's info-class invocations as MakeMKV
+	// activity (ADR-0026): the drive card's one answer to "what is
+	// makemkvcon doing". Never nil — construction pairs it with the
+	// resolver on one runner.
+	act *activityTracker
 }
 
 // collectInfo runs one info-class makemkvcon invocation under infoMu.
@@ -98,13 +104,23 @@ type discResolver struct {
 // another drive's scan does not consume the budget (the 10s enumeration
 // budget once expired while merely waiting, forcing the lying /dev/srN
 // suffix fallback and cross-reading the other drive's disc).
-func (r *discResolver) collectInfo(ctx context.Context, timeout time.Duration, args []string) (string, error) {
+func (r *discResolver) collectInfo(ctx context.Context, timeout time.Duration, args []string, run *activityRun) (string, error) {
 	waited := time.Now()
 	r.infoMu.Lock()
 	if d := time.Since(waited); d > 500*time.Millisecond {
 		logger.Info("Info invocation waited for another makemkvcon info run", "waited_ms", d.Milliseconds(), "args", strings.Join(args, " "))
 	}
-	defer r.infoMu.Unlock()
+	// ADR-0026: a queue wait long enough to be worth showing becomes
+	// waiting activity naming the holder; acquiring the lock flips it back
+	// to reading and makes later waiters name this run as their holder.
+	if d := time.Since(waited); d > activityWaitVisible {
+		r.act.Wait(run)
+	}
+	r.act.Acquire(run)
+	defer func() {
+		r.act.Release(run)
+		r.infoMu.Unlock()
+	}()
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -138,20 +154,21 @@ func drainProc(ctx context.Context, r runner, args []string) (string, error) {
 // NewMakeMKV creates the MakeMKV rip process module pair: the Ripper (probe,
 // rip, eject) and its DiscResolver (name, hash, index mapping) share one
 // capture-decorated process runner.
-func NewMakeMKV(path string) (Ripper, DiscResolver) {
-	mk, res := newMakeMKVWithRunner(path, &execRunner{path: path})
+func NewMakeMKV(path string) (Ripper, DiscResolver, ActivityTracker) {
+	mk, res, act := newMakeMKVWithRunner(path, &execRunner{path: path})
 	mk.check()
-	return mk, res
+	return mk, res, act
 }
 
 // newMakeMKVWithRunner builds the rip/resolver pair with an injected process
 // runner — the test adapter. Unlike NewMakeMKV it does not probe
 // availability.
-func newMakeMKVWithRunner(path string, r runner) (*makeMKV, *discResolver) {
+func newMakeMKVWithRunner(path string, r runner) (*makeMKV, *discResolver, *activityTracker) {
 	proc := capture(r)
-	res := &discResolver{path: path, proc: proc}
+	act := newActivityTracker()
+	res := &discResolver{path: path, proc: proc, act: act}
 	mk := &makeMKV{path: path, proc: proc, resolver: res}
-	return mk, res
+	return mk, res, act
 }
 
 // capture decorates a runner with the RIPLY_MAKEMKV_LOG raw capture — the
@@ -278,8 +295,8 @@ type driveEntry struct {
 // names. MakeMKV enumerates drives itself and the order is not guaranteed
 // to follow /dev/srN numbering (USB vs SATA attach order, non-contiguous
 // devices), so the numeric suffix of the path can be a lie (L4).
-func (r *discResolver) enumerate(ctx context.Context) ([]driveEntry, error) {
-	out, err := r.collectInfo(ctx, enumerateTimeout, []string{"-r", "info", "disc:9999"})
+func (r *discResolver) enumerate(ctx context.Context, run *activityRun) ([]driveEntry, error) {
+	out, err := r.collectInfo(ctx, enumerateTimeout, []string{"-r", "info", "disc:9999"}, run)
 	if err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -307,9 +324,9 @@ func (r *discResolver) enumerate(ctx context.Context) ([]driveEntry, error) {
 // entryForDevice picks the enumeration entry for an OS device path. A timed
 // out or failed enumeration returns nil; an unmatched device falls back to
 // the /dev/srN suffix index (L4, logged — the suffix can lie).
-func (r *discResolver) entryForDevice(ctx context.Context, devPath string) *driveEntry {
+func (r *discResolver) entryForDevice(ctx context.Context, devPath string, run *activityRun) *driveEntry {
 	fallback := DriveIndex(devPath)
-	entries, err := r.enumerate(ctx)
+	entries, err := r.enumerate(ctx, run)
 	if err != nil || entries == nil {
 		logger.Warn("enumerate failed; falling back to /dev/srN suffix",
 			"path", devPath, "fallback_index", fallback, "error", err)
@@ -332,7 +349,9 @@ func (r *discResolver) entryForDevice(ctx context.Context, devPath string) *driv
 // resolveDriveIndex maps an OS device path (e.g. /dev/sr1) to the MakeMKV
 // drive index. Kept as the index-only face of entryForDevice for Rip.
 func (r *discResolver) resolveDriveIndex(ctx context.Context, devPath string) int {
-	return r.entryForDevice(ctx, devPath).Index
+	run := r.act.Start(devPath, DetailAskingMakeMKV)
+	defer r.act.End(run)
+	return r.entryForDevice(ctx, devPath, run).Index
 }
 
 // GetDiscName resolves the disc name for the drive at devPath from one
@@ -341,7 +360,9 @@ func (r *discResolver) resolveDriveIndex(ctx context.Context, devPath string) in
 // media. This is the whole of disc resolution — the old slow half (the
 // disc-hash title scan) was removed with the disc fingerprint (ADR-0025).
 func (r *discResolver) GetDiscName(ctx context.Context, devPath string) (string, error) {
-	entry := r.entryForDevice(ctx, devPath)
+	run := r.act.Start(devPath, DetailAskingMakeMKV)
+	defer r.act.End(run)
+	entry := r.entryForDevice(ctx, devPath, run)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}

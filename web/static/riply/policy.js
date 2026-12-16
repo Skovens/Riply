@@ -42,6 +42,9 @@ export const POLICY = {
 // Overlay events: state mutations without toast or refresh. The server sends
 // them at byte pace; the store patches the affected slot only.
 export const OVERLAYS = {
+  // MakeMKV activity (ADR-0026): one info-class run's liveness, patched
+  // per drive card. evt.activity null means the run ended — the line clears.
+  makemkv_activity: (s, evt) => { s.activity[evt.drive] = evt.activity || null; },
   rip_progress: (s, evt) => { if (evt.progress) s.progress[evt.drive] = evt.progress; },
   transfer_progress: (s, evt) => {
     if (evt.progress) s.transfers[evt.rip_id] = { pct: evt.progress.percent, speed: evt.progress.speed_mbps };

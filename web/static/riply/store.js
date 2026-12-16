@@ -31,12 +31,13 @@ export function createStore() {
     library: { entries: [], series: [], movies: 0, episodes: 0, scanned_at: '' },
     config: null, paths: [],
     progress: {},  // drivePath → live rip progress overlay
+    activity: {},  // drivePath → MakeMKV activity overlay (ADR-0026); null clears the line
     transfers: {}, // ripId → {pct, speed} while an Accept copies into the library
     inFlight: {},  // command key → args
     scanBusy: false, resetConfirm: false,
     search: { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: 'movie', results: [], busy: false },
     dir: { targetId: null, dir: '', listing: null },
-    rev: { main: 0, progress: 0, transfers: 0, library: 0, config: 0, search: 0, dir: 0 },
+    rev: { main: 0, progress: 0, activity: 0, transfers: 0, library: 0, config: 0, search: 0, dir: 0 },
     seq: { main: 0, library: 0, config: 0, status: 0, search: 0, paths: 0, browse: 0 },
   };
 
@@ -95,6 +96,13 @@ export function createStore() {
           if (d.state === 'ripping' && ap) seeded[d.path] = ap;
         }
         s.progress = seeded;
+        // Snapshot-carried MakeMKV activity (ADR-0026): the View seeds each
+        // drive card's activity line from its row; makemkv_activity events
+        // patch it from here, and a run's end drops it again.
+        s.activity = {};
+        for (const d of s.drives) {
+          if (d.activity) s.activity[d.path] = d.activity;
+        }
         applyStatusData(effects, data.status);
         s.rev.main++;
         break;
@@ -145,6 +153,7 @@ export function createStore() {
         if (OVERLAYS[evt.type]) {
           OVERLAYS[evt.type](s, evt);
           if (evt.type === 'rip_progress') s.rev.progress++;
+          else if (evt.type === 'makemkv_activity') s.rev.activity++;
           else s.rev.transfers++;
           return;
         }
