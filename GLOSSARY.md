@@ -68,7 +68,7 @@ The drive card's title line, decided once in the View's read projection: a **kin
 
 ## Naming position
 
-A drive's answer to "what is the disc in this drive called, and has its name been accepted?" — the best naming match (from auto-naming or a manual rename) and any pre-rip drive-level accept. Lives in `internal/ripcycle`'s `positions` store; one lock, one clearing rule (every disc notice — discovered/inserted/gone — drops the whole position), and the `View` reads it in one snapshot. A drive-level accept only fixes the naming position; the Accept itself happens on a finished rip (see Accept (a rip)). When the rip starts, the session adopts the position's match and consumes any pre-rip accept (it wins over the auto-match). Contrast the **Placement decision** (movie/TV + season/episode, per rip) and the **Rip session (record)** (per-rip state).
+A drive's answer to "what is the disc in this drive called, and has its name been accepted?" — the best naming match (from auto-naming or a pick in the search modal; the position accepts verified matches only, ADR-0024) and any pre-rip drive-level accept. Lives in `internal/ripcycle`'s `positions` store; one lock, one clearing rule (every disc notice — discovered/inserted/gone — drops the whole position), and the `View` reads it in one snapshot. A drive-level accept only fixes the naming position; the Accept itself happens on a finished rip (see Accept (a rip)). When the rip starts, the session adopts the position's match and consumes any pre-rip accept (it wins over the auto-match). Contrast the **Placement decision** (movie/TV + season/episode, per rip) and the **Rip session (record)** (per-rip state).
 
 ## Liveness (page)
 

@@ -44,12 +44,6 @@ export const COMMANDS = {
     body: (st, a) => ({ enabled: a.enabled }),
     success: (r, st, a) => `Autorip ${a.enabled ? 'enabled' : 'disabled'}`,
   },
-  'drive.setName': {
-    method: 'PUT', url: (st, a) => driveURL(st, a, 'name'),
-    body: (st, a) => ({ canonical_name: a.name }),
-    validate: (a) => (a.name && a.name.trim() ? null : 'Please enter a name'),
-    success: () => 'Name saved',
-  },
   'drive.accept': {
     method: 'POST', url: (st, a) => driveURL(st, a, 'accept'),
     success: () => 'Name accepted - files will move after the rip',

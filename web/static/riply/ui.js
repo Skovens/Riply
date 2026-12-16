@@ -217,12 +217,8 @@ export function mountUI(root, store) {
   function extractArgs(el) {
     const args = {};
     for (const [k, v] of Object.entries(el.dataset)) {
-      if (k === 'cmd' || k === 'nameInput') continue;
+      if (k === 'cmd') continue;
       args[k] = NUMERIC.has(k) ? Number(v) : BOOL.has(k) ? v === 'true' : v;
-    }
-    if (el.dataset.nameInput) {
-      const input = document.getElementById(el.dataset.nameInput);
-      args.name = input ? input.value : '';
     }
     return args;
   }

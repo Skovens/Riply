@@ -319,7 +319,10 @@ func (s *Server) handleToggleDrive(field func(*ripcycle.ToggleDrivePlan, *bool))
 	}
 }
 
-// handleSetName sets a canonical name for a drive, overwriting any auto-named match.
+// handleSetName sets a canonical name for a drive, overwriting any auto-named
+// match. The naming position accepts verified matches only (ADR-0024): the
+// body must carry a full match from the search modal — provider and ext_id
+// included — never a bare name.
 func (s *Server) handleSetName(w http.ResponseWriter, r *http.Request) {
 	drivePath, ok := s.resolveDrive(w, r)
 	if !ok {
@@ -345,6 +348,10 @@ func (s *Server) handleSetName(w http.ResponseWriter, r *http.Request) {
 	}
 	if name == "" {
 		http.Error(w, "canonical_name or title is required", http.StatusBadRequest)
+		return
+	}
+	if body.Provider == "" || body.ExtID == "" {
+		http.Error(w, "provider and ext_id are required: matches must come from the search", http.StatusBadRequest)
 		return
 	}
 

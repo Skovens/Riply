@@ -77,10 +77,15 @@ func TestHandleToggles(t *testing.T) {
 
 // --- handleSetName / handleDriveAccept decode-mapping failures ---
 
+// The naming position accepts verified matches only (ADR-0024): a bare name —
+// the old inline-input path — is refused at the seam.
 func TestSetNameEmptyBody400(t *testing.T) {
 	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
 	if rec := doJSON(t, s, http.MethodPut, "/api/drives/0/name", map[string]any{}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("empty body = %d, want 400", rec.Code)
+	}
+	if rec := doJSON(t, s, http.MethodPut, "/api/drives/0/name", map[string]any{"canonical_name": "Dune"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bare name = %d, want 400", rec.Code)
 	}
 }
 
