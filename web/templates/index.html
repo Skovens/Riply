@@ -88,7 +88,14 @@
         </div>
         <div class="form-group">
           <label for="makemkv_command">MakeMKV Command</label>
-          <p class="form-hint">How Riply launches makemkvcon — argv words separated by spaces, double quotes for words with spaces. Empty = <code>makemkvcon</code> on PATH. Flatpak MakeMKV: <code>flatpak run --command=makemkvcon com.makemkv.MakeMKV</code>. Snap: <code>snap run makemkv.makemkvcon</code>. Takes effect after restart.</p>
+          <p class="form-hint">
+            How Riply launches makemkvcon.<br>
+            Words separated by spaces; double quotes for words with spaces.<br>
+            Empty = <code>makemkvcon</code> on PATH.<br>
+            Flatpak MakeMKV: <code>flatpak run --command=makemkvcon com.makemkv.MakeMKV</code><br>
+            Snap: <code>snap run makemkv.makemkvcon</code><br>
+            Takes effect after restart.
+          </p>
           <input type="text" id="makemkv_command" name="makemkv_command" placeholder="makemkvcon" spellcheck="false">
         </div>
         <div class="form-group">
