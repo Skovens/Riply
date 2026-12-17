@@ -255,7 +255,8 @@ test('needs-input cue prints exactly when the server says show it', () => {
     drives: [{ ...driveRipping }],
     progress: {}, transfers: {}, inFlight: {},
   });
-  assert.ok(!quiet.includes('needs-input'), 'no cue without the flag');
+  // The reserved row container always renders; the cue copy does not.
+  assert.ok(!quiet.includes('Needs your input'), 'no cue without the flag');
   const asking = renderDrives({
     drives: [{ ...driveRipping, show_needs_input: true }],
     progress: {}, transfers: {}, inFlight: {},

@@ -168,6 +168,9 @@ var (
 	ErrShuttingDown = errors.New("shutting down")
 	// ErrNoSuggestion: drive accept with neither request nor stored title.
 	ErrNoSuggestion = errors.New("no naming suggestion available")
+	// ErrNotRetractable: the drive carries no retract offer — no eject of
+	// ours is outstanding (GLOSSARY.md: Retract (a tray)).
+	ErrNotRetractable = errors.New("no eject to retract")
 )
 
 // Command is one rip-touching user action — one per HTTP verb today; a CLI
@@ -187,8 +190,13 @@ type (
 	// CancelRip cancels an active rip by id.
 	CancelRip struct{ Rip int }
 	// Eject cancels an active rip (≤15s wait), clears the drive accept and
-	// physically ejects.
+	// physically ejects. The tray stays out until the disc returns or a
+	// Retract closes it.
 	Eject struct{ DrivePath string }
+	// Retract closes the tray a previous Eject opened — the toggle's
+	// second half. No rip can be running: the offer only exists on a
+	// disc-less drive.
+	Retract struct{ DrivePath string }
 	// SetName sets a canonical name for a drive: it wins over the auto-match
 	// and clears a pending drive accept.
 	SetName struct {
@@ -236,6 +244,7 @@ type (
 func (StartRip) isCommand()         {}
 func (CancelRip) isCommand()        {}
 func (Eject) isCommand()            {}
+func (Retract) isCommand()          {}
 func (SetName) isCommand()          {}
 func (AcceptDrive) isCommand()      {}
 func (UndoDriveAccept) isCommand()  {}
@@ -253,6 +262,7 @@ func (ToggleDrivePlan) isCommand()  {}
 func (StartRip) Validate() error         { return nil }
 func (CancelRip) Validate() error        { return nil }
 func (Eject) Validate() error            { return nil }
+func (Retract) Validate() error          { return nil }
 func (SetName) Validate() error          { return nil }
 func (c AcceptDrive) Validate() error    { return c.Req.Validate() }
 func (UndoDriveAccept) Validate() error  { return nil }
@@ -322,6 +332,8 @@ func (c *Cycle) apply(ctx context.Context, cmd Command) (Reply, error) {
 		return c.cancelRip(cmd.Rip)
 	case Eject:
 		return c.eject(ctx, cmd.DrivePath)
+	case Retract:
+		return c.retract(ctx, cmd.DrivePath)
 	case SetName:
 		return c.setName(cmd.DrivePath, cmd.Match)
 	case AcceptDrive:

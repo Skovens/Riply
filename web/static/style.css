@@ -250,8 +250,18 @@ h2 {
   margin-bottom: 0.75rem;
 }
 
+/* Fixed card rows (drive cards): every conditional row keeps its slot even
+   when empty, so a state change never moves the rows below it — the card's
+   height is constant across no_disc/ready/ripping/complete. */
+.card-activity, .card-suggestion, .card-needs-input { min-height: 1.3em; }
+.card-progress { min-height: 3.4rem; }
+
+/* Two fixed action slots: the state's primary action and eject/retract.
+   The first column is wide enough for "Loading..."; eject sits at the same
+   x in every state. */
 .card-actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: 6.5rem max-content;
   gap: 0.5rem;
   margin-top: 1rem;
 }

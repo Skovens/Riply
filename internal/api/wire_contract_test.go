@@ -68,6 +68,9 @@ func TestWireContract(t *testing.T) {
 			DiscName:          "SHOW",
 			AutoNamingEnabled: true, AutoSequenceEnabled: true, AutoRipEnabled: false,
 			HasDisc: true,
+			// A shape, not a realistic moment: the retractable flag's wire
+			// name is pinned here (Retract (a tray)).
+			Retractable: true,
 		},
 		CanonicalName: "Show", CanonicalYear: 2020,
 		CanonicalProvider: "tmdb", CanonicalExtID: "7",

@@ -108,6 +108,26 @@ function driveCard(st, d, index) {
       <div class="speed-info" id="speed-${esc(d.path)}">${esc(formatProgress(p, d.path))}</div>`;
   }
 
+  // The card's fixed action slots: the state's primary action in slot one,
+  // eject/retract always in slot two — the buttons never move when the
+  // state changes (both slots are always present; an N/A slot is empty
+  // reserved space, the placeholders keep their state-communicating copy).
+  const primaryAction = isReady
+    ? `<button class="btn btn-primary" data-cmd="drive.start" data-drive-index="${index}" ${busy(st, 'drive.start', { driveIndex: index }) ? 'disabled' : ''}>Rip</button>`
+    : isLoading
+    ? `<button class="btn btn-secondary" disabled>Loading...</button>`
+    : activeRip && (activeRip.state === 'ripping' || activeRip.state === 'queued')
+    ? `<button class="btn btn-warning" data-cmd="rip.cancel" data-rip="${activeRip.id}" ${busy(st, 'rip.cancel', { rip: activeRip.id }) ? 'disabled' : ''}>Abort</button>`
+    : isComplete
+    ? `<button class="btn btn-secondary" disabled>Complete</button>`
+    : '';
+  // Slot two: the eject toggle. After one of our ejects the tray is out and
+  // the same button retracts it; the flip back to Eject rides the command
+  // refetch or the disc's return (GLOSSARY.md: Retract (a tray)).
+  const ejectAction = d.retractable
+    ? `<button class="btn btn-secondary" data-cmd="drive.retract" data-drive-index="${index}" ${busy(st, 'drive.retract', { driveIndex: index }) ? 'disabled' : ''}>Retract</button>`
+    : `<button class="btn btn-danger" data-cmd="drive.eject" data-drive-index="${index}" ${busy(st, 'drive.eject', { driveIndex: index }) ? 'disabled' : ''}>Eject</button>`;
+
   const mediaBadge = d.media_type === 'tv'
     ? '<span class="media-badge media-tv">TV</span>'
     : d.media_type === 'movie' ? '<span class="media-badge media-movie">Movie</span>' : '';
@@ -123,9 +143,9 @@ function driveCard(st, d, index) {
         <span class="state-badge ${stateClass}">${stateLabel}</span>
       </div>
       ${discInfoHtml}
-      ${activityHtml}
-      ${suggestionHtml}
-      ${needsInputHtml}
+      <div class="card-activity">${activityHtml}</div>
+      <div class="card-suggestion">${suggestionHtml}</div>
+      <div class="card-needs-input">${needsInputHtml}</div>
       <label class="auto-naming-toggle">
         <input type="checkbox" ${d.auto_naming_enabled ? 'checked' : ''} data-cmd="drive.autoNaming" data-drive-index="${index}">
         <span>Auto-Naming</span>
@@ -138,13 +158,10 @@ function driveCard(st, d, index) {
         <input type="checkbox" ${d.autorip_enabled ? 'checked' : ''} data-cmd="drive.autoRip" data-drive-index="${index}">
         <span>Autorip</span>
       </label>
-      ${progressHtml}
+      <div class="card-progress">${progressHtml}</div>
       <div class="card-actions">
-        ${isReady ? `<button class="btn btn-primary" data-cmd="drive.start" data-drive-index="${index}" ${busy(st, 'drive.start', { driveIndex: index }) ? 'disabled' : ''}>Rip</button>` : ''}
-        ${isLoading ? `<button class="btn btn-secondary" disabled>Loading...</button>` : ''}
-        ${activeRip && (activeRip.state === 'ripping' || activeRip.state === 'queued') ? `<button class="btn btn-warning" data-cmd="rip.cancel" data-rip="${activeRip.id}" ${busy(st, 'rip.cancel', { rip: activeRip.id }) ? 'disabled' : ''}>Abort</button>` : ''}
-        ${isComplete ? `<button class="btn btn-secondary" disabled>Complete</button>` : ''}
-        <button class="btn btn-danger" data-cmd="drive.eject" data-drive-index="${index}" ${busy(st, 'drive.eject', { driveIndex: index }) ? 'disabled' : ''}>Eject</button>
+        <div class="action-slot">${primaryAction}</div>
+        <div class="action-slot">${ejectAction}</div>
       </div>
     </div>
   `;

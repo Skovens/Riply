@@ -21,6 +21,8 @@ func (r *tvRipper) GetDiscName(_ context.Context, _ string) (string, error) {
 	return "KLOVN", nil
 }
 
+func (r *tvRipper) Retract(_ context.Context, _ string) error { return nil }
+
 func (r *tvRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-chan rip.Event {
 	ch := make(chan rip.Event, 4)
 	go func() {

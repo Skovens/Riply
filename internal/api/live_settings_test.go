@@ -17,9 +17,10 @@ func (s *stubRipper) SetMinTitleLength(seconds int) { s.minTitleLength = seconds
 func (s *stubRipper) Rip(context.Context, string, string, int64) <-chan rip.Event {
 	return nil
 }
-func (s *stubRipper) Eject(context.Context, string) error { return nil }
-func (s *stubRipper) Version() string                     { return "stub" }
-func (s *stubRipper) IsAvailable() bool                   { return true }
+func (s *stubRipper) Eject(context.Context, string) error   { return nil }
+func (s *stubRipper) Retract(context.Context, string) error { return nil }
+func (s *stubRipper) Version() string                       { return "stub" }
+func (s *stubRipper) IsAvailable() bool                     { return true }
 
 // fakeNamer records every push the registry makes.
 type fakeNamer struct {

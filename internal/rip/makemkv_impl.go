@@ -575,14 +575,26 @@ func (m *makeMKV) Eject(ctx context.Context, devPath string) error {
 	return fmt.Errorf("eject %s: all methods failed", devName)
 }
 
-// tryEjectCmd attempts to eject using the system eject utility.
-func tryEjectCmd(ctx context.Context, devName string) error {
-	cmd := exec.CommandContext(ctx, "eject", devName)
+// Retract closes the tray of the drive at devPath. MakeMKV has no
+// tray-close command; the system eject utility's -t flag is the fallback.
+func (m *makeMKV) Retract(ctx context.Context, devPath string) error {
+	devName := devPath
+	if err := tryEjectCmd(ctx, "-t", devName); err != nil {
+		logger.Error("Retract failed", "device", devName, "error", err)
+		return fmt.Errorf("retract %s: %w", devName, err)
+	}
+	return nil
+}
+
+// tryEjectCmd attempts a tray operation using the system eject utility
+// (plain eject to open, "eject -t" to close the tray).
+func tryEjectCmd(ctx context.Context, args ...string) error {
+	cmd := exec.CommandContext(ctx, "eject", args...)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return nil
 	}
-	logger.Debug("eject utility failed", "device", devName, "error", err, "output", string(out))
+	logger.Debug("eject utility failed", "device", args[len(args)-1], "error", err, "output", string(out))
 	return err
 }
 

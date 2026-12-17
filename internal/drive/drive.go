@@ -33,6 +33,7 @@ type Drive struct {
 	AutoRipEnabled      bool   `json:"autorip_enabled"`       // global default true; per-drive override
 	HasDisc             bool   `json:"has_disc"`              // whether a disc is currently present
 	MediaSize           int64  `json:"media_size,omitempty"`  // disc capacity in bytes; 0 when unknown
+	Retractable         bool   `json:"retractable,omitempty"` // tray opened by Riply's eject; Retract offered until the disc returns
 }
 
 // Scanner handles drive discovery and state management.
@@ -80,6 +81,7 @@ func (s *Scanner) handleEvent(event DiscEvent) {
 		if d, exists := s.drives[event.Path]; exists {
 			s.insertGen[event.Path]++
 			d.MediaSize = event.MediaSize
+			d.Retractable = false // the tray is closed again; the retract offer ends with the disc's return
 			switch d.State {
 			case StateNoDisc:
 				d.State = StateReady
@@ -197,9 +199,27 @@ func (s *Scanner) MarkRipEnded(path string, outcome RipOutcome, discName string)
 
 // MarkEjected clears the drive after a physical eject (the Eject command
 // and the auto-eject path): StateNoDisc, presence and name wiped, mirroring
-// the poller's DiscEjected handling before its next tick lands.
+// the poller's DiscEjected handling before its next tick lands. The tray
+// Riply opened is marked retractable: the Retract command is offered until
+// the disc returns (DiscInserted) or a Retract closes it again.
 func (s *Scanner) MarkEjected(path string) {
 	s.updateState(path, StateNoDisc, "")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d, ok := s.drives[path]; ok {
+		d.Retractable = true
+		logger.Info("Retract offered", "path", path)
+	}
+}
+
+// MarkRetracted clears the retract offer after a successful Retract: the
+// tray is closed again, whether or not the disc came back with it.
+func (s *Scanner) MarkRetracted(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d, ok := s.drives[path]; ok {
+		d.Retractable = false
+	}
 }
 
 // updateState is the transitions' single write; unexported so no caller can
