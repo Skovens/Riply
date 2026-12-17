@@ -22,6 +22,78 @@ func newTransferSession(t *testing.T, moviesDir, ripDir string) (*ripressession.
 	return sess, match
 }
 
+// The record's Transfer slot (GLOSSARY.md: Transfer) exists exactly while
+// the copy phase is in flight: the publisher stamps it — the mutation site,
+// the same facts the event carries — and the spine's exit unstamps it,
+// whatever the outcome.
+func TestTransferSlotCarriesPublishedFacts(t *testing.T) {
+	c, _ := newCoordinator(t)
+	sess, _ := newTransferSession(t, t.TempDir(), t.TempDir())
+
+	c.publisher(sess)("transfer_progress", move.Progress{Done: 512, Total: 1024, SpeedMBPS: 4})
+	tr := sess.Snapshot().Transfer
+	if tr == nil {
+		t.Fatal("publisher did not stamp the Transfer slot")
+	}
+	if tr.Phase != "transfer" || tr.Percent != 50 || tr.TotalBytes != 512 || tr.EstimatedTotal != 1024 || tr.SpeedMBPS != 4 {
+		t.Errorf("slot = %+v, want the published facts", tr)
+	}
+
+	// A report with no staged bytes neither publishes nor disturbs the slot.
+	c.publisher(sess)("transfer_progress", move.Progress{})
+	if snap := sess.Snapshot(); snap.Transfer == nil || snap.Transfer.Percent != 50 {
+		t.Errorf("zero-total report disturbed the slot: %+v", snap.Transfer)
+	}
+}
+
+func TestTransferSlotClearedOnSuccess(t *testing.T) {
+	c, _ := newCoordinator(t)
+	moviesDir := t.TempDir()
+	ripDir := filepath.Join(t.TempDir(), "ripout")
+	if err := os.MkdirAll(ripDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ripDir, "main.mkv"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess, _ := newTransferSession(t, moviesDir, ripDir)
+	if _, ok := c.Handle(sess, Request{}, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}).(Moved); !ok {
+		t.Fatal("Execute, want Moved")
+	}
+	if snap := sess.Snapshot(); snap.Transfer != nil {
+		t.Errorf("Transfer slot survived a completed accept: %+v", snap.Transfer)
+	}
+}
+
+func TestTransferSlotClearedOnHold(t *testing.T) {
+	c, _ := newCoordinator(t)
+	moviesDir := t.TempDir()
+	ripDir := filepath.Join(t.TempDir(), "ripout")
+	if err := os.MkdirAll(ripDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ripDir, "main.mkv"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	destDir := filepath.Join(moviesDir, "Solo Movie (2021)")
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destDir, "Solo Movie (2021).mkv"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess, _ := newTransferSession(t, moviesDir, ripDir)
+	if _, ok := c.Handle(sess, Request{}, Dirs{MoviesDir: moviesDir, TVDir: t.TempDir()}).(Held); !ok {
+		t.Fatal("Execute, want Held")
+	}
+	if snap := sess.Snapshot(); snap.Transfer != nil {
+		t.Errorf("Transfer slot survived a parked hold: %+v", snap.Transfer)
+	}
+	if snap := sess.Snapshot(); snap.Collision == nil {
+		t.Error("collision hold missing")
+	}
+}
+
 // A collision holds the request: the library file is untouched, the session
 // stays unaccepted, and the Override question waits on the row.
 func TestExecuteCollisionHolds(t *testing.T) {

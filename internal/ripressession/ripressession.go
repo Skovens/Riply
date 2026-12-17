@@ -128,16 +128,17 @@ type Session struct {
 	Cancel        context.CancelFunc `json:"-"`
 	Done          chan struct{}      `json:"-"`
 
-	state          State          // "ripping", "queued", "complete", "accepted", "error"
-	outputPath     string         // where the accept moved the files
-	match          *naming.Result // the canonical naming match
-	progress       *sse.Progress  // live rip progress
-	errMsg         string         // error message once the rip failed
-	classification string         // the Placement guess from the file-size heuristic; never overwritten
-	parsedTitle    string         // from ParseTitle()
-	queued         *QueuedRequest // the accept recorded while the rip runs
-	hold           *Hold          // a parked Collision hold: request + Override question
-	transfer       TransferHandle // the running Transfer's cancel handle
+	state            State          // "ripping", "queued", "complete", "accepted", "error"
+	outputPath       string         // where the accept moved the files
+	match            *naming.Result // the canonical naming match
+	progress         *sse.Progress  // live rip progress
+	errMsg           string         // error message once the rip failed
+	classification   string         // the Placement guess from the file-size heuristic; never overwritten
+	parsedTitle      string         // from ParseTitle()
+	queued           *QueuedRequest // the accept recorded while the rip runs
+	hold             *Hold          // a parked Collision hold: request + Override question
+	transfer         TransferHandle // the running Transfer's cancel handle
+	transferProgress *sse.Progress  // the Transfer slot: live copy-phase facts while an Accept copies
 	// plan is the resolved Placement decision: stored at rip completion,
 	// replaced when an accept re-resolves it. The wire fields (media_type,
 	// season_number, episode_number) are projections in Snapshot.
@@ -174,7 +175,13 @@ type Snapshot struct {
 	OutputPath string         `json:"output_path,omitempty"`
 	Match      *naming.Result `json:"match,omitempty"`
 	Progress   *sse.Progress  `json:"progress,omitempty"`
-	Error      string         `json:"error,omitempty"`
+	// Transfer is the record's Transfer slot (GLOSSARY.md: Transfer): the
+	// copy phase's live facts while an Accept copies into the library,
+	// snapshot-carried like rip progress (ADR-0023's pattern) so a page
+	// reload mid-transfer rebuilds the bar. Nil whenever the copy is not
+	// in flight.
+	Transfer *sse.Progress `json:"transfer,omitempty"`
+	Error    string        `json:"error,omitempty"`
 	// MediaType, SeasonNumber and EpisodeNumber are projections of plan
 	// (until it exists, MediaType mirrors the classification guess); the
 	// wire shape is unchanged.
@@ -236,6 +243,10 @@ func (s *Session) Snapshot() Snapshot {
 	if s.progress != nil {
 		p := *s.progress
 		snap.Progress = &p
+	}
+	if s.transferProgress != nil {
+		p := *s.transferProgress
+		snap.Transfer = &p
 	}
 	if s.queued != nil {
 		q := *s.queued
@@ -434,6 +445,26 @@ func (s *Session) Transfer() TransferHandle {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.transfer
+}
+
+// SetTransferProgress stamps the record's Transfer slot while an Accept's
+// copy phase is in flight. The accept adapter mutates through this method
+// and publishes the same facts at the same call site (ADR-0021); the slot
+// exists exactly while the copy is in flight — ClearTransferProgress drops
+// it at the transfer spine's exit, whatever the outcome.
+func (s *Session) SetTransferProgress(p *sse.Progress) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.transferProgress = p
+}
+
+// ClearTransferProgress unstamps the Transfer slot: the copy phase ended
+// (accepted, held, canceled, or failed), so no snapshot ever advertises a
+// Transfer that is not running.
+func (s *Session) ClearTransferProgress() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.transferProgress = nil
 }
 
 // ClearTransfer unstamps the slot: the Transfer ended (whatever the

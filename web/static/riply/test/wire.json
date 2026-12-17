@@ -100,6 +100,14 @@
             "rip_phase": "saving",
             "detail": "waiting_info",
             "phase_started": 1734336000
+          },
+          "transfer": {
+            "title": 0,
+            "percent": 64,
+            "speed_mbps": 11.2,
+            "total_bytes": 536870912,
+            "estimated_total": 858993459,
+            "phase": "transfer"
           }
         },
         "search_seed": {
@@ -143,6 +151,14 @@
           "year": 2010,
           "poster": "http://p/1.jpg",
           "overview": ""
+        },
+        "transfer": {
+          "title": 0,
+          "percent": 64,
+          "speed_mbps": 11.2,
+          "total_bytes": 536870912,
+          "estimated_total": 858993459,
+          "phase": "transfer"
         },
         "media_type": "tv",
         "completed_at": "0001-01-01T00:00:00Z",

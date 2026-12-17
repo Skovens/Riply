@@ -46,9 +46,13 @@ export const OVERLAYS = {
   // per drive card. evt.activity null means the run ended — the line clears.
   makemkv_activity: (s, evt) => { s.activity[evt.drive] = evt.activity || null; },
   rip_progress: (s, evt) => { if (evt.progress) s.progress[evt.drive] = evt.progress; },
+  // The transfer slot carries the server's own shape (GLOSSARY.md:
+  // Transfer) — the same facts the snapshot seeds it with (ADR-0023's
+  // pattern); the event patches server-owned state, it is not its only home.
   transfer_progress: (s, evt) => {
-    if (evt.progress) s.transfers[evt.rip_id] = { pct: evt.progress.percent, speed: evt.progress.speed_mbps };
+    if (evt.progress) s.transfers[evt.rip_id] = evt.progress;
   },
+
 };
 
 // Synthetic events the store consumes (never arrives over the wire).

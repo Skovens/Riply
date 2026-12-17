@@ -206,6 +206,12 @@ func (c *Coordinator) runTransfer(sess *rs.Session, destRoot string,
 	}
 	tr := move.StartTransfer(c.ctx, c.publisher(sess))
 	sess.SetTransfer(tr)
+	// The record's Transfer slot (GLOSSARY.md: Transfer) is stamped for the
+	// whole copy — 0% before the first staged byte — and unstamped at the
+	// spine's exit whatever the outcome: the slot exists exactly while the
+	// copy is in flight, never after.
+	sess.SetTransferProgress(&sse.Progress{Phase: "transfer"})
+	defer sess.ClearTransferProgress()
 	defer sess.ClearTransfer()
 	outc := moveCall(tr)
 	switch o := outc.(type) {
@@ -674,18 +680,23 @@ func (c *Coordinator) publisher(sess *rs.Session) move.Publisher {
 		if p.Total <= 0 {
 			return
 		}
+		prog := &sse.Progress{
+			Phase:          "transfer",
+			Percent:        float64(p.Done) / float64(p.Total) * 100,
+			TotalBytes:     p.Done,
+			EstimatedTotal: p.Total,
+			SpeedMBPS:      p.SpeedMBPS,
+		}
+		// The Transfer slot is the mutation site (ADR-0021): the View reads
+		// it in the snapshot, the event carries the same facts.
+		sess.SetTransferProgress(prog)
 		c.publish(sse.Event{
-			Type:  eventType,
-			RipID: sess.ID,
-			Progress: &sse.Progress{
-				Phase:          "transfer",
-				Percent:        float64(p.Done) / float64(p.Total) * 100,
-				TotalBytes:     p.Done,
-				EstimatedTotal: p.Total,
-				SpeedMBPS:      p.SpeedMBPS,
-			},
+			Type:     eventType,
+			RipID:    sess.ID,
+			Progress: prog,
 		})
 	}
+
 }
 
 // CancelTransfer cancels the session's in-flight Transfer: the mover

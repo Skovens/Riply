@@ -32,7 +32,7 @@ export function createStore() {
     config: null, paths: [],
     progress: {},  // drivePath → live rip progress overlay
     activity: {},  // drivePath → MakeMKV activity overlay (ADR-0026); null clears the line
-    transfers: {}, // ripId → {pct, speed} while an Accept copies into the library
+    transfers: {}, // ripId → live copy-phase facts (the server's shape) while an Accept copies into the library
     inFlight: {},  // command key → args
     scanBusy: false, resetConfirm: false,
     search: { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: 'movie', results: [], busy: false },
@@ -103,6 +103,16 @@ export function createStore() {
         for (const d of s.drives) {
           if (d.activity) s.activity[d.path] = d.activity;
         }
+        // Snapshot-carried transfer progress (ADR-0023's pattern): the View
+        // seeds each transferring rip's bar from its row, so a reload
+        // mid-transfer rebuilds it; transfer_progress events patch it, and
+        // the next snapshot / terminal events drop it again.
+        const seededTransfers = {};
+        for (const r of s.rips) {
+          if (r.transfer) seededTransfers[r.id] = r.transfer;
+        }
+        s.transfers = seededTransfers;
+
         applyStatusData(effects, data.status);
         s.rev.main++;
         break;

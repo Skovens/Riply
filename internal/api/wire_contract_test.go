@@ -61,7 +61,16 @@ func TestWireContract(t *testing.T) {
 	// Progress rides the active rip so the frontend's reload path is pinned
 	// too (ADR-0023: snapshot-carried progress) — the fixture is a shape,
 	// not a realistic moment.
-	active := ripcycle.ActiveRip{ID: 12, State: "ripping", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg", Provider: "tmdb", ExtID: "27205", Progress: &progress}
+	// Transfer rides the active rip and the rip row (ADR-0023's pattern for
+	// the copy phase): a shape, not a realistic moment.
+	transferProgress := sse.Progress{
+		Percent:        64.0,
+		SpeedMBPS:      11.2,
+		TotalBytes:     536870912,
+		EstimatedTotal: 858993459,
+		Phase:          "transfer",
+	}
+	active := ripcycle.ActiveRip{ID: 12, State: "ripping", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg", Provider: "tmdb", ExtID: "27205", Progress: &progress, Transfer: &transferProgress}
 	driveRow := ripcycle.DriveRow{
 		Drive: drive.Drive{
 			Name: "BD-RE", Path: "/dev/sr0", State: "complete",
@@ -99,7 +108,8 @@ func TestWireContract(t *testing.T) {
 	view := viewResponse{
 		Drives: []ripcycle.DriveRow{driveRow},
 		Rips: []ripcycle.RipRow{{
-			Snapshot:   rs.Snapshot{ID: 12, DrivePath: "/dev/sr0", DiscName: "SHOW", State: "complete", MediaType: "tv", Match: &match, Titles: []*rs.Title{title}},
+			Snapshot: rs.Snapshot{ID: 12, DrivePath: "/dev/sr0", DiscName: "SHOW", State: "complete", MediaType: "tv", Match: &match, Transfer: &transferProgress, Titles: []*rs.Title{title}},
+
 			SearchSeed: &ripcycle.SearchSeed{Title: "Inception", Results: []ripcycle.SearchMatch{{Provider: "tmdb", ExtID: "27205", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg"}}},
 		}},
 		Status: statusResponse{Version: "0.0.1-dev", MakemkvAvailable: true, MakemkvVersion: "17.0", AssetsHash: "abc123def456ab12", MakemkvBackend: "flatpak run --command=makemkvcon com.makemkv.MakeMKV"},

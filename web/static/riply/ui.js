@@ -218,8 +218,8 @@ export function mountUI(root, store) {
     for (const [id, t] of Object.entries(state.transfers)) {
       const el = document.querySelector(`[data-transfer-slot="${id}"]`);
       if (!el) continue;
-      const pct = Math.max(0, Math.min(100, Math.round(t.pct || 0)));
-      const speed = t.speed ? ` · ${Math.round(t.speed)} MB/s` : '';
+      const pct = Math.max(0, Math.min(100, Math.round(t.percent || 0)));
+      const speed = t.speed_mbps ? ` · ${Math.round(t.speed_mbps)} MB/s` : '';
       el.innerHTML = `<div class="transfer-live">Transferring to library… ${pct}%${speed}</div>`;
     }
   }
