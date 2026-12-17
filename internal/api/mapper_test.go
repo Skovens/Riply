@@ -93,6 +93,8 @@ func TestRespondSuccessBodies(t *testing.T) {
 			map[string]any{"status": "cancelled"}},
 		{"eject", ripcycle.Eject{DrivePath: "/dev/sr0"}, ripcycle.Done{}, 200,
 			map[string]any{"status": "ok"}},
+		{"retract", ripcycle.Retract{DrivePath: "/dev/sr0"}, ripcycle.Done{}, 200,
+			map[string]any{"status": "ok"}},
 		{"set name", ripcycle.SetName{DrivePath: "/dev/sr0", Match: naming.Result{Title: "Foo"}}, ripcycle.Done{}, 200,
 			map[string]any{"status": "ok", "canonical_name": "Foo"}},
 		{"drive accept", ripcycle.AcceptDrive{DrivePath: "/dev/sr0"}, ripcycle.Accepted{Title: "Foo"}, 200,

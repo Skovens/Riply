@@ -77,6 +77,11 @@ type Ripper interface {
 	// Eject ejects the disc from the drive at devPath.
 	Eject(ctx context.Context, devPath string) error
 
+	// Retract closes the tray of the drive at devPath — the second half of
+	// an Eject (GLOSSARY.md: Retract (a tray)). The offer only exists after
+	// an Eject, so no rip can be running on this call.
+	Retract(ctx context.Context, devPath string) error
+
 	// Version returns the MakeMKV version string.
 	Version() string
 

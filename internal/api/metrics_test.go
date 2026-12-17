@@ -22,7 +22,8 @@ func (failingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-chan 
 	return ch
 }
 
-func (failingRipper) Eject(_ context.Context, _ string) error { return nil }
+func (failingRipper) Eject(_ context.Context, _ string) error   { return nil }
+func (failingRipper) Retract(_ context.Context, _ string) error { return nil }
 
 func (failingRipper) IsAvailable() bool { return true }
 

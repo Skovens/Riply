@@ -32,6 +32,37 @@ func TestHandleEjectUnknownDriveReturns404(t *testing.T) {
 	}
 }
 
+// --- handleRetract status mapping (the verb's behavior lives in
+// ripcycle's retract tests; these only pin the HTTP-shaped answers) ---
+
+func TestHandleRetractUnavailableReturns503(t *testing.T) {
+	s, _ := newRipServer(t, &unavailableRipper{})
+
+	rec := doJSON(t, s, http.MethodPost, "/api/drives/0/retract", nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("retract = %d, want 503", rec.Code)
+	}
+}
+
+func TestHandleRetractUnknownDriveReturns404(t *testing.T) {
+	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
+	rec := doJSON(t, s, http.MethodPost, "/api/drives/7/retract", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("retract = %d, want 404", rec.Code)
+	}
+}
+
+// A drive that never saw one of our ejects refuses the retract (409): the
+// seeded server's drive holds a disc, so no retract offer exists.
+func TestHandleRetractWithoutOutstandingEjectReturns409(t *testing.T) {
+	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
+
+	rec := doJSON(t, s, http.MethodPost, "/api/drives/0/retract", nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("retract = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+}
+
 // --- handleStartRip: unknown drive is HTTP-shaped (resolveDrive). ---
 
 func TestHandleStartRipUnknownDrive404(t *testing.T) {

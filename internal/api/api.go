@@ -169,6 +169,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/drives", s.handleDrives)
 	mux.HandleFunc("POST /api/drives/{index}/start", s.handleStartRip)
 	mux.HandleFunc("POST /api/drives/{index}/eject", s.handleEject)
+	mux.HandleFunc("POST /api/drives/{index}/retract", s.handleRetract)
 	for route, field := range driveToggles {
 		mux.HandleFunc("PUT /api/drives/{index}/"+route, s.handleToggleDrive(field))
 	}
@@ -425,6 +426,26 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cmd := ripcycle.Eject{DrivePath: drivePath}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
+}
+
+// handleRetract closes the tray the last Eject on this drive opened
+// (GLOSSARY.md: Retract (a tray)). The cycle refuses a drive with no
+// outstanding eject of ours (409); a MakeMKV-less server offers no
+// retract either, mirroring eject.
+func (s *Server) handleRetract(w http.ResponseWriter, r *http.Request) {
+	if s.ripper == nil || !s.ripper.IsAvailable() {
+		http.Error(w, "MakeMKV not installed", http.StatusServiceUnavailable)
+		return
+	}
+
+	drivePath, ok := s.resolveDrive(w, r)
+	if !ok {
+		return
+	}
+
+	cmd := ripcycle.Retract{DrivePath: drivePath}
 	rep, err := s.cycle.Apply(r.Context(), cmd)
 	respond(w, cmd, rep, err)
 }

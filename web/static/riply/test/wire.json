@@ -69,6 +69,7 @@
         "auto_sequence_enabled": true,
         "autorip_enabled": false,
         "has_disc": true,
+        "retractable": true,
         "canonical_name": "Show",
         "canonical_year": 2020,
         "canonical_provider": "tmdb",

@@ -48,6 +48,55 @@ test('stage lines: preparing, waiting, analyzing, saving', () => {
   assert.ok(!html.includes('indeterminate'), 'saving bar is determinate');
 });
 
+// The eject/retract toggle (GLOSSARY.md: Retract (a tray)): after one of
+// our ejects the same slot retracts the tray; the flip back rides state.
+test('retractable drive retracts instead of ejecting, same slot', () => {
+  const card = (over) => renderDrives({ ...base, drives: [drive({ state: 'no_disc', has_disc: false, ...over })] });
+
+  let html = card({ retractable: true });
+  assert.ok(html.includes('data-cmd="drive.retract"'), 'retract offered after our eject');
+  assert.ok(!html.includes('data-cmd="drive.eject"'), 'no eject while the offer stands');
+
+  html = card({});
+  assert.ok(html.includes('data-cmd="drive.eject"'), 'plain eject without an outstanding eject of ours');
+  assert.ok(!html.includes('data-cmd="drive.retract"'), 'no retract without the offer');
+});
+
+// Fixed action slots: both slots always render, the eject button lives in
+// the second slot in every state, and the conditional rows keep their
+// reserved containers even when empty.
+test('drive card slots and rows stay in place across states', () => {
+  const slots = (html) => {
+    const m = html.match(/<div class="card-actions">([\s\S]*?)<\/div>\s*<\/div>/);
+    return (m ? m[1] : '').match(/<div class="action-slot">/g) || [];
+  };
+  const secondSlot = (html) => {
+    const m = html.match(/<div class="action-slot">.*<\/div>\s*<div class="action-slot">([\s\S]*?)<\/div>/);
+    return m ? m[1] : '';
+  };
+
+  const empty = renderDrives({ ...base, drives: [drive({ state: 'no_disc', has_disc: false })] });
+  const ripping = renderDrives({
+    ...base,
+    drives: [drive({ state: 'ripping', active_rip: { id: 7, state: 'ripping' } })],
+    progress: { '/dev/sr0': { rip_phase: 'saving', percent: 40, speed_mbps: 6, total_bytes: 1000, estimated_total: 2000, title_index: 1, title_total: 2, phase_started: 0 } },
+  });
+
+  for (const html of [empty, ripping]) {
+    assert.equal(slots(html).length, 2, 'both action slots always render');
+    assert.ok(secondSlot(html).includes('data-drive-index="0"'), 'eject/retract lives in the second slot');
+  }
+
+  // Transient rows live in the poster overlay: they add no layout height,
+  // so the card's row set (and height) is identical in every state.
+  assert.ok(!empty.includes('thumb-overlay'), 'no overlay without transient rows');
+  assert.ok(ripping.includes('thumb-overlay'), 'ripping carries the overlay');
+  assert.ok(ripping.includes('card-progress') || ripping.includes('progress-bar'), 'progress rides the overlay');
+  assert.ok(secondSlot(empty).includes('>Eject</button>'), 'no-disc eject in slot two');
+  assert.ok(ripping.includes('>Abort</button>'), 'ripping abort in slot one');
+  assert.ok(empty.includes('<div class="action-slot"></div>'), 'N/A primary slot is empty reserved space');
+});
+
 test('queued accept renders the rip-level Undo on the drive card', () => {
   const html = renderDrives({
     ...base,

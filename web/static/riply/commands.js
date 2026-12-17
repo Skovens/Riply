@@ -29,6 +29,13 @@ export const COMMANDS = {
     method: 'POST', url: (st, a) => driveURL(st, a, 'eject'),
     success: () => 'Disc ejected',
   },
+  'drive.retract': {
+    method: 'POST', url: (st, a) => driveURL(st, a, 'retract'),
+    success: () => 'Tray closed',
+    // No SSE event carries the flip back to Eject — the retractable flag
+    // rides this refetch.
+    refetch: ['main'],
+  },
   'drive.autoNaming': {
     method: 'PUT', url: (st, a) => driveURL(st, a, 'auto-naming'),
     body: (st, a) => ({ enabled: a.enabled }),

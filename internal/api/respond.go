@@ -88,6 +88,9 @@ func respondReply(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Repl
 	case ripcycle.Eject:
 		writeJSON(w, map[string]string{"status": "ok"})
 
+	case ripcycle.Retract:
+		writeJSON(w, map[string]string{"status": "ok"})
+
 	case ripcycle.SetName:
 		writeJSON(w, map[string]string{"status": "ok", "canonical_name": cmd.Match.Title})
 

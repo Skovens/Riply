@@ -85,6 +85,12 @@ h2 {
   border-radius: var(--radius);
   padding: 1.25rem;
   transition: box-shadow 0.2s;
+  /* Content rows collapse to natural height when empty; the toggles+buttons
+     group pins to the card's bottom edge, so the buttons sit in the same
+     place in every state without reserved blank rows (the drive grid
+     stretches sibling cards to one row height). */
+  display: flex;
+  flex-direction: column;
 }
 
 .drive-card:hover {
@@ -94,6 +100,7 @@ h2 {
 /* Drive thumbnail - poster placeholder or TMDb image */
 .drive-thumbnail {
   margin-bottom: 0.75rem;
+  position: relative;
 }
 
 .drive-thumbnail .poster {
@@ -161,7 +168,10 @@ h2 {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  flex-wrap: wrap;
+  /* One line, always: a long title clamps instead of wrapping, so the
+     card's height never changes with its content. */
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
 
 .disc-info .raw-name {
@@ -180,7 +190,14 @@ h2 {
 .disc-info .canonical-name {
   color: var(--success);
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
 }
+.disc-info .arrow,
+.disc-info .btn-small,
+.disc-info .year { flex-shrink: 0; }
 .disc-info .year {
   color: var(--muted);
   font-weight: 400;
@@ -250,10 +267,43 @@ h2 {
   margin-bottom: 0.75rem;
 }
 
+/* The thumbnail overlay: the card's transient rows (activity, suggestion,
+   needs-input, rip progress) float over the poster's bottom edge — they add
+   no layout height, so the card's height is constant across states. */
+.thumb-overlay {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  padding: 1.75rem 0.6rem 0.45rem;
+  background: linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.72));
+  border-radius: 0 0 4px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.thumb-overlay .disc-info,
+.thumb-overlay .next-up,
+.thumb-overlay .needs-input,
+.thumb-overlay .progress-bar { margin: 0; }
+.thumb-overlay .speed-info { margin: 0; font-size: 0.75rem; }
+
+/* The card's bottom group: the three toggles and the action row, pinned to
+   the bottom edge by the card's flex column (margin-top: auto). */
+.card-footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.card-footer .auto-naming-toggle { margin: 0; }
+.card-footer .card-actions { margin: 0; }
+
+/* Two fixed action slots: the state's primary action left, eject/retract
+   right-aligned — its x position is the card edge in every state. */
 .card-actions {
   display: flex;
+  justify-content: space-between;
+  align-items: center;
   gap: 0.5rem;
-  margin-top: 1rem;
 }
 
 /* Buttons */

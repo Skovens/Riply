@@ -49,9 +49,10 @@ func (r *instantRipper) Rip(ctx context.Context, _ string, outDir string, _ int6
 	return ch
 }
 
-func (r *instantRipper) Eject(_ context.Context, _ string) error { return nil }
-func (r *instantRipper) Version() string                         { return "test" }
-func (r *instantRipper) IsAvailable() bool                       { return true }
+func (r *instantRipper) Eject(_ context.Context, _ string) error   { return nil }
+func (r *instantRipper) Retract(_ context.Context, _ string) error { return nil }
+func (r *instantRipper) Version() string                           { return "test" }
+func (r *instantRipper) IsAvailable() bool                         { return true }
 
 func newRipServer(t *testing.T, ripper rip.Ripper) (*Server, *drive.Scanner) {
 	t.Helper()
@@ -134,9 +135,10 @@ func (r *recordingRipper) Rip(_ context.Context, _ string, _ string, _ int64) <-
 	close(ch)
 	return ch
 }
-func (r *recordingRipper) Eject(_ context.Context, _ string) error { return nil }
-func (r *recordingRipper) Version() string                         { return "fake" }
-func (r *recordingRipper) IsAvailable() bool                       { return true }
+func (r *recordingRipper) Eject(_ context.Context, _ string) error   { return nil }
+func (r *recordingRipper) Retract(_ context.Context, _ string) error { return nil }
+func (r *recordingRipper) Version() string                           { return "fake" }
+func (r *recordingRipper) IsAvailable() bool                         { return true }
 func (r *recordingRipper) SetMinTitleLength(seconds int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

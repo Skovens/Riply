@@ -22,9 +22,10 @@ import (
 // the disc-resolution methods the old wide Ripper forced on every fake.
 type baseRipper struct{}
 
-func (baseRipper) Eject(_ context.Context, _ string) error { return nil }
-func (baseRipper) Version() string                         { return "test" }
-func (baseRipper) IsAvailable() bool                       { return true }
+func (baseRipper) Eject(_ context.Context, _ string) error   { return nil }
+func (baseRipper) Retract(_ context.Context, _ string) error { return nil }
+func (baseRipper) Version() string                           { return "test" }
+func (baseRipper) IsAvailable() bool                         { return true }
 
 // instantRipper produces one MKV into the session's outDir, optionally waits
 // on a block channel, then completes — the fastest realistic path into the
