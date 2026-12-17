@@ -65,3 +65,26 @@ export function joinCommand(argv) {
     return '"' + el.replace(/(["\\])/g, '\\$1') + '"';
   }).join(' ');
 }
+
+// The backend-selection dropdown's presets — the command lines a standard
+// install needs, one entry each. The text input stays the single source of
+// truth: a preset pick prefills it (never saves), and any value that does
+// not match a preset exactly reads back as 'custom', so a hand-tuned
+// backend survives a re-render.
+export const BACKEND_PRESETS = {
+  default: '',
+  flatpak: 'flatpak run --command=makemkvcon com.makemkv.MakeMKV',
+  snap: 'snap run makemkv.makemkvcon',
+};
+
+/**
+ * Which preset (or 'custom') the current text-input value is.
+ * @param {string} commandLine
+ * @returns {string}
+ */
+export function presetFor(commandLine) {
+  for (const [preset, line] of Object.entries(BACKEND_PRESETS)) {
+    if (commandLine === line) return preset;
+  }
+  return 'custom';
+}

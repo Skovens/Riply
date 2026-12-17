@@ -2,7 +2,7 @@
 // input and the makemkv_command argv array. Synchronous, no DOM.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { splitCommand, joinCommand } from '../command-args.js';
+import { splitCommand, joinCommand, presetFor } from '../command-args.js';
 
 test('splitCommand: empty and whitespace-only input yields no argv', () => {
   assert.deepEqual(splitCommand(''), []);
@@ -42,6 +42,16 @@ test('joinCommand: quotes words with whitespace and escapes quotes', () => {
   assert.equal(joinCommand(['/usr/bin/my makemkvcon']), '"/usr/bin/my makemkvcon"');
   assert.equal(joinCommand(['a"b']), '"a\\"b"');
   assert.equal(joinCommand([]), '');
+});
+
+test('presetFor: standard installs map to presets, anything else is custom', () => {
+  assert.equal(presetFor(''), 'default');
+  assert.equal(presetFor('makemkvcon'), 'custom');
+  assert.equal(presetFor('flatpak run --command=makemkvcon com.makemkv.MakeMKV'), 'flatpak');
+  assert.equal(presetFor('snap run makemkv.makemkvcon'), 'snap');
+  // hand-tuned variants survive as Custom
+  assert.equal(presetFor('flatpak run --command=makemkvcon org.custom.MakeMKV'), 'custom');
+  assert.equal(presetFor('"/usr/bin/my makemkvcon"'), 'custom');
 });
 
 test('round trip: split(join(argv)) equals argv', () => {

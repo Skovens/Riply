@@ -87,16 +87,15 @@
           <input type="number" id="move_fill_limit_percent" name="move_fill_limit_percent" min="0" max="100" placeholder="95">
         </div>
         <div class="form-group">
-          <label for="makemkv_command">MakeMKV Command</label>
-          <p class="form-hint">
-            How Riply launches makemkvcon.<br>
-            Words separated by spaces; double quotes for words with spaces.<br>
-            Empty = <code>makemkvcon</code> on PATH.<br>
-            Flatpak MakeMKV: <code>flatpak run --command=makemkvcon com.makemkv.MakeMKV</code><br>
-            Snap: <code>snap run makemkv.makemkvcon</code><br>
-            Takes effect after restart.
-          </p>
-          <input type="text" id="makemkv_command" name="makemkv_command" placeholder="makemkvcon" spellcheck="false">
+          <label for="makemkv_backend_preset">MakeMKV Backend Selection</label>
+          <select id="makemkv_backend_preset" name="makemkv_backend_preset">
+            <option value="default">Default — makemkvcon on PATH</option>
+            <option value="flatpak">Flatpak</option>
+            <option value="snap">Snap</option>
+            <option value="custom">Custom</option>
+          </select>
+          <input type="text" id="makemkv_command" name="makemkv_command" placeholder="makemkvcon" spellcheck="false" list="path-options">
+          <p class="form-hint">Takes effect after restart.</p>
         </div>
         <div class="form-group">
           <label for="tmdb_api_key">TMDb API Key</label>
