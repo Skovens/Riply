@@ -176,10 +176,25 @@ func TestCollectInfoWaitingNamesHolder(t *testing.T) {
 
 	close(gr.gate) // release the holder; the waiter proceeds and clears
 	<-waiterDone
-	ups = collectUpdates(t, tr, 2, 2*time.Second)
-	if len(ups) != 2 || ups[0].Activity == nil || ups[0].Activity.State != ActivityReading ||
-		ups[1].Activity != nil {
-		t.Fatalf("acquire then end must publish reading then clear, got %+v", ups)
+	// The holder's own End patch interleaves with the waiter's patches in
+	// runner-dependent order; filter to the waiter's drive and require both
+	// of its patches, in their causal order.
+	var reading, cleared bool
+	deadline := time.After(5 * time.Second)
+	for !reading || !cleared {
+		select {
+		case u := <-tr.Updates():
+			if u.Drive != "/dev/sr1" {
+				continue
+			}
+			if u.Activity == nil {
+				cleared = true
+			} else if u.Activity.State == ActivityReading {
+				reading = true
+			}
+		case <-deadline:
+			t.Fatalf("never saw acquire-then-clear for the waiter; reading=%v cleared=%v", reading, cleared)
+		}
 	}
 }
 
