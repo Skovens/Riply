@@ -5,7 +5,6 @@
     "activity": {
       "state": "waiting",
       "detail": "waiting_info",
-      "started_at": 1734336000,
       "holder": "/dev/sr1"
     }
   },
@@ -113,8 +112,7 @@
         },
         "activity": {
           "state": "reading",
-          "detail": "asking_makemkv",
-          "started_at": 1734336000
+          "detail": "asking_makemkv"
         },
         "media_type": "tv",
         "disc_info": {

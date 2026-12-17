@@ -154,21 +154,19 @@ function driveCard(st, d, index) {
 // makemkvcon doing". The server decides state/detail/holder/started_at;
 // this is only the sentences for them, never a re-derivation.
 
-// activityLine renders one MakeMKV activity line. Elapsed ages from the
-// server-declared started_at (the rip row's rule); the holder drive's name
-// is a display lookup on the drives the state already holds.
+// activityLine renders one MakeMKV activity line: transition-only copy —
+// what the run is, never how long (a frozen number lies; ADR-0026). The
+// holder drive's name is a display lookup on the drives the state holds.
 function activityLine(st, act) {
   const holder = st.drives.find(x => x.path === act.holder);
   const holderName = holder ? holder.name : act.holder;
-  const secs = Math.max(0, Date.now() / 1000 - act.started_at);
-  const suffix = act.started_at ? ` (${formatETA(secs)})` : '';
   let text;
   if (act.state === 'waiting' && act.detail === 'waiting_info') {
     text = holderName
-      ? `Waiting for MakeMKV to free up — ${holderName}'s info run${suffix}`
-      : `Waiting for MakeMKV to free up${suffix}`;
+      ? `Waiting for MakeMKV to free up — ${holderName}'s info run`
+      : 'Waiting for MakeMKV to free up';
   } else {
-    text = `Reading disc — asking MakeMKV${suffix}`;
+    text = 'Reading disc — asking MakeMKV';
   }
   return `<div class="disc-info activity-line">${esc(text)}</div>`;
 }

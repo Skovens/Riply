@@ -92,7 +92,7 @@ The server-declared stage a running rip is in: **Preparing** (resolving the driv
 
 ## MakeMKV activity
 
-The liveness state of one makemkvcon invocation — what the run is, where it stands, and how long it has been going — published while it runs and rendered on the drive card. Covers the info-class runs (the drive-index enumeration, the wait behind another drive's info run); the availability probe is never shown, and raw makemkvcon text stays out (that lives in the raw capture). The elapsed time ticks via heartbeats; the line vanishes the moment the run ends. Contrast the **Rip phase** (the running rip's own richer stage vocabulary, which the activity stream deliberately does not re-cover) and the **Disc-info disposition** (the card's title line that renders it).
+The liveness state of one makemkvcon invocation — what the run is and, when it waits, which drive it waits behind — published while it runs and rendered on the drive card. Covers the info-class runs (the drive-index enumeration, the wait behind another drive's info run); the availability probe is never shown, and raw makemkvcon text stays out (that lives in the raw capture). Transition-only: the line appears when the run's state changes and vanishes the moment the run ends — it never shows a duration, because a duration that only updates on re-renders freezes into a lie. Contrast the **Rip phase** (the running rip's own richer stage vocabulary, which the activity stream deliberately does not re-cover) and the **Disc-info disposition** (the card's title line that renders it).
 
 ## Rip progress (event)
 

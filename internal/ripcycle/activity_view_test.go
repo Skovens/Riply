@@ -27,7 +27,7 @@ func TestDriveRowCarriesActivity(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
 	tc.scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DriveDiscovered, Path: "/dev/sr1"})
 	tc.cycle.activity = stubActivity{snap: map[string]rip.Activity{
-		"/dev/sr0": {State: rip.ActivityWaiting, Detail: rip.DetailWaitingInfo, StartedAt: 1734336000, Holder: "/dev/sr1"},
+		"/dev/sr0": {State: rip.ActivityWaiting, Detail: rip.DetailWaitingInfo, Holder: "/dev/sr1"},
 	}}
 
 	out, err := json.Marshal(tc.cycle.View(context.Background()).Drives)
@@ -53,6 +53,9 @@ func TestDriveRowCarriesActivity(t *testing.T) {
 	act, _ := with["activity"].(map[string]any)
 	if act == nil || act["state"] != "waiting" || act["holder"] != "/dev/sr1" || act["detail"] != "waiting_info" {
 		t.Fatalf("drive with a live run must carry the activity, got %v", with["activity"])
+	}
+	if _, present := act["started_at"]; present {
+		t.Fatalf("activity must not carry a started_at (transition-only, ADR-0026), got %v", act)
 	}
 	if _, present := without["activity"]; present {
 		t.Fatalf("drive without a run must omit activity, got %v", without["activity"])

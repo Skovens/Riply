@@ -238,7 +238,7 @@ func relayActivity(ctx context.Context, tracker rip.ActivityTracker, sseMgr *sse
 			}
 			var a *sse.Activity
 			if u.Activity != nil {
-				a = &sse.Activity{State: u.Activity.State, Detail: u.Activity.Detail, StartedAt: u.Activity.StartedAt, Holder: u.Activity.Holder}
+				a = &sse.Activity{State: u.Activity.State, Detail: u.Activity.Detail, Holder: u.Activity.Holder}
 			}
 			sseMgr.Publish(sse.Event{
 				Type:     "makemkv_activity",

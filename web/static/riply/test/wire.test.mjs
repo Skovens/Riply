@@ -58,7 +58,7 @@ test('the activity event patches the drive card, and a nil patch clears it', () 
   // seeded: the view row carries the activity shape (ADR-0026)
   const seeded = state().activity[wire.view.drives[0].path];
   assert.equal(seeded.state, wire.view.drives[0].activity.state);
-  assert.equal(seeded.started_at, wire.view.drives[0].activity.started_at);
+  assert.equal(seeded.detail, wire.view.drives[0].activity.detail);
 
   // the golden activity event patches the same slot
   store.event(wire.activity_event);
@@ -114,7 +114,18 @@ test('the activity line renders the server-declared state as copy', () => {
   };
   const html = renderDrives(st);
   // the golden drive row is named (kind 'named'), so the line joins the
-  // card below the title line with its elapsed readout
+  // card below the title line
   assert.ok(html.includes('activity-line'), 'activity line rendered');
   assert.ok(html.includes('Reading disc — asking MakeMKV'));
+});
+
+test('the activity line never shows a duration', () => {
+  const drives = wire.view.drives;
+  const st = {
+    drives, rips: [], progress: {}, transfers: {}, inFlight: {},
+    library: { entries: [], series: [], movies: 0, episodes: 0, scanned_at: '' },
+  };
+  const html = renderDrives(st);
+  const line = html.match(/activity-line">([^<]*)</)?.[1] ?? '';
+  assert.ok(!/\d+s\)|\d+m /.test(line), `activity line must not carry a duration, got: ${line}`);
 });

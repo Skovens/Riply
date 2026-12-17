@@ -26,10 +26,9 @@ type Event struct {
 // the wiring translates, exactly as it does for rip.Progress. Snapshot-
 // carried: the View seeds each drive row's activity, the event patches it.
 type Activity struct {
-	State     string `json:"state"`            // reading | waiting
-	Detail    string `json:"detail,omitempty"` // asking_makemkv | waiting_info
-	StartedAt int64  `json:"started_at"`       // unix seconds when the run began
-	Holder    string `json:"holder,omitempty"` // waiting only: the holding drive's path
+	State  string `json:"state"`            // reading | waiting
+	Detail string `json:"detail,omitempty"` // asking_makemkv | waiting_info
+	Holder string `json:"holder,omitempty"` // waiting only: the holding drive's path
 }
 
 // AllTypes returns every event type Riply publishes. The frontend wire

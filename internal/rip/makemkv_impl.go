@@ -106,15 +106,17 @@ type discResolver struct {
 // suffix fallback and cross-reading the other drive's disc).
 func (r *discResolver) collectInfo(ctx context.Context, timeout time.Duration, args []string, run *activityRun) (string, error) {
 	waited := time.Now()
-	r.infoMu.Lock()
+	// ADR-0026: a contended info resource becomes waiting activity while
+	// the run is actually blocked — naming the holder while it still holds
+	// the resource. A millisecond contention publishes a waiting/reading
+	// pair that coalesces in the render; a delay here would push a rip's
+	// own start back, and rips are never serialised (ADR-0018).
+	if !r.infoMu.TryLock() {
+		r.act.Wait(run)
+		r.infoMu.Lock()
+	}
 	if d := time.Since(waited); d > 500*time.Millisecond {
 		logger.Info("Info invocation waited for another makemkvcon info run", "waited_ms", d.Milliseconds(), "args", strings.Join(args, " "))
-	}
-	// ADR-0026: a queue wait long enough to be worth showing becomes
-	// waiting activity naming the holder; acquiring the lock flips it back
-	// to reading and makes later waiters name this run as their holder.
-	if d := time.Since(waited); d > activityWaitVisible {
-		r.act.Wait(run)
 	}
 	r.act.Acquire(run)
 	defer func() {

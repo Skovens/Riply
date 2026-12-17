@@ -48,7 +48,7 @@ func TestWireContract(t *testing.T) {
 	}
 	// The MakeMKV activity event (ADR-0026): one info-class run's liveness,
 	// patched per drive card. Waiting carries the holder's path.
-	activity := sse.Activity{State: "waiting", Detail: "waiting_info", StartedAt: 1734336000, Holder: "/dev/sr1"}
+	activity := sse.Activity{State: "waiting", Detail: "waiting_info", Holder: "/dev/sr1"}
 	activityEvent := sse.Event{
 		Type:     "makemkv_activity",
 		Drive:    "/dev/sr0",
@@ -84,7 +84,7 @@ func TestWireContract(t *testing.T) {
 		},
 		// Activity rides the drive row so the reload path is pinned too
 		// (ADR-0026: snapshot-carried) — again a shape, not a realistic moment.
-		Activity: &sse.Activity{State: "reading", Detail: "asking_makemkv", StartedAt: 1734336000},
+		Activity: &sse.Activity{State: "reading", Detail: "asking_makemkv"},
 	}
 	title := &rs.Title{
 		SourceFile: "SHOW_t03.mkv", SizeMB: 4200.5, IsMainFile: true,

@@ -131,7 +131,7 @@ func seedTitle(parts ...string) string {
 // activityWire translates a resolver-side Activity into its wire shape —
 // the same seam discipline as rip.Progress → sse.Progress (pipeline.go).
 func activityWire(a rip.Activity) *sse.Activity {
-	return &sse.Activity{State: a.State, Detail: a.Detail, StartedAt: a.StartedAt, Holder: a.Holder}
+	return &sse.Activity{State: a.State, Detail: a.Detail, Holder: a.Holder}
 }
 
 // driveSearchSeed seeds a drive card's search. With an active rip the

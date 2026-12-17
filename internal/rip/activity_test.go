@@ -2,23 +2,13 @@ package rip
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 )
 
-// The tracker tests use the real clock with shrunken intervals — the same
-// shape the tracker publishes in production, only faster.
-
-func shortenActivityVars(t *testing.T) {
-	t.Helper()
-	oldWait, oldBeat := activityWaitVisible, activityHeartbeat
-	activityWaitVisible = time.Millisecond
-	activityHeartbeat = 10 * time.Millisecond
-	t.Cleanup(func() {
-		activityWaitVisible = oldWait
-		activityHeartbeat = oldBeat
-	})
-}
+// The tracker tests run transition-only semantics: patches are published
+// on state changes and at End, never on a timer.
 
 func collectUpdates(t *testing.T, tr *activityTracker, n int, d time.Duration) []Update {
 	t.Helper()
@@ -35,8 +25,18 @@ func collectUpdates(t *testing.T, tr *activityTracker, n int, d time.Duration) [
 	return got
 }
 
+func drain(t *testing.T, tr *activityTracker) {
+	t.Helper()
+	for {
+		select {
+		case <-tr.Updates():
+		default:
+			return
+		}
+	}
+}
+
 func TestActivityRunLifecycle(t *testing.T) {
-	shortenActivityVars(t)
 	tr := newActivityTracker()
 
 	run := tr.Start("/dev/sr0", DetailAskingMakeMKV)
@@ -48,10 +48,9 @@ func TestActivityRunLifecycle(t *testing.T) {
 		t.Fatalf("snapshot must carry the reading run, got %+v", snap)
 	}
 
-	// The heartbeat keeps re-publishing so elapsed keeps ticking.
-	ups = collectUpdates(t, tr, 1, time.Second)
-	if len(ups) != 1 || ups[0].Activity == nil {
-		t.Fatalf("heartbeat must re-publish the live run, got %+v", ups)
+	// Transition-only: no timer re-publishes an unchanged state.
+	if ups := collectUpdates(t, tr, 1, 100*time.Millisecond); len(ups) != 0 {
+		t.Fatalf("an unchanged run must stay silent, got %+v", ups)
 	}
 
 	tr.End(run)
@@ -65,14 +64,6 @@ func TestActivityRunLifecycle(t *testing.T) {
 }
 
 func TestActivityWaitNamesHolder(t *testing.T) {
-	shortenActivityVars(t)
-	// The heartbeat re-publishes on its own cadence and would race this
-	// test's expectation of "exactly one patch per decision"; the lifecycle
-	// test covers the heartbeat.
-	oldBeat, oldWait := activityHeartbeat, activityWaitVisible
-	activityHeartbeat = time.Hour
-	activityWaitVisible = 0 // elapsed-since-Start races a 1ms threshold; 0 always shows
-	t.Cleanup(func() { activityHeartbeat, activityWaitVisible = oldBeat, oldWait })
 	tr := newActivityTracker()
 
 	holder := tr.Start("/dev/sr0", DetailAskingMakeMKV)
@@ -113,25 +104,6 @@ func TestActivityWaitNamesHolder(t *testing.T) {
 	}
 }
 
-func TestActivitySubThresholdWaitNeverVisible(t *testing.T) {
-	tr := newActivityTracker()
-	oldWait := activityWaitVisible
-	activityWaitVisible = time.Hour // nothing crosses it
-	t.Cleanup(func() { activityWaitVisible = oldWait })
-
-	run := tr.Start("/dev/sr0", DetailAskingMakeMKV)
-	tr.Wait(run) // below the visibility threshold
-	tr.Acquire(run)
-	tr.End(run)
-	ups := collectUpdates(t, tr, 2, 200*time.Millisecond)
-	if len(ups) != 2 {
-		t.Fatalf("expected exactly Start and End patches, got %+v", ups)
-	}
-	if ups[0].Activity.State != ActivityReading || ups[1].Activity != nil {
-		t.Fatalf("no waiting patch may appear for a sub-threshold wait, got %+v", ups)
-	}
-}
-
 func TestActivitySupersededRunEndLeavesNewerRun(t *testing.T) {
 	tr := newActivityTracker()
 
@@ -151,14 +123,70 @@ func TestActivitySupersededRunEndLeavesNewerRun(t *testing.T) {
 	}
 }
 
+// gateRunner holds its first invocation open until released — the
+// contention the infoMu serialization produces on two drives.
+type gateRunner struct {
+	startOnce sync.Once
+	gate      chan struct{}
+	started   chan struct{}
+}
+
+func newGateRunner() *gateRunner {
+	return &gateRunner{gate: make(chan struct{}), started: make(chan struct{})}
+}
+
+func (g *gateRunner) run(ctx context.Context, args []string) (<-chan procEvent, error) {
+	g.startOnce.Do(func() { close(g.started) })
+	<-g.gate
+	ch := make(chan procEvent, 2)
+	ch <- procLine{text: `DRV:0,2,9999,1,"NAME","/dev/sr0"`}
+	ch <- procDone{}
+	close(ch)
+	return ch, nil
+}
+
+// TestCollectInfoWaitingNamesHolder drives the resolver end to end through
+// real infoMu contention: the second drive's blocked run must publish
+// waiting while it is actually blocked, naming the drive that holds the
+// resource — not after the lock is already free.
+func TestCollectInfoWaitingNamesHolder(t *testing.T) {
+	gr := newGateRunner()
+	_, res, tr := newMakeMKVWithRunner("", gr)
+
+	go res.GetDiscName(context.Background(), "/dev/sr0")
+	<-gr.started // the holder run is inside its invocation, holding infoMu
+	drain(t, tr) // the holder's Start patch is not what this test collects
+
+	waiterDone := make(chan struct{})
+	go func() {
+		defer close(waiterDone)
+		res.GetDiscName(context.Background(), "/dev/sr1")
+	}()
+
+	// The waiter must publish waiting naming the holder while blocked.
+	// Its own Start patch (reading) races in first; the waiting patch is
+	// the one under test.
+	ups := collectUpdates(t, tr, 2, 2*time.Second)
+	if len(ups) != 2 || ups[1].Drive != "/dev/sr1" || ups[1].Activity == nil {
+		t.Fatalf("blocked waiter must publish waiting, got %+v", ups)
+	}
+	if ups[1].Activity.State != ActivityWaiting || ups[1].Activity.Holder != "/dev/sr0" {
+		t.Fatalf("waiting activity must name the holding drive, got %+v", ups[1].Activity)
+	}
+
+	close(gr.gate) // release the holder; the waiter proceeds and clears
+	<-waiterDone
+	ups = collectUpdates(t, tr, 2, 2*time.Second)
+	if len(ups) != 2 || ups[0].Activity == nil || ups[0].Activity.State != ActivityReading ||
+		ups[1].Activity != nil {
+		t.Fatalf("acquire then end must publish reading then clear, got %+v", ups)
+	}
+}
+
 // TestGetDiscNamePublishesActivity drives the resolver end to end on a
 // fake runner: the enumeration's activity appears at Start and clears at
 // End, and the tracker satisfies the ActivityTracker consumers see.
 func TestGetDiscNamePublishesActivity(t *testing.T) {
-	shortenActivityVars(t)
-	oldBeat := activityHeartbeat
-	activityHeartbeat = time.Hour // the assertions want the exact start/clear pair
-	t.Cleanup(func() { activityHeartbeat = oldBeat })
 	fr := &fakeRunner{lines: []string{
 		`DRV:0,2,9999,1,"MY_MOVIE","/dev/sr0"`,
 	}}
@@ -182,16 +210,5 @@ func TestGetDiscNamePublishesActivity(t *testing.T) {
 	}
 	if snap := iface.Snapshot(); len(snap) != 0 {
 		t.Fatalf("no activity after a finished run, got %+v", snap)
-	}
-}
-
-func drain(t *testing.T, tr *activityTracker) {
-	t.Helper()
-	for {
-		select {
-		case <-tr.Updates():
-		default:
-			return
-		}
 	}
 }

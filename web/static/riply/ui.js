@@ -40,9 +40,10 @@ export function mountUI(root, store) {
   }
 
   function render(state) {
-    // banners (shutdown + MakeMKV) — cheap, checked every notify
+    // banners (shutdown + MakeMKV + connection) — cheap, checked every notify
     renderBanner(state);
     renderMakemkv(state);
+    renderConnection(state);
     if ($('dir-breadcrumb')) $('dir-breadcrumb').textContent = state.dir.listing?.dir ?? state.dir.dir ?? '';
 
     // modal visibility
@@ -122,6 +123,24 @@ export function mountUI(root, store) {
         document.body.prepend(el);
       }
       el.textContent = `${state.banner.message} — reloading when the server is back…`;
+    } else if (el) {
+      el.remove();
+    }
+  }
+
+  // The page never hides a dead connection: while the transport is
+  // reconnecting, everything on screen may be stale, so the state is
+  // announced instead of left for the user to discover by pressing F5.
+  function renderConnection(state) {
+    let el = document.querySelector('.connection-banner');
+    if (state.connection === 'reconnecting') {
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'connection-banner';
+        el.setAttribute('role', 'status');
+        document.body.prepend(el);
+      }
+      el.textContent = 'Connection lost — updating paused, reconnecting…';
     } else if (el) {
       el.remove();
     }
