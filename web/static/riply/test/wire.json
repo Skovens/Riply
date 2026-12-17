@@ -2,6 +2,9 @@
   "activity_event": {
     "type": "makemkv_activity",
     "drive": "/dev/sr0",
+    "views": [
+      "main"
+    ],
     "activity": {
       "state": "waiting",
       "detail": "waiting_info",

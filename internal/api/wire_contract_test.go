@@ -53,6 +53,7 @@ func TestWireContract(t *testing.T) {
 		Type:     "makemkv_activity",
 		Drive:    "/dev/sr0",
 		Activity: &activity,
+		Views:    []string{"main"}, // transitions re-render the card (ADR-0026)
 	}
 
 	// One composite view response with every field the frontend renders.
