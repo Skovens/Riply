@@ -296,6 +296,24 @@ test('transfer overlay: progress writes the slot, accepted/canceled delete it', 
   assert.equal(state().transfers[12], undefined, 'rip_accepted removes the transfer');
 });
 
+test('activity transitions refetch main: the line renders from the row (ADR-0026)', () => {
+  const { store, effects, state } = setup();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', mainView([driveRipping]), f.seq);
+
+  const base = effects.length;
+  // a run ending: the clear patch carries the views the server declared
+  store.event({ type: 'makemkv_activity', drive: '/dev/sr0', activity: null, views: ['main'] });
+  assert.equal(state().activity['/dev/sr0'], null, 'slot cleared');
+  assert.ok(lastFetchSince(effects, 'main', base), 'declared view refetched — the stale row dies');
+
+  // the 1Hz progress stream stays patch-only: no refetch per tick
+  const base2 = effects.length;
+  store.event({ type: 'rip_progress', drive: '/dev/sr0', progress: { percent: 10, speed_mbps: 5 } });
+  assert.ok(!lastFetchSince(effects, 'main', base2), 'no refetch for progress');
+});
+
 test('shutdown stops the connection; recovery to open resyncs everything', () => {
   const { store, effects, state } = setup();
   store.start();

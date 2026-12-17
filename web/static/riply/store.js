@@ -149,12 +149,21 @@ export function createStore() {
           effects.push(...SYNTHETIC[evt.type](s, evt));
           return;
         }
-        // overlay events: patch overlay state, no toast, no refresh
+        // Overlay events: patch overlay state, no toast. An overlay event may
+        // still name views it invalidated — the makemkv_activity line renders
+        // from the View's row (ADR-0026), so its transitions (a run ending,
+        // a waiter acquiring) refetch main like a regular event. Without
+        // this, the line renders once and freezes into a lie the next
+        // snapshot would disown.
         if (OVERLAYS[evt.type]) {
           OVERLAYS[evt.type](s, evt);
           if (evt.type === 'rip_progress') s.rev.progress++;
           else if (evt.type === 'makemkv_activity') s.rev.activity++;
           else s.rev.transfers++;
+          for (const v of evt.views || []) {
+            if (!KNOWN_VIEWS.has(v)) { toast(effects, `Unknown view: ${v}`, 'error'); continue; }
+            effects.push(fetchEffectOf(s, v));
+          }
           return;
         }
         // regular events: the display policy table
