@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -45,18 +46,25 @@ func main() {
 	var ripper rip.Ripper
 	var resolver rip.DiscResolver
 	var activity rip.ActivityTracker
-	makemkvPath := cfg.Makemkv
-	if makemkvPath == "" {
-		makemkvPath = "makemkvcon"
-	}
-	ripper, resolver, activity = rip.NewMakeMKV(makemkvPath)
+	makemkvCommand := cfg.MakemkvCommandOrDefault()
+	ripper, resolver, activity = rip.NewMakeMKV(makemkvCommand)
+	warnSnapTempDir(makemkvCommand, cfg.TempDir)
 
 	if !ripper.IsAvailable() {
-		// Fresh-machine offer: MakeMKV is missing, so suggest installing it.
-		// Interactive terminals get a Y/n prompt; anything else (a service
-		// launch, a piped stdin) only sees the manual steps, so an
-		// unattended server is never blocked on a TTY read.
-		ripper, resolver, activity = maybeInstallMakeMKV(ripper, resolver, activity, makemkvPath)
+		// A packaged MakeMKV (flatpak/snap) installed but not configured is
+		// the common fresh-machine case. Point at it — never switch
+		// silently: the backend changes rip behavior on real hardware, and
+		// that decision belongs to the user via settings (ADR-0027).
+		if hint := packagedMakeMKVHint(makemkvCommand); hint != "" {
+			logger.Warn(hint)
+		} else {
+			// Fresh-machine offer: MakeMKV is missing, so suggest
+			// installing it. Interactive terminals get a Y/n prompt;
+			// anything else (a service launch, a piped stdin) only sees
+			// the manual steps, so an unattended server is never blocked
+			// on a TTY read.
+			ripper, resolver, activity = maybeInstallMakeMKV(ripper, resolver, activity, makemkvCommand)
+		}
 	}
 
 	if !ripper.IsAvailable() {
@@ -197,6 +205,53 @@ func main() {
 	os.Exit(0)
 }
 
+// flatpakAppID is the Flathub app id of the community MakeMKV flatpak.
+const flatpakAppID = "com.makemkv.MakeMKV"
+
+// packagedMakeMKVHint reports that a packaged MakeMKV is installed but not
+// what the backend command launches — the exact makemkv_command snippet to
+// set, restart included (the backend is restart-only like http_port). A
+// non-empty return means the source-build offer must stay quiet: installing
+// a second MakeMKV under an existing flatpak is never what the user wants.
+func packagedMakeMKVHint(command []string) string {
+	if rip.IsFlatpakCommand(command) || rip.IsSnapCommand(command) {
+		// The backend already routes into a package; a failing wrapper is
+		// that package's problem, not a fresh machine's.
+		return ""
+	}
+	if _, err := exec.LookPath("flatpak"); err == nil &&
+		exec.Command("flatpak", "info", flatpakAppID).Run() == nil {
+		return "MakeMKV flatpak detected but not used — set makemkv_command = " +
+			"[\"flatpak\", \"run\", \"--command=makemkvcon\", \"" + flatpakAppID + "\"]" +
+			" in config.toml (or via Settings) and restart"
+	}
+	if _, err := exec.LookPath("snap"); err == nil &&
+		exec.Command("snap", "list", "makemkv").Run() == nil {
+		return "MakeMKV snap detected but not used — set makemkv_command = " +
+			"[\"snap\", \"run\", \"makemkv.makemkvcon\"]" +
+			" in config.toml (or via Settings) and restart"
+	}
+	return ""
+}
+
+// warnSnapTempDir surfaces the snap backend's one confinement trap at
+// startup: a strictly confined snap sees $HOME (home plug) but its own
+// private /tmp, so a rip aimed at a temp_dir outside $HOME would land in
+// the snap's invisible private tmp and the move step would never find the
+// files. Startup-only: temp_dir is live-editable, the warning is a best
+// effort at boot, not a gate.
+func warnSnapTempDir(command []string, tempDir string) {
+	if !rip.IsSnapCommand(command) {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err == nil && (tempDir == home || strings.HasPrefix(tempDir, home+string(filepath.Separator))) {
+		return
+	}
+	logger.Warn("Snap backend: temp_dir must be under $HOME — the snap cannot write outside it, so rips into the current temp_dir will fail",
+		"temp_dir", tempDir)
+}
+
 // maybeInstallMakeMKV is the fresh-machine MakeMKV offer. When the ripper
 // has no working MakeMKV, it offers to install it; on a successful install
 // it returns a fresh ripper so the new binary is probed (the original
@@ -204,7 +259,7 @@ func main() {
 // offer, a non-interactive terminal, or a failed install it returns the
 // original ripper unchanged, so rip functionality stays disabled but the
 // server still starts.
-func maybeInstallMakeMKV(original rip.Ripper, resolver rip.DiscResolver, activity rip.ActivityTracker, makemkvPath string) (rip.Ripper, rip.DiscResolver, rip.ActivityTracker) {
+func maybeInstallMakeMKV(original rip.Ripper, resolver rip.DiscResolver, activity rip.ActivityTracker, makemkvCommand []string) (rip.Ripper, rip.DiscResolver, rip.ActivityTracker) {
 	if makemkvinstall.Prompt() {
 		if err := makemkvinstall.RunInstall(); err != nil {
 			logger.Warn("MakeMKV install failed", "error", err)
@@ -213,7 +268,7 @@ func maybeInstallMakeMKV(original rip.Ripper, resolver rip.DiscResolver, activit
 			return original, resolver, activity
 		}
 		logger.Info("MakeMKV installed — re-probing")
-		fresh, freshRes, freshAct := rip.NewMakeMKV(makemkvPath)
+		fresh, freshRes, freshAct := rip.NewMakeMKV(makemkvCommand)
 		if fresh.IsAvailable() {
 			return fresh, freshRes, freshAct
 		}

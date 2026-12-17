@@ -41,6 +41,9 @@ func TestApplyRejectsInvalidValuesWithoutMutation(t *testing.T) {
 		{"tv_shows_dir non-string", map[string]interface{}{"tv_shows_dir": 17}, "tv_shows_dir"},
 		{"provider not an object", map[string]interface{}{"providers": map[string]interface{}{"tmdb": "x"}}, "providers.tmdb"},
 		{"empty provider name", map[string]interface{}{"metadata": map[string]interface{}{"movies": []interface{}{""}}}, "metadata.movies"},
+		{"backend not a list", map[string]interface{}{"makemkv_command": "flatpak"}, "makemkv_command"},
+		{"backend empty entry", map[string]interface{}{"makemkv_command": []interface{}{"flatpak", "run", ""}}, "makemkv_command"},
+		{"backend non-string entry", map[string]interface{}{"makemkv_command": []interface{}{17}}, "makemkv_command"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

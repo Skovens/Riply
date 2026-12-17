@@ -58,7 +58,7 @@ func (c *countingRunner) run(ctx context.Context, args []string) (<-chan procEve
 // cross-drive-disc bug (one drive's card showing the other drive's title).
 func TestGetDiscNameConcurrentRunsAreSerialised(t *testing.T) {
 	cr := &countingRunner{callDelay: 50 * time.Millisecond}
-	_, m, _ := newMakeMKVWithRunner("", cr)
+	_, m, _ := newMakeMKVWithRunner(nil, cr)
 
 	var wg sync.WaitGroup
 	res := make([]string, 2)
@@ -94,7 +94,7 @@ func TestGetDiscNameConcurrentRunsAreSerialised(t *testing.T) {
 // concurrently by design (the mutex is info-class only, ADR-0018).
 func TestRipInvocationsAreNotSerialised(t *testing.T) {
 	cr := &countingRunner{callDelay: 80 * time.Millisecond}
-	m, _, _ := newMakeMKVWithRunner("", cr)
+	m, _, _ := newMakeMKVWithRunner(nil, cr)
 
 	var wg sync.WaitGroup
 	for _, dev := range []string{"/dev/sr0", "/dev/sr1"} {

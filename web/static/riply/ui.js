@@ -4,6 +4,7 @@
 // dispatch() calls, renders toasts and banners, and binds the few static DOM
 // islands (nav, settings form, dir modal frame, modals' close buttons).
 import { renderDrives, renderRips, renderLibrarySummary, renderLibrarySeries, renderLibraryMovies, renderSearchResults, renderDirListing, formatProgress } from './render.js';
+import { splitCommand, joinCommand } from './command-args.js';
 
 export function mountUI(root, store) {
   const $ = id => document.getElementById(id);
@@ -175,6 +176,7 @@ export function mountUI(root, store) {
     set('tv_shows_dir', el => el.value = cfg.tv_shows_dir || '');
     set('temp_dir', el => el.value = cfg.temp_dir || '');
     set('http_port', el => el.value = cfg.http_port || 3000);
+    set('makemkv_command', el => el.value = joinCommand(cfg.makemkv_command || []));
     set('auto_sequence', el => el.checked = cfg.auto_sequence !== false);
     set('temp_fill_limit_percent', el => el.value = cfg.temp_fill_limit_percent ?? 80);
     set('move_fill_limit_percent', el => el.value = cfg.move_fill_limit_percent ?? 95);
@@ -347,6 +349,7 @@ export function mountUI(root, store) {
       auto_sequence: $('auto_sequence').checked,
       temp_fill_limit_percent: parseInt($('temp_fill_limit_percent').value) || 0,
       move_fill_limit_percent: parseInt($('move_fill_limit_percent').value) || 0,
+      makemkv_command: splitCommand($('makemkv_command').value),
     };
     const providers = {};
     const tmdbKey = $('tmdb_api_key').value;

@@ -120,6 +120,18 @@ func (s *Store) Apply(updates map[string]interface{}) (Propagations, error) {
 			}
 		}
 	}
+	if rawCmd, ok := updates["makemkv_command"]; ok {
+		list, isList := rawCmd.([]interface{})
+		if !isList {
+			return p, fmt.Errorf("makemkv_command must be an array of strings, got %v", rawCmd)
+		}
+		for _, raw := range list {
+			s, isStr := raw.(string)
+			if !isStr || s == "" {
+				return p, fmt.Errorf("makemkv_command entries must be non-empty strings")
+			}
+		}
+	}
 	if rawProviders, ok := updates["providers"].(map[string]interface{}); ok {
 		for name, raw := range rawProviders {
 			if _, ok := raw.(map[string]interface{}); !ok {
@@ -154,6 +166,15 @@ func (s *Store) Apply(updates map[string]interface{}) (Propagations, error) {
 	}
 	if v, ok := updates["temp_dir"].(string); ok && v != "" {
 		c.TempDir = v
+	}
+	if rawCmd, ok := updates["makemkv_command"].([]interface{}); ok {
+		// Shape was validated above; stringList converts. An empty list
+		// clears back to the default (makemkvcon on PATH).
+		if cmd := stringList(rawCmd); len(cmd) > 0 {
+			c.MakemkvCommand = cmd
+		} else {
+			c.MakemkvCommand = nil
+		}
 	}
 	if newKey, ok := updates["tmdb_api_key"].(string); ok {
 		// Legacy flat key: map onto the TMDb provider so old clients keep

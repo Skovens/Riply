@@ -48,17 +48,17 @@ type runner interface {
 }
 
 // execRunner is the production adapter: one os/exec invocation per run.
-type execRunner struct {
-	// path is the makemkvcon binary; empty means "makemkvcon" on PATH.
-	path string
-}
+// It executes the argv it is given — argv[0] is the backend command's
+// executable (makemkvcon, or a wrapper like flatpak), the rest are the
+// invocation's arguments. The runner knows nothing about the backend:
+// classification and wrapper grants live in backend.go.
+type execRunner struct{}
 
 func (r *execRunner) run(ctx context.Context, args []string) (<-chan procEvent, error) {
-	path := r.path
-	if path == "" {
-		path = "makemkvcon"
+	if len(args) == 0 {
+		args = []string{"makemkvcon"}
 	}
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
