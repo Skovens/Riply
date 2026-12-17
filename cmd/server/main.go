@@ -240,10 +240,17 @@ func relayActivity(ctx context.Context, tracker rip.ActivityTracker, sseMgr *sse
 			if u.Activity != nil {
 				a = &sse.Activity{State: u.Activity.State, Detail: u.Activity.Detail, Holder: u.Activity.Holder}
 			}
+			// Transitions are rare (a few per disc read), so the activity
+			// event both patches the line live AND invalidates the main
+			// view: the card's structure (badge, activity line, progress
+			// seed) re-renders through the normal refetch path instead of
+			// keeping a stale activity line alive until an unrelated
+			// render (ADR-0026).
 			sseMgr.Publish(sse.Event{
 				Type:     "makemkv_activity",
 				Drive:    u.Drive,
 				Activity: a,
+				Views:    []string{"main"},
 			})
 		}
 	}

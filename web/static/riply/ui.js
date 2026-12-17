@@ -90,9 +90,12 @@ export function mountUI(root, store) {
     }
     fillPaths(state);
 
-    // sections: re-render on rev change; slot-patch overlay-only changes
+    // sections: re-render on rev change; slot-patch overlay-only changes.
+    // The overlay check MUST come first: an overlay event bumps only
+    // rev.progress/rev.transfers, so rev.main is unchanged and the rev
+    // check below would skip the section before the patch could run —
+    // stage lines froze until the next full re-render (the F5 bug).
     for (const sec of sections) {
-      if (state.rev[sec.rev] === lastRev[sec.rev]) continue;
       const overlayOnly = sec.rev === 'main'
         && state.rev.main === lastRev.main
         && (state.rev.progress !== lastRev.progress || state.rev.transfers !== lastRev.transfers);
@@ -106,6 +109,7 @@ export function mountUI(root, store) {
         lastRev.transfers = state.rev.transfers;
         continue;
       }
+      if (state.rev[sec.rev] === lastRev[sec.rev]) continue;
       const saved = captureFocused();
       sec.el.innerHTML = sec.render(state);
       if (saved) restoreFocused(saved);
