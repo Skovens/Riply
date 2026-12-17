@@ -150,6 +150,35 @@ test('dispatch throws on a name in neither catalog table', () => {
   assert.throws(() => store.dispatch('nope.thing'), /unknown command/);
 });
 
+// The drive-plan toggles: no SSE event carries a plan change, so the
+// checkbox's server truth arrives only via the command's own refetch.
+// Without it the next unrelated re-render painted the stale pre-toggle
+// snapshot — the checkmark snapped back and the next click sent the
+// opposite of what the user intended.
+for (const [name, route] of [
+  ['drive.autoNaming', 'auto-naming'],
+  ['drive.autoSequence', 'auto-sequence'],
+  ['drive.autoRip', 'autorip'],
+]) {
+  test(`${name} refetches main so the checkbox shows server truth`, async () => {
+    const { store, effects, state } = setup();
+    store.start();
+    const f = lastFetch(effects, 'main');
+    store.view('main', mainView([{ ...driveRipping, autorip_enabled: false }]), f.seq);
+
+    const before = effects.filter(e => e.kind === 'fetch' && e.view === 'main').length;
+    const p = store.dispatch(name, { driveIndex: 0, enabled: false });
+    const send = lastSend(effects);
+    assert.equal(send.url, `/api/drives/0/${route}?path=%2Fdev%2Fsr0`);
+    assert.deepEqual(send.body, { enabled: false });
+
+    store.commandResult(send.key, true, {});
+    await p;
+    const after = effects.filter(e => e.kind === 'fetch' && e.view === 'main').length;
+    assert.ok(after > before, 'main refetched after the toggle');
+  });
+}
+
 // a pick whose result vanished after a refetch is a silent no-op
 test('search pick with a stale index sends nothing', () => {
   const { store, effects, state } = setup();

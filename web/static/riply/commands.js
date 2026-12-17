@@ -36,20 +36,28 @@ export const COMMANDS = {
     // rides this refetch.
     refetch: ['main'],
   },
+  // The drive-plan toggles: no SSE event carries a plan change, so the
+  // checkbox's server truth arrives only via this refetch. Without it the
+  // next unrelated re-render painted the STALE pre-toggle snapshot — the
+  // checkmark snapped back and the following click sent the opposite of
+  // what the user intended.
   'drive.autoNaming': {
     method: 'PUT', url: (st, a) => driveURL(st, a, 'auto-naming'),
     body: (st, a) => ({ enabled: a.enabled }),
     success: (r, st, a) => `Auto-naming ${a.enabled ? 'enabled' : 'disabled'}`,
+    refetch: ['main'],
   },
   'drive.autoSequence': {
     method: 'PUT', url: (st, a) => driveURL(st, a, 'auto-sequence'),
     body: (st, a) => ({ enabled: a.enabled }),
     success: (r, st, a) => `Auto-Sequence ${a.enabled ? 'enabled' : 'disabled'}`,
+    refetch: ['main'],
   },
   'drive.autoRip': {
     method: 'PUT', url: (st, a) => driveURL(st, a, 'autorip'),
     body: (st, a) => ({ enabled: a.enabled }),
     success: (r, st, a) => `Autorip ${a.enabled ? 'enabled' : 'disabled'}`,
+    refetch: ['main'],
   },
   'drive.accept': {
     method: 'POST', url: (st, a) => driveURL(st, a, 'accept'),
