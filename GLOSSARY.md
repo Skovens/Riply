@@ -6,7 +6,7 @@ Closing a tray that an Eject opened. The offer exists only while the tray Riply'
 
 ## Rip cycle
 
-Everything that happens between "a disc is ready in a drive" and "the rip's files are in the library or the user answered the last question on its row": naming the disc, ripping with live progress, the classification and placement decisions, the queued accept, and the drive being freed (including auto-eject). One module owns the whole cycle; the drive event loop reports disc facts to it and the HTTP handlers send it user decisions, but neither re-implements any of its rules. Contrast with **Accept (a rip)** (the move-into-library state machine it calls, not part of the cycle module) and **Rip session (record)** (the per-rip record it owns many of).
+Everything that happens between "a disc is ready in a drive" and "the rip's files are in the library or the user answered the last question on its row": naming the disc, ripping with live progress, the classification and placement decisions, the drive being freed the moment the rip finishes writing (including auto-eject), and the queued accept, which runs in the background after the drive is freed. One module owns the whole cycle; the drive event loop reports disc facts to it and the HTTP handlers send it user decisions, but neither re-implements any of its rules. Contrast with **Accept (a rip)** (the move-into-library state machine it calls, not part of the cycle module) and **Rip session (record)** (the per-rip record it owns many of).
 
 ## Existing (title)
 
@@ -93,6 +93,10 @@ The table of what each SSE event does to the screen — toast level, whether a p
 ## Rip phase
 
 The server-declared stage a running rip is in: **Preparing** (resolving the drive's index for MakeMKV, including waiting behind another disc's info run), **Analyzing** (MakeMKV reading the disc's structure — indeterminate, can take minutes with no bytes written), **Saving** (writing files; percent, speed and ETA become real). Declared on the wire from the first progress event, published at rip start; the frontend never guesses a stage or re-derives one from timing. Contrast the **Rip progress (event)** channel that carries it and the drive's **Disc-info disposition** kind `reading` (the pre-rip disc read on the drive card).
+
+## MakeMKV backend
+
+The configured argv that launches makemkvcon — `makemkvcon` on PATH by default, a flatpak wrapper (`flatpak run --command=makemkvcon com.makemkv.MakeMKV`), a snap wrapper, or any other launch form, held as `makemkv_command` in settings. It names where makemkvcon comes from (a distribution), never a version: every channel ships the same robot-mode CLI, so Riply treats them as one process seam and only the backend's wrapper details differ (the flatpak backend gets a per-run filesystem grant for the rip's output directory; the snap backend can only rip into a `temp_dir` under `$HOME`). Set by the user, applied on restart; Riply detects an installed packaged MakeMKV and hints at the snippet, but never switches the backend on its own. Contrast the **MakeMKV activity** (what one invocation through the backend is doing right now).
 
 ## MakeMKV activity
 

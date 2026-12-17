@@ -55,7 +55,7 @@ func (f *fakeRunner) mkvCall() []string {
 // progress on stdout, --minlength only when configured, then the mkv job.
 func TestRipArgumentConstruction(t *testing.T) {
 	fr := &fakeRunner{}
-	m, _, _ := newMakeMKVWithRunner("", fr)
+	m, _, _ := newMakeMKVWithRunner(nil, fr)
 	if _, ok := interface{}(m).(MinLengthSetter); !ok {
 		t.Fatal("makeMKV does not implement MinLengthSetter")
 	}
@@ -68,7 +68,7 @@ func TestRipArgumentConstruction(t *testing.T) {
 	if args == nil {
 		t.Fatal("rip never ran")
 	}
-	want := []string{"--progress=-stdout", "--minlength=120", "-r", "mkv", "disc:0", "all", outDir}
+	want := []string{"makemkvcon", "--progress=-stdout", "--minlength=120", "-r", "mkv", "disc:0", "all", outDir}
 	if !slices.Equal(args, want) {
 		t.Errorf("argv = %q, want %q", args, want)
 	}
@@ -80,7 +80,7 @@ func TestRipArgumentConstruction(t *testing.T) {
 	for range m.Rip(context.Background(), "/dev/sr0", outDir2, 0) {
 	}
 	args = fr.mkvCall()
-	want = []string{"--progress=-stdout", "-r", "mkv", "disc:0", "all", outDir2}
+	want = []string{"makemkvcon", "--progress=-stdout", "-r", "mkv", "disc:0", "all", outDir2}
 	if !slices.Equal(args, want) {
 		t.Errorf("argv without minlength = %q, want %q", args, want)
 	}
@@ -90,7 +90,7 @@ func TestRipArgumentConstruction(t *testing.T) {
 // event, not a silent or wedged rip.
 func TestRipStartFailureIsFailedEvent(t *testing.T) {
 	fr := &fakeRunner{startErr: errors.New("exec: not found")}
-	m, _, _ := newMakeMKVWithRunner("", fr)
+	m, _, _ := newMakeMKVWithRunner(nil, fr)
 
 	var last Event
 	for ev := range m.Rip(context.Background(), "/dev/sr0", t.TempDir(), 0) {
@@ -110,8 +110,8 @@ func TestRipStartFailureIsFailedEvent(t *testing.T) {
 func TestExecRunnerLinesAndExit(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'
 exit 0`)
-	r := &execRunner{path: script}
-	events, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
+	r := &execRunner{}
+	events, err := r.run(context.Background(), []string{script, "-r", "info", "disc:0"})
 	if err != nil {
 		t.Fatalf("run = %v", err)
 	}
@@ -137,8 +137,8 @@ exit 0`)
 // imagination.
 func TestExecRunnerSurfacesExitCode(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'PRGV:0,1,1'; exit 7`)
-	r := &execRunner{path: script}
-	events, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
+	r := &execRunner{}
+	events, err := r.run(context.Background(), []string{script, "-r", "info", "disc:0"})
 	if err != nil {
 		t.Fatalf("run = %v", err)
 	}
@@ -157,9 +157,9 @@ func TestExecRunnerSurfacesExitCode(t *testing.T) {
 // canceled context: the channel closes promptly.
 func TestExecRunnerCancelClosesLines(t *testing.T) {
 	script := writeFakeMakemkv(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'; exec sleep 30`)
-	r := &execRunner{path: script}
+	r := &execRunner{}
 	ctx, cancel := context.WithCancel(context.Background())
-	events, err := r.run(ctx, []string{"-r", "info", "disc:0"})
+	events, err := r.run(ctx, []string{script, "-r", "info", "disc:0"})
 	if err != nil {
 		t.Fatalf("run = %v", err)
 	}
@@ -177,8 +177,8 @@ func TestExecRunnerOversizedLineDrains(t *testing.T) {
 	if err := os.WriteFile(f, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r := &execRunner{path: f}
-	events, err := r.run(context.Background(), []string{"-r", "info", "disc:0"})
+	r := &execRunner{}
+	events, err := r.run(context.Background(), []string{f, "-r", "info", "disc:0"})
 	if err != nil {
 		t.Fatalf("run = %v", err)
 	}

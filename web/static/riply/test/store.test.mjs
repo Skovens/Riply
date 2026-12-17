@@ -318,7 +318,7 @@ test('transfer overlay: progress writes the slot, accepted/canceled delete it', 
 
   const base = effects.length;
   store.event({ type: 'transfer_progress', rip_id: 12, progress: { percent: 40, speed_mbps: 11 } });
-  assert.deepEqual(state().transfers[12], { pct: 40, speed: 11 });
+  assert.deepEqual(state().transfers[12], { percent: 40, speed_mbps: 11 });
   assert.ok(!effects.slice(base).some(e => e.kind === 'toast'), 'no toast for progress');
   assert.ok(!lastFetchSince(effects, 'main', base), 'no refetch for overlay');
 
@@ -326,7 +326,23 @@ test('transfer overlay: progress writes the slot, accepted/canceled delete it', 
   assert.equal(state().transfers[12], undefined, 'rip_accepted removes the transfer');
 });
 
+test('transfers seed from the snapshot: a reload mid-transfer rebuilds the bar', () => {
+  const { store, effects, state } = setup();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  const transferring = { id: 12, disc_name: 'MOVIE', state: 'complete', transfer: { percent: 64, speed_mbps: 11.2, phase: 'transfer' } };
+  store.view('main', mainView([driveComplete], [transferring]), f.seq);
+  assert.deepEqual(state().transfers[12], transferring.transfer, 'seeded from the row');
+
+  // the next snapshot without the slot drops it: terminal state wins
+  store.start();
+  const f2 = lastFetch(effects, 'main');
+  store.view('main', mainView([driveComplete], [{ id: 12, disc_name: 'MOVIE', state: 'complete' }]), f2.seq);
+  assert.equal(state().transfers[12], undefined, 'cleared when the snapshot no longer carries it');
+});
+
 test('activity transitions refetch main: the line renders from the row (ADR-0026)', () => {
+
   const { store, effects, state } = setup();
   store.start();
   const f = lastFetch(effects, 'main');

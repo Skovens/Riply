@@ -3,7 +3,8 @@
 // one delegated click/change listener that turns [data-cmd] buttons into
 // dispatch() calls, renders toasts and banners, and binds the few static DOM
 // islands (nav, settings form, dir modal frame, modals' close buttons).
-import { renderDrives, renderRips, renderLibrarySummary, renderLibrarySeries, renderLibraryMovies, renderSearchResults, renderDirListing, formatProgress } from './render.js';
+import { renderDrives, renderRips, renderLibrarySummary, renderLibrarySeries, renderLibraryMovies, renderSearchResults, renderDirListing, formatProgress, esc } from './render.js';
+import { splitCommand, joinCommand, presetFor, BACKEND_PRESETS } from './command-args.js';
 
 export function mountUI(root, store) {
   const $ = id => document.getElementById(id);
@@ -157,11 +158,16 @@ export function mountUI(root, store) {
       if (!el) {
         el = document.createElement('div');
         el.className = 'makemkv-banner';
-        el.innerHTML =
-          'MakeMKV is not installed — Riply cannot rip. Install it in the ' +
-          'terminal: <code>bash scripts/install-makemkv.sh</code> ' +
-          '(or run <code>./riply</code> and answer yes to the install prompt). ' +
-          'It asks for sudo once; this page updates automatically when it is done.';
+        const backend = state.makemkv?.makemkv_backend;
+        el.innerHTML = backend
+          ? 'The configured MakeMKV backend failed — check Settings → MakeMKV Command. ' +
+            'Currently: <code>' + esc(backend) + '</code>. Flatpak needs the app id: ' +
+            '<code>flatpak run --command=makemkvcon com.makemkv.MakeMKV</code>. ' +
+            'This page updates automatically when it works.'
+          : 'MakeMKV is not installed — Riply cannot rip. Install it in the ' +
+            'terminal: <code>bash scripts/install-makemkv.sh</code> ' +
+            '(or run <code>./riply</code> and answer yes to the install prompt). ' +
+            'It asks for sudo once; this page updates automatically when it is done.';
         document.body.prepend(el);
       }
     } else if (el) {
@@ -175,6 +181,8 @@ export function mountUI(root, store) {
     set('tv_shows_dir', el => el.value = cfg.tv_shows_dir || '');
     set('temp_dir', el => el.value = cfg.temp_dir || '');
     set('http_port', el => el.value = cfg.http_port || 3000);
+    set('makemkv_command', el => el.value = joinCommand(cfg.makemkv_command || []));
+    set('makemkv_backend_preset', el => el.value = presetFor(joinCommand(cfg.makemkv_command || [])));
     set('auto_sequence', el => el.checked = cfg.auto_sequence !== false);
     set('temp_fill_limit_percent', el => el.value = cfg.temp_fill_limit_percent ?? 80);
     set('move_fill_limit_percent', el => el.value = cfg.move_fill_limit_percent ?? 95);
@@ -210,8 +218,8 @@ export function mountUI(root, store) {
     for (const [id, t] of Object.entries(state.transfers)) {
       const el = document.querySelector(`[data-transfer-slot="${id}"]`);
       if (!el) continue;
-      const pct = Math.max(0, Math.min(100, Math.round(t.pct || 0)));
-      const speed = t.speed ? ` · ${Math.round(t.speed)} MB/s` : '';
+      const pct = Math.max(0, Math.min(100, Math.round(t.percent || 0)));
+      const speed = t.speed_mbps ? ` · ${Math.round(t.speed_mbps)} MB/s` : '';
       el.innerHTML = `<div class="transfer-live">Transferring to library… ${pct}%${speed}</div>`;
     }
   }
@@ -337,6 +345,20 @@ export function mountUI(root, store) {
   $('reset-cancel')?.addEventListener('click', () => store.dispatch('reset.hide'));
   $('reset-confirm-yes')?.addEventListener('click', () => { store.dispatch('library.reset').catch(() => {}); });
 
+  // The backend-selection dropdown prefills the command input; the input
+  // stays the one source of truth. Editing the input flips the dropdown to
+  // the matching preset (or Custom); picking a preset never saves by
+  // itself — the settings form's Save does.
+  $('makemkv_command')?.addEventListener('input', () => {
+    const el = $('makemkv_backend_preset');
+    if (el) el.value = presetFor($('makemkv_command').value);
+  });
+  $('makemkv_backend_preset')?.addEventListener('change', () => {
+    const el = $('makemkv_command');
+    if (el && BACKEND_PRESETS[$('makemkv_backend_preset').value] !== undefined) {
+      el.value = BACKEND_PRESETS[$('makemkv_backend_preset').value];
+    }
+  });
   $('settings-form')?.addEventListener('submit', async e => {
     e.preventDefault();
     const updates = {
@@ -347,6 +369,7 @@ export function mountUI(root, store) {
       auto_sequence: $('auto_sequence').checked,
       temp_fill_limit_percent: parseInt($('temp_fill_limit_percent').value) || 0,
       move_fill_limit_percent: parseInt($('move_fill_limit_percent').value) || 0,
+      makemkv_command: splitCommand($('makemkv_command').value),
     };
     const providers = {};
     const tmdbKey = $('tmdb_api_key').value;

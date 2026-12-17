@@ -100,6 +100,14 @@
             "rip_phase": "saving",
             "detail": "waiting_info",
             "phase_started": 1734336000
+          },
+          "transfer": {
+            "title": 0,
+            "percent": 64,
+            "speed_mbps": 11.2,
+            "total_bytes": 536870912,
+            "estimated_total": 858993459,
+            "phase": "transfer"
           }
         },
         "search_seed": {
@@ -144,6 +152,14 @@
           "poster": "http://p/1.jpg",
           "overview": ""
         },
+        "transfer": {
+          "title": 0,
+          "percent": 64,
+          "speed_mbps": 11.2,
+          "total_bytes": 536870912,
+          "estimated_total": 858993459,
+          "phase": "transfer"
+        },
         "media_type": "tv",
         "completed_at": "0001-01-01T00:00:00Z",
         "titles": [
@@ -186,6 +202,7 @@
       "version": "0.0.1-dev",
       "makemkv_available": true,
       "makemkv_version": "17.0",
+      "makemkv_backend": "flatpak run --command=makemkvcon com.makemkv.MakeMKV",
       "assets_hash": "abc123def456ab12"
     }
   }

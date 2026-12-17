@@ -10,13 +10,13 @@ import (
 func TestSaveLoadRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "config.toml")
 	cfg := &Config{
-		MoviesDir: "/data/movies",
-		TempDir:   "/data/rip",
-		Providers: map[string]ProviderConfig{"tmdb": {APIKey: "secret-key"}, "omdb": {APIKey: "omdb-key"}},
-		Metadata:  MetadataConfig{Movies: []string{"omdb", "tmdb"}, TV: []string{"tmdb"}},
-		HTTPHost:  "0.0.0.0",
-		HTTPPort:  8123,
-		Makemkv:   "/usr/bin/makemkvcon",
+		MoviesDir:      "/data/movies",
+		TempDir:        "/data/rip",
+		Providers:      map[string]ProviderConfig{"tmdb": {APIKey: "secret-key"}, "omdb": {APIKey: "omdb-key"}},
+		Metadata:       MetadataConfig{Movies: []string{"omdb", "tmdb"}, TV: []string{"tmdb"}},
+		HTTPHost:       "0.0.0.0",
+		HTTPPort:       8123,
+		MakemkvCommand: []string{"/usr/bin/makemkvcon"},
 	}
 	if err := cfg.Save(path); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -28,12 +28,54 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	if got.HTTPHost != cfg.HTTPHost || got.HTTPPort != cfg.HTTPPort ||
 		got.MoviesDir != cfg.MoviesDir || got.TempDir != cfg.TempDir ||
-		got.Makemkv != cfg.Makemkv ||
+		strings.Join(got.MakemkvCommand, " ") != strings.Join(cfg.MakemkvCommand, " ") ||
 		got.ProviderKey("tmdb") != cfg.ProviderKey("tmdb") ||
 		got.ProviderKey("omdb") != cfg.ProviderKey("omdb") ||
 		strings.Join(got.Metadata.Movies, ",") != strings.Join(cfg.Metadata.Movies, ",") ||
 		strings.Join(got.Metadata.TV, ",") != strings.Join(cfg.Metadata.TV, ",") {
 		t.Errorf("round-trip mismatch:\n got %+v\nwant %+v", got, cfg)
+	}
+}
+
+// L-legacy: a config written by the pre-backend version carries the flat
+// makemkv_path; Load migrates it into the makemkv_command argv. Only when
+// no structured makemkv_command is set — the new key wins when both exist.
+func TestLoadMigratesLegacyMakemkvPath(t *testing.T) {
+	t.Run("flat key migrates", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte("makemkv_path = \"/usr/bin/makemkvcon\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if strings.Join(cfg.MakemkvCommand, " ") != "/usr/bin/makemkvcon" {
+			t.Errorf("MakemkvCommand = %q, want [\"/usr/bin/makemkvcon\"]", cfg.MakemkvCommand)
+		}
+	})
+	t.Run("structured key wins", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte("makemkv_path = \"/old\"\nmakemkv_command = [\"flatpak\", \"run\"]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if strings.Join(cfg.MakemkvCommand, " ") != "flatpak run" {
+			t.Errorf("MakemkvCommand = %q, want [\"flatpak\" \"run\"]", cfg.MakemkvCommand)
+		}
+	})
+}
+
+func TestMakemkvCommandOrDefault(t *testing.T) {
+	if got := (&Config{}).MakemkvCommandOrDefault(); len(got) != 1 || got[0] != "makemkvcon" {
+		t.Errorf("empty command = %q, want [\"makemkvcon\"]", got)
+	}
+	cfg := &Config{MakemkvCommand: []string{"snap", "run", "makemkv.makemkvcon"}}
+	if got := cfg.MakemkvCommandOrDefault(); len(got) != 3 || got[0] != "snap" {
+		t.Errorf("configured command = %q, want the configured argv", got)
 	}
 }
 

@@ -51,10 +51,13 @@ type makeMKV struct {
 	version   string
 	avail     bool
 	lastCheck time.Time
-	path      string
+	// command is the backend argv that launches makemkvcon (backend.go):
+	// makemkvcon on PATH by default, or a flatpak/snap wrapper. Every
+	// invocation is assembled through backendArgv.
 	// proc is the process seam: every makemkvcon invocation goes through
 	// it (probe, rip). Tests inject a fake.
-	proc runner
+	command []string
+	proc    runner
 
 	// resolver maps device paths to MakeMKV drive indices; Rip needs the
 	// index before it can start a mkv job. Construction always pairs the
@@ -78,8 +81,8 @@ type makeMKV struct {
 // where the cross-drive bugs clustered (4314b9a, be516c0, 1e82a42): fixing
 // them now lands in one module with its one invariant.
 type discResolver struct {
-	path string
-	proc runner
+	command []string
+	proc    runner
 
 	// infoMu serialises the info-class invocations (drive enumeration,
 	// disc-info). MakeMKV is a single-instance resource: two concurrent
@@ -128,7 +131,7 @@ func (r *discResolver) collectInfo(ctx context.Context, timeout time.Duration, a
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	return drainProc(ctx, r.proc, args)
+	return drainProc(ctx, r.proc, backendArgv(r.command, args))
 }
 
 // drainProc runs one makemkvcon invocation to completion and returns the
@@ -156,8 +159,12 @@ func drainProc(ctx context.Context, r runner, args []string) (string, error) {
 // NewMakeMKV creates the MakeMKV rip process module pair: the Ripper (probe,
 // rip, eject) and its DiscResolver (name, hash, index mapping) share one
 // capture-decorated process runner.
-func NewMakeMKV(path string) (Ripper, DiscResolver, ActivityTracker) {
-	mk, res, act := newMakeMKVWithRunner(path, &execRunner{path: path})
+// NewMakeMKV builds the rip/resolver pair around the backend command — the
+// argv that launches makemkvcon. An empty command means "makemkvcon" on
+// PATH. The availability probe runs once here; later re-probes are driven
+// by IsAvailable's TTL.
+func NewMakeMKV(command []string) (Ripper, DiscResolver, ActivityTracker) {
+	mk, res, act := newMakeMKVWithRunner(command, &execRunner{})
 	mk.check()
 	return mk, res, act
 }
@@ -165,11 +172,14 @@ func NewMakeMKV(path string) (Ripper, DiscResolver, ActivityTracker) {
 // newMakeMKVWithRunner builds the rip/resolver pair with an injected process
 // runner — the test adapter. Unlike NewMakeMKV it does not probe
 // availability.
-func newMakeMKVWithRunner(path string, r runner) (*makeMKV, *discResolver, *activityTracker) {
+func newMakeMKVWithRunner(command []string, r runner) (*makeMKV, *discResolver, *activityTracker) {
+	if len(command) == 0 {
+		command = []string{"makemkvcon"}
+	}
 	proc := capture(r)
 	act := newActivityTracker()
-	res := &discResolver{path: path, proc: proc, act: act}
-	mk := &makeMKV{path: path, proc: proc, resolver: res}
+	res := &discResolver{command: command, proc: proc, act: act}
+	mk := &makeMKV{command: command, proc: proc, resolver: res}
 	return mk, res, act
 }
 
@@ -208,7 +218,7 @@ func (m *makeMKV) minTitleLength() int {
 // startup, kept Riply disabled until restart whenever MakeMKV was installed
 // or removed after launch. A timeout now means unavailable unless the
 // version banner (MSG:1005) had already been printed.
-func (m *makeMKV) probe() (available bool, version string) {
+func (m *makeMKV) probe() (available bool, version string, output string) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 
@@ -216,19 +226,35 @@ func (m *makeMKV) probe() (available bool, version string) {
 	// version banner, so the MakeMKV single-instance cross-read (ADR-0018)
 	// cannot corrupt its verdict — and serialising it would make every
 	// IsAvailable caller (api handlers) block behind a 120s disc-info scan.
-	s, err := drainProc(ctx, m.proc, []string{"-r", "info", "disc:0"})
+	s, err := drainProc(ctx, m.proc, backendArgv(m.command, []string{"-r", "info", "disc:0"}))
 	if err != nil {
 		if ctx.Err() != nil && strings.Contains(s, "MSG:1005") {
 			// Timed out, but the banner proves the binary exists.
-			return true, extractVersion(s)
+			return true, extractVersion(s), s
 		}
-		return false, ""
+		return false, "", s
 	}
-	return true, extractVersion(s)
+	return true, extractVersion(s), s
+}
+
+// outputHead picks the most telling line of a failed invocation's merged
+// output — for a wrapped backend the wrapper's own error (e.g. flatpak's
+// "error: APP must be specified") is the diagnosis, not "probe failed".
+func outputHead(s string) string {
+	for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			if len(line) > 300 {
+				line = line[:300]
+			}
+			return line
+		}
+	}
+	return ""
 }
 
 func (m *makeMKV) check() {
-	avail, version := m.probe()
+	avail, version, output := m.probe()
 	m.mu.RLock()
 	versionSeen := m.version != ""
 	m.mu.RUnlock()
@@ -246,9 +272,11 @@ func (m *makeMKV) check() {
 		// failure with no version ever seen is worth a Warn: the binary may
 		// genuinely be missing/broken.
 		if versionSeen {
-			logger.Debug("MakeMKV probe failed (transient; version seen earlier)", "path", m.path)
+			logger.Debug("MakeMKV probe failed (transient; version seen earlier)", "command", strings.Join(m.command, " "))
+		} else if head := outputHead(output); head != "" {
+			logger.Warn("MakeMKV probe failed — the backend's own error follows", "command", strings.Join(m.command, " "), "output", head)
 		} else {
-			logger.Warn("MakeMKV probe failed", "path", m.path)
+			logger.Warn("MakeMKV probe failed", "command", strings.Join(m.command, " "))
 		}
 	}
 }
@@ -448,7 +476,11 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 	// consumer — Rip returns before the rip ends, so a defer here would
 	// kill a healthy rip at return.
 	runCtx, cancelRun := context.WithCancel(ctx)
-	events, err := m.proc.run(runCtx, args)
+	// The flatpak sandbox can write only ~/.MakeMKV and xdg-videos; the
+	// per-run --filesystem grant for the output dir is what lets the rip
+	// land on Riply's temp volume (backend.go). outDir exists by now —
+	// created above — so the grant binds a real directory.
+	events, err := m.proc.run(runCtx, backendArgv(m.command, args, outDir))
 	if err != nil {
 		cancelRun()
 		logger.Error("MakeMKV start failed", "error", err)
@@ -457,7 +489,7 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 		return ch
 	}
 
-	logger.Info("MakeMKV started", "path", m.path)
+	logger.Info("MakeMKV started", "command", strings.Join(m.command, " "))
 
 	// Consumer: parse MakeMKV events, publish progress from bytes written.
 	// All estimation state lives in the tracker (tracker.go); this loop is

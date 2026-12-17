@@ -34,14 +34,19 @@ type Config struct {
 	TempDir    string `toml:"temp_dir" json:"temp_dir"`
 	// Providers holds per-provider settings ([providers.tmdb] etc.); the
 	// legacy flat tmdb_api_key is migrated into [providers.tmdb] on Load.
-	Providers      map[string]ProviderConfig `toml:"providers" json:"providers,omitempty"`
-	Metadata       MetadataConfig            `toml:"metadata" json:"metadata,omitempty"`
-	HTTPHost       string                    `toml:"http_host" json:"http_host"`
-	HTTPPort       int                       `toml:"http_port" json:"http_port"`
-	Makemkv        string                    `toml:"makemkv_path" json:"makemkv_path"`
-	AutoSequence   bool                      `toml:"auto_sequence" json:"auto_sequence"`       // pre-fill the search modal from last rip; default true
-	AutoRip        bool                      `toml:"autorip" json:"autorip"`                   // automatically eject after accept and start ripping new discs; default true
-	MinTitleLength int                       `toml:"min_title_length" json:"min_title_length"` // seconds; makemkvcon --minlength, 0 = omit the flag (rip every title)
+	Providers map[string]ProviderConfig `toml:"providers" json:"providers,omitempty"`
+	Metadata  MetadataConfig            `toml:"metadata" json:"metadata,omitempty"`
+	HTTPHost  string                    `toml:"http_host" json:"http_host"`
+	HTTPPort  int                       `toml:"http_port" json:"http_port"`
+	// MakemkvCommand is the backend argv that launches makemkvcon — a
+	// plain binary path, or a packaged wrapper ("flatpak run
+	// --command=makemkvcon com.makemkv.MakeMKV", "snap run
+	// makemkv.makemkvcon"). Empty = makemkvcon on PATH. The legacy flat
+	// makemkv_path migrates into it on Load.
+	MakemkvCommand []string `toml:"makemkv_command" json:"makemkv_command,omitempty"`
+	AutoSequence   bool     `toml:"auto_sequence" json:"auto_sequence"`       // pre-fill the search modal from last rip; default true
+	AutoRip        bool     `toml:"autorip" json:"autorip"`                   // automatically eject after accept and start ripping new discs; default true
+	MinTitleLength int      `toml:"min_title_length" json:"min_title_length"` // seconds; makemkvcon --minlength, 0 = omit the flag (rip every title)
 	// TempFillLimitPercent blocks a rip when temp_dir usage (current + estimated
 	// disc size) would exceed this percentage. 0 disables the check.
 	TempFillLimitPercent int `toml:"temp_fill_limit_percent" json:"temp_fill_limit_percent"`
@@ -60,7 +65,6 @@ func Default() *Config {
 		Metadata:             MetadataConfig{Movies: []string{"tmdb"}, TV: []string{"tmdb"}},
 		HTTPHost:             "127.0.0.1",
 		HTTPPort:             3000,
-		Makemkv:              "",
 		AutoSequence:         true,
 		AutoRip:              true,
 		MinTitleLength:       300,
@@ -78,11 +82,22 @@ func (c *Config) ProviderKey(name string) string {
 	return c.Providers[name].APIKey
 }
 
-// legacyTMDBKey is the pre-[providers] flat config key. Decode a config file
-// into this alongside Config to migrate the value: toml.MetaData exposes key
-// paths only, not values, so the raw value needs its own decode target.
-type legacyTMDBKey struct {
-	TMDBKey string `toml:"tmdb_api_key"`
+// legacyFlatKeys are the pre-structured flat config keys. Decode a config
+// file into this alongside Config to migrate the values: toml.MetaData
+// exposes key paths only, not values, so the raw values need their own
+// decode target.
+type legacyFlatKeys struct {
+	TMDBKey     string `toml:"tmdb_api_key"`
+	MakemkvPath string `toml:"makemkv_path"`
+}
+
+// MakemkvCommandOrDefault returns the backend argv that launches makemkvcon:
+// the configured command, or makemkvcon on PATH when unset.
+func (c *Config) MakemkvCommandOrDefault() []string {
+	if len(c.MakemkvCommand) == 0 {
+		return []string{"makemkvcon"}
+	}
+	return c.MakemkvCommand
 }
 
 // TVDir returns the destination root for TV shows: TVShowsDir when set,
@@ -142,7 +157,7 @@ func Load(path string) (*Config, error) {
 		cfg.Providers = map[string]ProviderConfig{"tmdb": {}, "omdb": {}}
 	}
 	if f2, err := os.Open(path); err == nil {
-		var legacy legacyTMDBKey
+		var legacy legacyFlatKeys
 		_, _ = toml.NewDecoder(f2).Decode(&legacy)
 		f2.Close()
 		if legacy.TMDBKey != "" {
@@ -152,6 +167,12 @@ func Load(path string) (*Config, error) {
 				cfg.Providers["tmdb"] = pc
 				logger.Info("Migrated legacy tmdb_api_key into [providers.tmdb]")
 			}
+		}
+		// Legacy flat makemkv_path → makemkv_command argv. Only when no
+		// makemkv_command is set: the structured key wins when both exist.
+		if legacy.MakemkvPath != "" && len(cfg.MakemkvCommand) == 0 {
+			cfg.MakemkvCommand = []string{legacy.MakemkvPath}
+			logger.Info("Migrated legacy makemkv_path into makemkv_command")
 		}
 	}
 	// Missing/empty [metadata] keeps the pre-adapter behavior: TMDb only.

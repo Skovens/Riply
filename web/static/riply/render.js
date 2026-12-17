@@ -376,8 +376,9 @@ function allHaveTMDB(titles) {
 // nothing copies. Patched in place by the Transfer overlay.
 function transferSlotHtml(t) {
   if (!t) return '';
-  const pct = Math.max(0, Math.min(100, Math.round(t.pct || 0)));
-  const speed = t.speed ? ` · ${Math.round(t.speed)} MB/s` : '';
+  const pct = Math.max(0, Math.min(100, Math.round(t.percent || 0)));
+  const speed = t.speed_mbps ? ` · ${Math.round(t.speed_mbps)} MB/s` : '';
+
   return `<div class="transfer-live">Transferring to library… ${pct}%${speed}</div>`;
 }
 

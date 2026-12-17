@@ -188,7 +188,8 @@ test('whole-rip collision question lists the colliding files', () => {
 test('transfer slot renders the live bar for a transferring rip', () => {
   const html = renderRips({
     ...base,
-    transfers: { 42: { pct: 33, speed: 12 } },
+    transfers: { 42: { percent: 33, speed_mbps: 12 } },
+
     rips: [{ id: 42, disc_name: 'MOVIE', state: 'complete' }],
   });
   assert.ok(html.includes('transfer-live'));

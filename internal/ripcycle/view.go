@@ -72,6 +72,11 @@ type ActiveRip struct {
 	// instead of waiting for the next progress event. Set only while the
 	// rip is actually ripping.
 	Progress *sse.Progress `json:"progress,omitempty"`
+	// Transfer is the active rip's Transfer slot (GLOSSARY.md: Transfer):
+	// snapshot-carried copy-phase facts (ADR-0023's pattern) so the drive
+	// card's transfer display is a server fact, never a frontend join.
+	// Set only while the copy phase is in flight.
+	Transfer *sse.Progress `json:"transfer,omitempty"`
 }
 
 // DriveRow decorates a drive with its naming match and library positions —
@@ -243,7 +248,9 @@ func (c *Cycle) View(ctx context.Context) View {
 		if st == rs.StateRipping {
 			a.Progress = snap.Progress
 		}
+		a.Transfer = snap.Transfer
 		active[s.DrivePath] = a
+
 	}
 	c.mu.Unlock()
 

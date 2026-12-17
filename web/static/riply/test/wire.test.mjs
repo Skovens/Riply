@@ -36,6 +36,7 @@ test('the wire event shape feeds the store without loss', () => {
   store.view('main', wire.view, f.seq);
   assert.equal(state().drives[0].path, wire.view.drives[0].path);
   assert.equal(state().makemkv.makemkv_available, wire.view.status.makemkv_available);
+  assert.equal(state().makemkv.makemkv_backend, wire.view.status.makemkv_backend);
 
   // pump the golden event; the overlay path must read the wire progress keys
   store.event(wire.event);
@@ -92,6 +93,23 @@ test('the wire search seed feeds the store: no re-derived fallbacks', () => {
   search = store.state().search;
   assert.equal(search.title, ripRow.search_seed.title);
   assert.deepEqual(search.results, ripRow.search_seed.results);
+});
+
+test('the transfer rides the view: the store seeds it (ADR-0023 pattern)', () => {
+  const store = createStore();
+  const effects = [];
+  store.subscribe((s, e) => effects.push(...e));
+  const state = () => store.state();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', wire.view, f.seq);
+  const row = wire.view.rips[0];
+  assert.deepEqual(state().transfers[row.id], row.transfer, 'seeded from the rip row');
+  assert.deepEqual(
+    state().drives[0].active_rip.transfer,
+    wire.view.drives[0].active_rip.transfer,
+    'the active rip carries the same facts'
+  );
 });
 
 test('the wire view shape renders through the pure renderers', () => {

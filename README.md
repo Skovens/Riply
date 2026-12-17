@@ -103,7 +103,7 @@ tv_shows_dir = ""
 temp_dir = "/tmp/riply"
 http_host = "127.0.0.1"
 http_port = 3000
-makemkv_path = ""
+makemkv_command = []
 auto_sequence = true
 min_title_length = 300
 
@@ -127,11 +127,11 @@ api_key = ""
 | `metadata.movies` / `metadata.tv` | Provider try-order per media type; on error or empty results the next provider in the list is tried (providers with keys but absent from a list are appended after it) |
 | `http_host` | HTTP server bind address (restart required) |
 | `http_port` | HTTP server bind port (restart required) |
-| `makemkv_path` | MakeMKV binary path, empty = PATH lookup (restart required) |
+| `makemkv_command` | The **MakeMKV backend**: the argv that launches makemkvcon, as an array. Empty = `makemkvcon` on PATH. Flatpak MakeMKV: `["flatpak", "run", "--command=makemkvcon", "com.makemkv.MakeMKV"]` (Riply grants the rip's output directory to the sandbox per run). Snap: `["snap", "run", "makemkv.makemkvcon"]` (temp_dir must be under `$HOME` — the snap cannot write outside it; untested, community snap). A legacy flat `makemkv_path` is migrated into it automatically. (restart required) |
 | `auto_sequence` | Pre-fill the search modal from the last ripped title and warn about duplicate discs (default true; per-drive override on each drive card) |
 | `min_title_length` | Skip disc titles shorter than this many seconds — passed to MakeMKV as `--minlength` (default 300; 0 = rip every title) |
 
-`movies_dir`, `temp_dir`, `providers` and `metadata`, `auto_sequence` and `min_title_length` can also be changed at runtime via `PUT /api/config`; the bind address/port and MakeMKV path take effect on restart. Rate limits are per provider and hard-coded (TMDb ~1 req/s; OMDb 1,000 requests/day free tier) — not configurable.
+`movies_dir`, `temp_dir`, `providers` and `metadata`, `auto_sequence` and `min_title_length` can also be changed at runtime via `PUT /api/config`; the bind address/port and MakeMKV backend take effect on restart. Rate limits are per provider and hard-coded (TMDb ~1 req/s; OMDb 1,000 requests/day free tier) — not configurable.
 
 ## Usage
 

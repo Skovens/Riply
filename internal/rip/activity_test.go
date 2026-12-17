@@ -151,7 +151,7 @@ func (g *gateRunner) run(ctx context.Context, args []string) (<-chan procEvent, 
 // resource — not after the lock is already free.
 func TestCollectInfoWaitingNamesHolder(t *testing.T) {
 	gr := newGateRunner()
-	_, res, tr := newMakeMKVWithRunner("", gr)
+	_, res, tr := newMakeMKVWithRunner(nil, gr)
 
 	go res.GetDiscName(context.Background(), "/dev/sr0")
 	<-gr.started // the holder run is inside its invocation, holding infoMu
@@ -205,7 +205,7 @@ func TestGetDiscNamePublishesActivity(t *testing.T) {
 	fr := &fakeRunner{lines: []string{
 		`DRV:0,2,9999,1,"MY_MOVIE","/dev/sr0"`,
 	}}
-	_, res, tr := newMakeMKVWithRunner("", fr)
+	_, res, tr := newMakeMKVWithRunner(nil, fr)
 
 	var iface ActivityTracker = tr
 	_, err := res.GetDiscName(context.Background(), "/dev/sr0")
