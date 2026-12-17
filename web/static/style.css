@@ -85,6 +85,12 @@ h2 {
   border-radius: var(--radius);
   padding: 1.25rem;
   transition: box-shadow 0.2s;
+  /* Content rows collapse to natural height when empty; the toggles+buttons
+     group pins to the card's bottom edge, so the buttons sit in the same
+     place in every state without reserved blank rows (the drive grid
+     stretches sibling cards to one row height). */
+  display: flex;
+  flex-direction: column;
 }
 
 .drive-card:hover {
@@ -250,20 +256,28 @@ h2 {
   margin-bottom: 0.75rem;
 }
 
-/* Fixed card rows (drive cards): every conditional row keeps its slot even
-   when empty, so a state change never moves the rows below it — the card's
-   height is constant across no_disc/ready/ripping/complete. */
-.card-activity, .card-suggestion, .card-needs-input { min-height: 1.3em; }
-.card-progress { min-height: 3.4rem; }
+/* Conditional card rows breathe only when they carry content. */
+.card-activity:not(:empty), .card-suggestion:not(:empty),
+.card-needs-input:not(:empty) { margin: 0.3rem 0; }
 
-/* Two fixed action slots: the state's primary action and eject/retract.
-   The first column is wide enough for "Loading..."; eject sits at the same
-   x in every state. */
+/* The card's bottom group: the three toggles and the action row, pinned to
+   the bottom edge by the card's flex column (margin-top: auto). */
+.card-footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.card-footer .auto-naming-toggle { margin: 0; }
+.card-footer .card-actions { margin: 0; }
+
+/* Two fixed action slots: the state's primary action left, eject/retract
+   right-aligned — its x position is the card edge in every state. */
 .card-actions {
-  display: grid;
-  grid-template-columns: 6.5rem max-content;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   gap: 0.5rem;
-  margin-top: 1rem;
 }
 
 /* Buttons */

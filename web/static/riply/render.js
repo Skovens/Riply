@@ -146,6 +146,8 @@ function driveCard(st, d, index) {
       <div class="card-activity">${activityHtml}</div>
       <div class="card-suggestion">${suggestionHtml}</div>
       <div class="card-needs-input">${needsInputHtml}</div>
+      <div class="card-progress">${progressHtml}</div>
+      <div class="card-footer">
       <label class="auto-naming-toggle">
         <input type="checkbox" ${d.auto_naming_enabled ? 'checked' : ''} data-cmd="drive.autoNaming" data-drive-index="${index}">
         <span>Auto-Naming</span>
@@ -158,10 +160,10 @@ function driveCard(st, d, index) {
         <input type="checkbox" ${d.autorip_enabled ? 'checked' : ''} data-cmd="drive.autoRip" data-drive-index="${index}">
         <span>Autorip</span>
       </label>
-      <div class="card-progress">${progressHtml}</div>
       <div class="card-actions">
         <div class="action-slot">${primaryAction}</div>
         <div class="action-slot">${ejectAction}</div>
+      </div>
       </div>
     </div>
   `;
