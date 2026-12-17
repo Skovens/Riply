@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -661,6 +662,11 @@ type statusResponse struct {
 	Version          string `json:"version"`
 	MakemkvAvailable bool   `json:"makemkv_available"`
 	MakemkvVersion   string `json:"makemkv_version,omitempty"`
+	// MakemkvBackend is the configured MakeMKV backend command (ADR-0027)
+	// when makemkv_command is set. The browser uses it to say "the
+	// configured backend failed" instead of "not installed" — a failing
+	// wrapper must not be reported as a missing binary.
+	MakemkvBackend string `json:"makemkv_backend,omitempty"`
 	// AssetsHash identifies the frontend code the server embeds (GLOSSARY:
 	// Liveness (page)); the page compares it against the hash it booted
 	// with and offers a reload when they drift.
@@ -681,6 +687,9 @@ func (s *Server) statusBody() statusResponse {
 	avail := s.ripper != nil && s.ripper.IsAvailable()
 	resp := statusResponse{MakemkvAvailable: avail, AssetsHash: s.assetsHash()}
 	resp.Version = version.Version
+	if cmd := s.cfg().MakemkvCommand; len(cmd) > 0 {
+		resp.MakemkvBackend = strings.Join(cmd, " ")
+	}
 	if avail {
 		resp.MakemkvVersion = s.ripper.Version()
 	}

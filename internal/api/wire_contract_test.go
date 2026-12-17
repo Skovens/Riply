@@ -102,7 +102,7 @@ func TestWireContract(t *testing.T) {
 			Snapshot:   rs.Snapshot{ID: 12, DrivePath: "/dev/sr0", DiscName: "SHOW", State: "complete", MediaType: "tv", Match: &match, Titles: []*rs.Title{title}},
 			SearchSeed: &ripcycle.SearchSeed{Title: "Inception", Results: []ripcycle.SearchMatch{{Provider: "tmdb", ExtID: "27205", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg"}}},
 		}},
-		Status: statusResponse{Version: "0.0.1-dev", MakemkvAvailable: true, MakemkvVersion: "17.0", AssetsHash: "abc123def456ab12"},
+		Status: statusResponse{Version: "0.0.1-dev", MakemkvAvailable: true, MakemkvVersion: "17.0", AssetsHash: "abc123def456ab12", MakemkvBackend: "flatpak run --command=makemkvcon com.makemkv.MakeMKV"},
 	}
 
 	golden := map[string]interface{}{

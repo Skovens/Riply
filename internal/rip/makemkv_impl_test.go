@@ -838,8 +838,9 @@ func TestProbeFailureLogLevelAfterVersionSeen(t *testing.T) {
 	}
 	t.Cleanup(func() { syscall.Dup2(savedFD, syscall.Stderr) })
 
-	// A failing binary (non-zero exit, no banner).
-	script := writeFakeMakemkv(t, "exit 3")
+	// A failing binary whose own error text names the problem: the WARN
+	// must carry that line as the output head, not just "probe failed".
+	script := writeFakeMakemkv(t, "echo 'error: APP must be specified'; exit 3")
 
 	// First: never-seen version → the failure must WARN.
 	syscall.Dup2(int(tmp.Fd()), syscall.Stderr)
@@ -850,8 +851,11 @@ func TestProbeFailureLogLevelAfterVersionSeen(t *testing.T) {
 	}
 	tmp.Sync()
 	data, _ := os.ReadFile(tmp.Name())
-	if !bytes.Contains(data, []byte("level=WARN msg="+`"MakeMKV probe failed"`)) {
-		t.Errorf("first failure should WARN, output:\n%s", data)
+	if !bytes.Contains(data, []byte("level=WARN msg="+`"MakeMKV probe failed — the backend's own error follows"`)) {
+		t.Errorf("first failure should WARN with the error head, output:\n%s", data)
+	}
+	if !bytes.Contains(data, []byte("error: APP must be specified")) {
+		t.Errorf("WARN must carry the backend's own error line, output:\n%s", data)
 	}
 
 	// Simulate a version having been seen earlier, then failing again.

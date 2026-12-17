@@ -36,6 +36,7 @@ test('the wire event shape feeds the store without loss', () => {
   store.view('main', wire.view, f.seq);
   assert.equal(state().drives[0].path, wire.view.drives[0].path);
   assert.equal(state().makemkv.makemkv_available, wire.view.status.makemkv_available);
+  assert.equal(state().makemkv.makemkv_backend, wire.view.status.makemkv_backend);
 
   // pump the golden event; the overlay path must read the wire progress keys
   store.event(wire.event);

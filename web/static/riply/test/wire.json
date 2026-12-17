@@ -186,6 +186,7 @@
       "version": "0.0.1-dev",
       "makemkv_available": true,
       "makemkv_version": "17.0",
+      "makemkv_backend": "flatpak run --command=makemkvcon com.makemkv.MakeMKV",
       "assets_hash": "abc123def456ab12"
     }
   }

@@ -3,7 +3,7 @@
 // one delegated click/change listener that turns [data-cmd] buttons into
 // dispatch() calls, renders toasts and banners, and binds the few static DOM
 // islands (nav, settings form, dir modal frame, modals' close buttons).
-import { renderDrives, renderRips, renderLibrarySummary, renderLibrarySeries, renderLibraryMovies, renderSearchResults, renderDirListing, formatProgress } from './render.js';
+import { renderDrives, renderRips, renderLibrarySummary, renderLibrarySeries, renderLibraryMovies, renderSearchResults, renderDirListing, formatProgress, esc } from './render.js';
 import { splitCommand, joinCommand } from './command-args.js';
 
 export function mountUI(root, store) {
@@ -158,11 +158,16 @@ export function mountUI(root, store) {
       if (!el) {
         el = document.createElement('div');
         el.className = 'makemkv-banner';
-        el.innerHTML =
-          'MakeMKV is not installed — Riply cannot rip. Install it in the ' +
-          'terminal: <code>bash scripts/install-makemkv.sh</code> ' +
-          '(or run <code>./riply</code> and answer yes to the install prompt). ' +
-          'It asks for sudo once; this page updates automatically when it is done.';
+        const backend = state.makemkv?.makemkv_backend;
+        el.innerHTML = backend
+          ? 'The configured MakeMKV backend failed — check Settings → MakeMKV Command. ' +
+            'Currently: <code>' + esc(backend) + '</code>. Flatpak needs the app id: ' +
+            '<code>flatpak run --command=makemkvcon com.makemkv.MakeMKV</code>. ' +
+            'This page updates automatically when it works.'
+          : 'MakeMKV is not installed — Riply cannot rip. Install it in the ' +
+            'terminal: <code>bash scripts/install-makemkv.sh</code> ' +
+            '(or run <code>./riply</code> and answer yes to the install prompt). ' +
+            'It asks for sudo once; this page updates automatically when it is done.';
         document.body.prepend(el);
       }
     } else if (el) {

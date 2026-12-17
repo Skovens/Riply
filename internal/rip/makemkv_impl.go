@@ -218,7 +218,7 @@ func (m *makeMKV) minTitleLength() int {
 // startup, kept Riply disabled until restart whenever MakeMKV was installed
 // or removed after launch. A timeout now means unavailable unless the
 // version banner (MSG:1005) had already been printed.
-func (m *makeMKV) probe() (available bool, version string) {
+func (m *makeMKV) probe() (available bool, version string, output string) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 
@@ -230,15 +230,31 @@ func (m *makeMKV) probe() (available bool, version string) {
 	if err != nil {
 		if ctx.Err() != nil && strings.Contains(s, "MSG:1005") {
 			// Timed out, but the banner proves the binary exists.
-			return true, extractVersion(s)
+			return true, extractVersion(s), s
 		}
-		return false, ""
+		return false, "", s
 	}
-	return true, extractVersion(s)
+	return true, extractVersion(s), s
+}
+
+// outputHead picks the most telling line of a failed invocation's merged
+// output — for a wrapped backend the wrapper's own error (e.g. flatpak's
+// "error: APP must be specified") is the diagnosis, not "probe failed".
+func outputHead(s string) string {
+	for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			if len(line) > 300 {
+				line = line[:300]
+			}
+			return line
+		}
+	}
+	return ""
 }
 
 func (m *makeMKV) check() {
-	avail, version := m.probe()
+	avail, version, output := m.probe()
 	m.mu.RLock()
 	versionSeen := m.version != ""
 	m.mu.RUnlock()
@@ -257,6 +273,8 @@ func (m *makeMKV) check() {
 		// genuinely be missing/broken.
 		if versionSeen {
 			logger.Debug("MakeMKV probe failed (transient; version seen earlier)", "command", strings.Join(m.command, " "))
+		} else if head := outputHead(output); head != "" {
+			logger.Warn("MakeMKV probe failed — the backend's own error follows", "command", strings.Join(m.command, " "), "output", head)
 		} else {
 			logger.Warn("MakeMKV probe failed", "command", strings.Join(m.command, " "))
 		}

@@ -51,11 +51,19 @@ func main() {
 	warnSnapTempDir(makemkvCommand, cfg.TempDir)
 
 	if !ripper.IsAvailable() {
-		// A packaged MakeMKV (flatpak/snap) installed but not configured is
-		// the common fresh-machine case. Point at it — never switch
-		// silently: the backend changes rip behavior on real hardware, and
-		// that decision belongs to the user via settings (ADR-0027).
-		if hint := packagedMakeMKVHint(makemkvCommand); hint != "" {
+		if rip.IsFlatpakCommand(makemkvCommand) || rip.IsSnapCommand(makemkvCommand) {
+			// The user configured a packaged backend and its probe failed:
+			// that is a broken configuration (incomplete wrapper, missing
+			// package), never a missing binary — the source-build offer
+			// must stay quiet and the probe's own error names the problem.
+			logger.Warn("Configured MakeMKV backend failed its probe — a native makemkvcon on PATH is not used while this backend is set (ADR-0027)",
+				"command", strings.Join(makemkvCommand, " "))
+		} else if hint := packagedMakeMKVHint(makemkvCommand); hint != "" {
+			// A packaged MakeMKV (flatpak/snap) installed but not
+			// configured is the common fresh-machine case. Point at it —
+			// never switch silently: the backend changes rip behavior on
+			// real hardware, and that decision belongs to the user via
+			// settings (ADR-0027).
 			logger.Warn(hint)
 		} else {
 			// Fresh-machine offer: MakeMKV is missing, so suggest
