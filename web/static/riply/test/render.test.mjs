@@ -85,10 +85,13 @@ test('drive card slots and rows stay in place across states', () => {
   for (const html of [empty, ripping]) {
     assert.equal(slots(html).length, 2, 'both action slots always render');
     assert.ok(secondSlot(html).includes('data-drive-index="0"'), 'eject/retract lives in the second slot');
-    assert.ok(html.includes('<div class="card-activity"></div>'), 'activity row reserved even when empty');
-    assert.ok(html.includes('<div class="card-progress">'), 'progress row always renders');
   }
 
+  // Transient rows live in the poster overlay: they add no layout height,
+  // so the card's row set (and height) is identical in every state.
+  assert.ok(!empty.includes('thumb-overlay'), 'no overlay without transient rows');
+  assert.ok(ripping.includes('thumb-overlay'), 'ripping carries the overlay');
+  assert.ok(ripping.includes('card-progress') || ripping.includes('progress-bar'), 'progress rides the overlay');
   assert.ok(secondSlot(empty).includes('>Eject</button>'), 'no-disc eject in slot two');
   assert.ok(ripping.includes('>Abort</button>'), 'ripping abort in slot one');
   assert.ok(empty.includes('<div class="action-slot"></div>'), 'N/A primary slot is empty reserved space');

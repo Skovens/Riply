@@ -73,8 +73,9 @@ function driveCard(st, d, index) {
   }
 
   // A live activity line for the other card kinds: the placeholder copy
-  // above covers the reading card; everywhere else the line joins the card
-  // (e.g. a ripping drive queued behind another disc's info run).
+  // above covers the reading card; everywhere else the line joins the
+  // thumbnail overlay (e.g. a ripping drive queued behind another disc's
+  // info run).
   const activityHtml = act && info.kind !== 'reading' ? activityLine(st, act) : '';
   // One suggestion line, decided server-side (Suggestion disposition): the
   // renderer prints copy per kind and never re-derives a position.
@@ -108,6 +109,20 @@ function driveCard(st, d, index) {
       <div class="speed-info" id="speed-${esc(d.path)}">${esc(formatProgress(p, d.path))}</div>`;
   }
 
+  // The thumbnail overlay: every transient row (activity, suggestion,
+  // needs-input, rip progress) floats over the poster's bottom edge, so a
+  // state change never adds layout height — the card's row set is identical
+  // in no_disc / ready / ripping / complete and the height is constant.
+  const overlayRows = [
+    activityHtml,
+    suggestionHtml,
+    needsInputHtml,
+    progressHtml,
+  ].join('');
+  const thumbOverlay = overlayRows
+    ? `<div class="thumb-overlay">${overlayRows}</div>`
+    : '';
+
   // The card's fixed action slots: the state's primary action in slot one,
   // eject/retract always in slot two — the buttons never move when the
   // state changes (both slots are always present; an N/A slot is empty
@@ -136,6 +151,7 @@ function driveCard(st, d, index) {
     <div class="drive-card" data-drive="${esc(d.path)}">
       <div class="drive-thumbnail clickable" role="button" aria-label="Search metadata" data-cmd="search.open" data-mode="drive" data-drive-index="${index}">
         ${info.poster ? `<img src="${esc(info.poster)}" class="poster" alt="">` : '<div class="poster placeholder"></div>'}
+        ${thumbOverlay}
       </div>
       <div class="header">
         <span class="name">${esc(d.name)}</span>
@@ -143,10 +159,6 @@ function driveCard(st, d, index) {
         <span class="state-badge ${stateClass}">${stateLabel}</span>
       </div>
       ${discInfoHtml}
-      <div class="card-activity">${activityHtml}</div>
-      <div class="card-suggestion">${suggestionHtml}</div>
-      <div class="card-needs-input">${needsInputHtml}</div>
-      <div class="card-progress">${progressHtml}</div>
       <div class="card-footer">
       <label class="auto-naming-toggle">
         <input type="checkbox" ${d.auto_naming_enabled ? 'checked' : ''} data-cmd="drive.autoNaming" data-drive-index="${index}">
