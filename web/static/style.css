@@ -727,6 +727,14 @@ h2 {
   opacity: 0.7;
 }
 
+.accept-error {
+  color: var(--error);
+  font-size: 0.85rem;
+  margin: 0.35rem 0 0;
+}
+.transfer-mirror {
+  color: var(--muted);
+}
 .title-error-msg {
   color: var(--error);
   font-size: 0.8rem;

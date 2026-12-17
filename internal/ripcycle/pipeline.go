@@ -2,6 +2,7 @@ package ripcycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -267,26 +268,15 @@ func (c *Cycle) completeRip(session *ripressession.Session, drivePath, outDir, d
 	titles := populateTitles(outDir, dirs.MoviesDir, dirs.TVDir, sessionMatch, string(d.Kind), d.Season, d.Episode)
 	session.SetDecision(d, titles)
 
-	// Auto-execute a queued accept if one is pending. The coordinator owns
-	// the move, the Ripped-entry recording and the rip_accepted event; the
-	// typed Result carries the decision (ADR-0005, ADR-0013) and the
-	// pipeline switches on it once:
-	//   NotQueued / Moved — completion bookkeeping proceeds.
-	//   Held — a held Transfer keeps the Override question on the rip
-	//     row; the drive still frees up (eject now, not on accept success
-	//     — the rip itself is complete and its files are safely on disk).
-	//   Blocked — the session errored inside ExecuteQueued; skip the
-	//     completion bookkeeping below.
-	//   Failed — no state change; completion bookkeeping proceeds.
-	switch res := c.accepts.ExecuteQueued(session, dirs).(type) {
-	case accept.Blocked:
-		return
-	case accept.Held:
-		c.maybeAutoEject(drivePath, discName)
-	case accept.Failed:
-		logger.Warn("Queued accept failed; keeping completion bookkeeping", "id", session.ID, "error", res.Err)
-	}
-
+	// Disc-finished stage (ADR-0028): the drive frees the moment the rip
+	// finishes writing — the queued accept publishes in the background,
+	// reading only the record's own fields (the files are temp-staged and
+	// nothing after MakeMKV exits touches the drive hardware). Order inside
+	// the stage: the transition, the event at its mutation site (ADR-0021),
+	// then the auto-eject; the publishing stage spawns last and never
+	// depends on the eject's outcome (a failed eject is logged, the
+	// transfer proceeds).
+	//
 	// The scanner owns the transition (eject-during-rip drops it).
 	c.scanner.MarkRipEnded(drivePath, drive.RipComplete, discName)
 	ripCounter.Accepted()
@@ -297,6 +287,34 @@ func (c *Cycle) completeRip(session *ripressession.Session, drivePath, outDir, d
 		Message: "Rip completed",
 		Views:   []string{"main"},
 	})
+	c.maybeAutoEject(drivePath, discName)
+
+	// Publishing stage: the queued accept, asynchronous. Registered with
+	// the shutdown WaitGroup (under the Add/Wait lock) so Shutdown waits
+	// for the move; the accept lock keeps it serialized against any
+	// manual accept on the record.
+	c.ripMu.Lock()
+	c.wg.Add(1)
+	c.ripMu.Unlock()
+	go func() {
+		defer c.wg.Done()
+		switch res := c.accepts.ExecuteQueued(session, dirs).(type) {
+		case accept.Blocked:
+			// The failure is parked on the record (FailTransfer); the
+			// drive is already free (ADR-0028).
+		case accept.Held:
+			// The Override question stays on the rip row; nothing moves
+			// until it is answered, and the queue never stalls on it.
+		case accept.Failed:
+			// The failure parks on the record — the row's Accept is the
+			// Retry (ADR-0028) — unless the user canceled the transfer
+			// themselves; a cancellation is not a failure.
+			if !errors.Is(res.Err, move.ErrCanceled) {
+				logger.Warn("Queued accept failed; parked for retry", "id", session.ID, "error", res.Err)
+				session.FailTransfer(fmt.Sprintf("Transfer failed: %v", res.Err))
+			}
+		}
+	}()
 }
 
 // progressPayload converts one rip progress event to the wire payload and

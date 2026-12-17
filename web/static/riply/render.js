@@ -94,6 +94,15 @@ function driveCard(st, d, index) {
     needsInputHtml = `<div class="needs-input" role="status">⚠ Needs your input — no title match, nothing to suggest</div>`;
   }
 
+  // The card's transfer mirror lines (server-declared, GLOSSARY.md:
+  // Transfer): one per in-flight transfer from this drive's sessions.
+  // The percent/speed patch live from the transfer overlay, keyed by rip
+  // id (ADR-0015's slot-patch pattern); the row list itself is the View's
+  // fact, so a new disc ripping mid-transfer coexists with the old line.
+  const outboundHtml = (d.transfers || [])
+    .map(t => `<div class="disc-info transfer-mirror" data-transfer-mirror="${t.id}" data-transfer-title="${esc(t.title || '')}">Transferring to library…</div>`)
+    .join('');
+
   let progressHtml = '';
   if (isRipping) {
     const p = st.progress[d.path];
@@ -118,6 +127,7 @@ function driveCard(st, d, index) {
     suggestionHtml,
     needsInputHtml,
     progressHtml,
+    outboundHtml,
   ].join('');
   const thumbOverlay = overlayRows
     ? `<div class="thumb-overlay">${overlayRows}</div>`
@@ -308,6 +318,12 @@ function ripRow(st, r) {
     ? '<span class="media-badge media-tv">TV</span>'
     : r.media_type === 'movie' ? '<span class="media-badge media-movie">Movie</span>' : '';
 
+  // A parked transfer failure (FailTransfer): the row stays complete and
+  // re-acceptable — the Accept & Move button above is the Retry.
+  const parkedErrorHtml = (r.state === 'complete' && r.error)
+    ? `<div class="accept-error" role="status">${esc(r.error)}</div>`
+    : '';
+
   return `
     <div class="rip-item ${r.state === 'error' ? 'state-error' : ''}" data-rip-id="${r.id}">
       ${poster}
@@ -320,6 +336,7 @@ function ripRow(st, r) {
         </div>
       </div>
       <div class="actions">${actions}</div>
+      ${parkedErrorHtml}
       ${autofillHtml}
       <div class="transfer-slot" data-transfer-slot="${r.id}">${transferSlotHtml(st.transfers[r.id])}</div>
       ${hasTitles ? `<div class="titles-panel">${titlesHtml}</div>` : ''}

@@ -106,9 +106,9 @@ test('the transfer rides the view: the store seeds it (ADR-0023 pattern)', () =>
   const row = wire.view.rips[0];
   assert.deepEqual(state().transfers[row.id], row.transfer, 'seeded from the rip row');
   assert.deepEqual(
-    state().drives[0].active_rip.transfer,
-    wire.view.drives[0].active_rip.transfer,
-    'the active rip carries the same facts'
+    state().drives[0].transfers[0],
+    wire.view.drives[0].transfers[0],
+    'the card mirror line is a server fact (ADR-0028)'
   );
 });
 

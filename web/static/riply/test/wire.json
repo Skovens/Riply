@@ -100,14 +100,6 @@
             "rip_phase": "saving",
             "detail": "waiting_info",
             "phase_started": 1734336000
-          },
-          "transfer": {
-            "title": 0,
-            "percent": 64,
-            "speed_mbps": 11.2,
-            "total_bytes": 536870912,
-            "estimated_total": 858993459,
-            "phase": "transfer"
           }
         },
         "search_seed": {
@@ -126,6 +118,20 @@
           "state": "reading",
           "detail": "asking_makemkv"
         },
+        "transfers": [
+          {
+            "id": 12,
+            "title": "Inception",
+            "progress": {
+              "title": 0,
+              "percent": 64,
+              "speed_mbps": 11.2,
+              "total_bytes": 536870912,
+              "estimated_total": 858993459,
+              "phase": "transfer"
+            }
+          }
+        ],
         "media_type": "tv",
         "disc_info": {
           "kind": "named",
