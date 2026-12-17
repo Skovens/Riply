@@ -276,6 +276,12 @@ export function mountUI(root, store) {
   root.addEventListener('click', e => {
     const el = e.target.closest('[data-cmd]');
     if (!el || el.disabled) return;
+    // Checkboxes are the change listener's alone: their dispatch needs
+    // el.checked, which the click (which precedes change) doesn't have — a
+    // click dispatch here sent an empty body (every toggle read as
+    // "disable"), preventDefault() stopped the native toggle, and the
+    // dispatch's re-render destroyed the node before change could fire.
+    if (el.matches('input[type="checkbox"][data-cmd]')) return;
     e.preventDefault();
     runCommand(el, extractArgs(el), el.dataset.cmd);
   });
