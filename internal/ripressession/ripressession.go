@@ -542,16 +542,31 @@ func (s *Session) CancelQueued() bool {
 }
 
 // MarkAccepted records a successful full-rip accept. The position lives on
-// the stored Placement decision (the accept re-resolve stores it).
+// the stored Placement decision (the accept re-resolve stores it). A parked
+// transfer failure (FailTransfer) clears: the Retry landed.
 func (s *Session) MarkAccepted(outputPath string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state = StateAccepted
 	s.outputPath = outputPath
+	s.errMsg = ""
 	s.completedAt = time.Now()
 }
 
+// FailTransfer parks a failed copy phase on the record without touching the
+// state: the rip itself completed, so the session stays complete and
+// re-acceptable — the failed transfer's Retry is the row's Accept & Move,
+// re-entering the same accept state machine from the temp staging dir
+// (ADR-0028). The message shows on the row until a later accept lands
+// (MarkAccepted clears it).
+func (s *Session) FailTransfer(msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.errMsg = msg
+}
+
 // SetClassification stores the Placement guess from the file-size heuristic
+
 // and the parsed display title. Classification holds the guess for the rest
 // of the session (it is a decision input); until SetDecision resolves the
 // decision, the wire's media_type mirrors it.

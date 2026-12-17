@@ -112,6 +112,7 @@ export function createStore() {
           if (r.transfer) seededTransfers[r.id] = r.transfer;
         }
         s.transfers = seededTransfers;
+        s.rev.transfers++;
 
         applyStatusData(effects, data.status);
         s.rev.main++;

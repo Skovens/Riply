@@ -160,7 +160,10 @@ func TestManualRipEnablesAutorip(t *testing.T) {
 	id := startRip(t, tc)
 	waitDone(tc.cycle, id, 5*time.Second)
 
-	// Now: simulate a new disc insert with autorip enabled.
+	// Now: simulate a new disc insert with autorip enabled. The first rip
+	// auto-ejected (the drive frees at rip end, ADR-0028), so the insert
+	// goes through the scanner's own event first.
+	tc.scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DiscInserted, Path: "/dev/sr0"})
 	tc.scanner.CommitReady("/dev/sr0", "DISC2", tc.scanner.InsertGeneration("/dev/sr0"))
 	tc.cycle.maybeStartAutoRip("/dev/sr0", "DISC2")
 

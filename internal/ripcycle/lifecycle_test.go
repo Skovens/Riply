@@ -3,9 +3,11 @@ package ripcycle
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
+	"riply/internal/accept"
 	"riply/internal/drive"
 	"riply/internal/naming"
 	"riply/internal/ripressession"
@@ -41,6 +43,73 @@ func TestEjectCancelsActiveRip(t *testing.T) {
 	state := string(sess.Snapshot().State)
 	if state != string(ripressession.StateCancelled) {
 		t.Errorf("session state = %q, want cancelled", state)
+	}
+}
+
+// ADR-0028's Retry row: a failed move parks on the record — the session
+// stays complete and re-acceptable, the row shows the failure, and a
+// manual accept (the same state machine, from the temp staging dir) lands
+// it. The drive freed in the disc-finished stage regardless.
+func TestFailedTransferParksForRetry(t *testing.T) {
+	release := make(chan struct{})
+	tc := newTestCycle(t, &blockingRipper{outName: "movie.mkv", release: release})
+	tc.scanner.CommitReady("/dev/sr0", "Inception", tc.scanner.InsertGeneration("/dev/sr0"))
+
+	id := startRip(t, tc)
+
+	// The naming match the queued accept carries.
+	tc.cycle.positions.SetMatch("/dev/sr0", naming.Result{Title: "Inception", Year: 2010, IsTV: false})
+
+	// Queue the accept while the rip runs.
+	if _, err := tc.cycle.Apply(context.Background(), Accept{Rip: id, Req: accept.Request{Title: "Inception"}}); err != nil {
+		t.Fatalf("queue accept: %v", err)
+	}
+
+	// The rip is parked mid-disc: make the destination unwritable so the
+	// move fails before anything lands (a source-side failure can leave a
+	// partial landing, and the retry would correctly collide — a different
+	// story), then release the rip.
+	if err := os.Chmod(tc.moviesDir, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(tc.moviesDir, 0o755) })
+
+	close(release)
+
+	// The publishing stage fails and parks: the state stays complete, the
+	// record carries the failure, the drive is free.
+	sess, ok := tc.cycle.session(id)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		snap := sess.Snapshot()
+		if snap.State == ripressession.StateComplete && snap.Error != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("failure never parked: state=%q error=%q", snap.State, snap.Error)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Recovery: the move works again; the same row's accept — the Retry —
+	// lands, and the parked error clears.
+	if err := os.Chmod(tc.moviesDir, 0o755); err != nil {
+		t.Fatalf("chmod back: %v", err)
+	}
+	if _, err := tc.cycle.Apply(context.Background(), Accept{Rip: id, Req: accept.Request{}}); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if err := waitState(tc.cycle, id, func(st string) bool { return st == string(ripressession.StateAccepted) }, 5*time.Second); err != nil {
+		t.Fatalf("session never accepted: %v", err)
+	}
+	if snap := sess.Snapshot(); snap.Error != "" {
+		t.Errorf("parked error survived the retry: %q", snap.Error)
+	}
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatal(err)
 	}
 }
 

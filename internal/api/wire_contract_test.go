@@ -61,8 +61,9 @@ func TestWireContract(t *testing.T) {
 	// Progress rides the active rip so the frontend's reload path is pinned
 	// too (ADR-0023: snapshot-carried progress) — the fixture is a shape,
 	// not a realistic moment.
-	// Transfer rides the active rip and the rip row (ADR-0023's pattern for
-	// the copy phase): a shape, not a realistic moment.
+	// Transfer rides the rip row (ADR-0023's pattern for the copy phase) and
+	// the drive row's per-drive mirror list (ADR-0028): a shape, not a
+	// realistic moment.
 	transferProgress := sse.Progress{
 		Percent:        64.0,
 		SpeedMBPS:      11.2,
@@ -70,7 +71,7 @@ func TestWireContract(t *testing.T) {
 		EstimatedTotal: 858993459,
 		Phase:          "transfer",
 	}
-	active := ripcycle.ActiveRip{ID: 12, State: "ripping", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg", Provider: "tmdb", ExtID: "27205", Progress: &progress, Transfer: &transferProgress}
+	active := ripcycle.ActiveRip{ID: 12, State: "ripping", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg", Provider: "tmdb", ExtID: "27205", Progress: &progress}
 	driveRow := ripcycle.DriveRow{
 		Drive: drive.Drive{
 			Name: "BD-RE", Path: "/dev/sr0", State: "complete",
@@ -98,6 +99,10 @@ func TestWireContract(t *testing.T) {
 		// Activity rides the drive row so the reload path is pinned too
 		// (ADR-0026: snapshot-carried) — again a shape, not a realistic moment.
 		Activity: &sse.Activity{State: "reading", Detail: "asking_makemkv"},
+		// The card's transfer mirror lines ride the drive row (ADR-0028):
+		// the per-drive list, not the Active link — a new disc ripping
+		// mid-transfer coexists with the old transfer's line.
+		Transfers: []*ripcycle.TransferLine{{ID: 12, Title: "Inception", Progress: &transferProgress}},
 	}
 	title := &rs.Title{
 		SourceFile: "SHOW_t03.mkv", SizeMB: 4200.5, IsMainFile: true,

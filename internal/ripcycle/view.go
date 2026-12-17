@@ -72,11 +72,17 @@ type ActiveRip struct {
 	// instead of waiting for the next progress event. Set only while the
 	// rip is actually ripping.
 	Progress *sse.Progress `json:"progress,omitempty"`
-	// Transfer is the active rip's Transfer slot (GLOSSARY.md: Transfer):
-	// snapshot-carried copy-phase facts (ADR-0023's pattern) so the drive
-	// card's transfer display is a server fact, never a frontend join.
-	// Set only while the copy phase is in flight.
-	Transfer *sse.Progress `json:"transfer,omitempty"`
+}
+
+// TransferLine is one of a drive's in-flight Transfers (GLOSSARY.md:
+// Transfer): the session's id — the mirror row's live patch key — its
+// display title, and the record's snapshot-carried Transfer slot
+// (ADR-0023's pattern). The list, not the Active (rip) link: a new disc
+// ripping mid-transfer coexists with the old transfer's line.
+type TransferLine struct {
+	ID       int           `json:"id"`
+	Title    string        `json:"title,omitempty"`
+	Progress *sse.Progress `json:"progress,omitempty"`
 }
 
 // DriveRow decorates a drive with its naming match and library positions —
@@ -94,6 +100,7 @@ type DriveRow struct {
 	ActiveRip         *ActiveRip      `json:"active_rip,omitempty"`         // the rip occupying this drive, if any
 	SearchSeed        *SearchSeed     `json:"search_seed,omitempty"`        // what the search box says for this card
 	Activity          *sse.Activity   `json:"activity,omitempty"`           // MakeMKV activity (ADR-0026), seeded from the tracker's snapshot
+	Transfers         []*TransferLine `json:"transfers,omitempty"`          // the drive's in-flight Transfers (GLOSSARY.md: Transfer)
 	MediaType         string          `json:"media_type,omitempty"`         // "movie" or "tv" from the naming match
 	DiscInfo          *DiscInfo       `json:"disc_info,omitempty"`          // the card's title line, decided here
 	ShowNeedsInput    bool            `json:"show_needs_input,omitempty"`   // naming tried, nothing derivable, no input affordance
@@ -228,8 +235,12 @@ func (c *Cycle) View(ctx context.Context) View {
 	// Active (rip) link per drive (GLOSSARY.md): the session occupying the
 	// drive — ripping, queued, or complete-but-unaccepted — with the
 	// display facts its row wants. Accepted sessions no longer occupy a
-	// drive, so they are not active.
+	// drive, so they are not active. The same loop collects the drive's
+	// in-flight Transfers (GLOSSARY.md: Transfer): the record's Transfer
+	// slot exists exactly while a copy runs, and the per-drive list is the
+	// card's mirror — one read projection, no frontend join.
 	active := make(map[string]*ActiveRip, len(drives))
+	outbound := make(map[string][]*TransferLine, len(drives))
 	c.mu.Lock()
 	for _, s := range c.rips {
 		st := s.Status()
@@ -248,7 +259,13 @@ func (c *Cycle) View(ctx context.Context) View {
 		if st == rs.StateRipping {
 			a.Progress = snap.Progress
 		}
-		a.Transfer = snap.Transfer
+		if snap.Transfer != nil {
+			line := &TransferLine{ID: snap.ID, Progress: snap.Transfer}
+			if snap.Match != nil {
+				line.Title = snap.Match.Title
+			}
+			outbound[s.DrivePath] = append(outbound[s.DrivePath], line)
+		}
 		active[s.DrivePath] = a
 
 	}
@@ -259,6 +276,7 @@ func (c *Cycle) View(ctx context.Context) View {
 		resp := DriveRow{
 			Drive:             d,
 			ActiveRip:         active[d.Path],
+			Transfers:         outbound[d.Path],
 			CanonicalName:     canon[i].Title,
 			CanonicalYear:     canon[i].Year,
 			CanonicalProvider: canon[i].Provider,

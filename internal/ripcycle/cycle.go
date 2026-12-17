@@ -148,7 +148,8 @@ func New(deps Deps) *Cycle {
 	// The coordinator owns the whole Accept pipeline; the fill-limit policy
 	// and auto-eject stay here — they are config/drive concerns, not accept
 	// concerns.
-	c.accepts = accept.NewCoordinator(ctx, deps.Lib, deps.SSE, c.checkMoveFillLimit, c.maybeAutoEject)
+	c.accepts = accept.NewCoordinator(ctx, deps.Lib, deps.SSE, c.checkMoveFillLimit)
+
 	return c
 }
 

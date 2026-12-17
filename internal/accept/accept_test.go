@@ -25,9 +25,9 @@ func newCoordinator(t *testing.T) (*Coordinator, *library.Store) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	c := NewCoordinator(context.Background(), st, sse.New(),
-		func(string, string, string) error { return nil },
-		func(string, string) {})
+		func(string, string, string) error { return nil })
 	return c, st
+
 }
 
 // TestAcceptTVOverrideMatrix pins the unified N1 rule at the Execute seam: a

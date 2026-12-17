@@ -40,10 +40,11 @@ import (
 )
 
 // Coordinator executes accepts against rip sessions. lib and sse may be
-// nil (library history / events disabled); fillLimit and afterAccept are
-// the caller's seams: the fill-limit policy reads live config and probes
-// the filesystem, and auto-eject is drive-lifecycle business, neither of
-// which belongs inside the accept state machine.
+// nil (library history / events disabled); fillLimit is the caller's seam:
+// the fill-limit policy reads live config and probes the filesystem,
+// drive-lifecycle business that does not belong inside the accept state
+// machine. The eject itself is the Rip cycle's disc-finished stage
+// (ADR-0028) — the accept runs after the drive is already free.
 //
 // A running Transfer's identity (cancel handle, speed math, publication)
 // lives in internal/move's Transfer module; the record stamps the handle
@@ -51,24 +52,21 @@ import (
 // coordinator-side registry, matching how the Collision hold is a record
 // slot (ADR-0010).
 type Coordinator struct {
-	ctx         context.Context
-	lib         *library.Store
-	sse         *sse.Manager
-	fillLimit   func(drivePath, destRoot, ripDir string) error
-	afterAccept func(drivePath, discName string)
+	ctx       context.Context
+	lib       *library.Store
+	sse       *sse.Manager
+	fillLimit func(drivePath, destRoot, ripDir string) error
 }
 
 // NewCoordinator wires a coordinator. ctx is the long-lived server context
 // used for library writes.
 func NewCoordinator(ctx context.Context, lib *library.Store, sseMgr *sse.Manager,
-	fillLimit func(drivePath, destRoot, ripDir string) error,
-	afterAccept func(drivePath, discName string)) *Coordinator {
+	fillLimit func(drivePath, destRoot, ripDir string) error) *Coordinator {
 	return &Coordinator{
-		ctx:         ctx,
-		lib:         lib,
-		sse:         sseMgr,
-		fillLimit:   fillLimit,
-		afterAccept: afterAccept,
+		ctx:       ctx,
+		lib:       lib,
+		sse:       sseMgr,
+		fillLimit: fillLimit,
 	}
 }
 
@@ -238,7 +236,9 @@ func (c *Coordinator) runTransfer(sess *rs.Session, destRoot string,
 // decision (placement.Decide — the stored decision backs what the request
 // leaves unspecified), checks the destination fill limit, moves the rip
 // output into the library, records the moved files as Ripped (title)
-// entries, publishes rip_accepted and auto-ejects via the caller's hook.
+// entries and publishes rip_accepted. The eject is the Rip cycle's
+// disc-finished stage (ADR-0028): the accept runs after the drive is
+// already free.
 // It takes the session's accept mutex itself so callers cannot forget the
 // serialisation that keeps two accepts from racing over the rip directory
 // or the destination folder.
@@ -349,7 +349,6 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 		Message: fmt.Sprintf("Moved to %s", result.Destination),
 		Views:   []string{"main", "library"},
 	})
-	c.afterAccept(sess.DrivePath, sess.DiscName)
 
 	return result, nil
 }
@@ -362,8 +361,9 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 //	Held — held Transfer; the popped request re-parks as the
 //	  Collision hold with the Override question on the rip row (err is the
 //	  move.CollisionError).
-//	Blocked — the fill-limit check refused and the session errored
-//	  inside ExecuteQueued; the caller skips its completion bookkeeping.
+//	Blocked — the fill-limit check refused and the failure is parked on
+//	  the record (FailTransfer): the session stays complete and the row's
+//	  Accept is the Retry; the drive is already free (ADR-0028).
 //	Failed — canceled transfer or a failed move with no state
 //	  change; the queued request was dropped and completion proceeds as
 //	  if no accept had existed.
@@ -404,18 +404,21 @@ func (c *Coordinator) ExecuteQueued(sess *rs.Session, dirs Dirs) Result {
 	if err != nil {
 		var fle FillLimitError
 		if errors.As(err, &fle) {
-			sess.Fail(fle.Error())
+			// Parked, not errored: the rip itself completed and the drive
+			// is already free (ADR-0028) — the row's Accept is the Retry.
+			sess.FailTransfer(fle.Error())
 			return Blocked{Err: err}
 		}
 		return Failed{Err: err}
 	}
 	return Moved{Result: result}
+
 }
 
 // ExecuteTitle accepts a single title from a multi-title rip: fill limit,
 // move exactly the selected title's source file (MoveTitleFile never
-// re-picks by name/size heuristics), record it as a Ripped (title) entry,
-// and auto-eject when this was the last pending title.
+// re-picks by name/size heuristics), and record it as a Ripped (title)
+// entry — the eject is the Rip cycle's disc-finished stage (ADR-0028).
 //
 // The typed Result decides (the sum, ADR-0013): MovedTitles on success,
 // Held when the move was refused and the Collision hold parked on the
@@ -523,7 +526,7 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 		}
 		result := landed.Result
 
-		allAccepted := sess.TitleAccepted(idx, result.Dest)
+		sess.TitleAccepted(idx, result.Dest)
 
 		recordTitle := title.AcceptedName
 		if recordTitle == "" {
@@ -546,9 +549,6 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 		}, []entryFile{{Path: result.Dest, Episode: req.TvEpisode}})
 
 		logger.Info("Moved title to", "destination", result.Dest)
-		if allAccepted {
-			c.afterAccept(sess.DrivePath, sess.DiscName)
-		}
 
 		res = MovedTitles{Result: result}
 	})
