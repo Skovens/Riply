@@ -17,6 +17,18 @@ type Event struct {
 	Message    string    `json:"message,omitempty"`
 	Views      []string  `json:"views,omitempty"`    // ADR-0022: the views this event invalidates; the Store refetches what an event names
 	Progress   *Progress `json:"progress,omitempty"` // for rip/transfer progress events
+	Activity   *Activity `json:"activity,omitempty"` // MakeMKV activity (ADR-0026); nil patch clears the card's line
+}
+
+// Activity is the wire shape of MakeMKV activity (GLOSSARY.md): one
+// info-class makemkvcon invocation's liveness, rendered on the drive card.
+// Mirrors rip.Activity — the resolver stays out of the SSE vocabulary and
+// the wiring translates, exactly as it does for rip.Progress. Snapshot-
+// carried: the View seeds each drive row's activity, the event patches it.
+type Activity struct {
+	State  string `json:"state"`            // reading | waiting
+	Detail string `json:"detail,omitempty"` // asking_makemkv | waiting_info
+	Holder string `json:"holder,omitempty"` // waiting only: the holding drive's path
 }
 
 // AllTypes returns every event type Riply publishes. The frontend wire
@@ -31,6 +43,7 @@ func AllTypes() []string {
 		"drive_accepted", "library_scanned", "library_scan_failed",
 		"library_reset", "shutdown", "transfer_progress", "transfer_canceled",
 		"accept_collision", "accept_queued", "accept_undone",
+		"makemkv_activity",
 	}
 }
 

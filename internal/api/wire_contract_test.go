@@ -46,6 +46,15 @@ func TestWireContract(t *testing.T) {
 		Message:    "Saving title 3 of 12",
 		Progress:   &progress,
 	}
+	// The MakeMKV activity event (ADR-0026): one info-class run's liveness,
+	// patched per drive card. Waiting carries the holder's path.
+	activity := sse.Activity{State: "waiting", Detail: "waiting_info", Holder: "/dev/sr1"}
+	activityEvent := sse.Event{
+		Type:     "makemkv_activity",
+		Drive:    "/dev/sr0",
+		Activity: &activity,
+		Views:    []string{"main"}, // transitions re-render the card (ADR-0026)
+	}
 
 	// One composite view response with every field the frontend renders.
 	match := naming.Result{Provider: "tmdb", ExtID: "27205", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg"}
@@ -74,6 +83,9 @@ func TestWireContract(t *testing.T) {
 			Title:   "Show",
 			Results: []ripcycle.SearchMatch{{Provider: "tmdb", ExtID: "7", Title: "Show", Year: 2020, Poster: "http://p/1.jpg"}},
 		},
+		// Activity rides the drive row so the reload path is pinned too
+		// (ADR-0026: snapshot-carried) — again a shape, not a realistic moment.
+		Activity: &sse.Activity{State: "reading", Detail: "asking_makemkv"},
 	}
 	title := &rs.Title{
 		SourceFile: "SHOW_t03.mkv", SizeMB: 4200.5, IsMainFile: true,
@@ -91,9 +103,10 @@ func TestWireContract(t *testing.T) {
 	}
 
 	golden := map[string]interface{}{
-		"event_types": sse.AllTypes(),
-		"event":       event,
-		"view":        view,
+		"event_types":    sse.AllTypes(),
+		"event":          event,
+		"activity_event": activityEvent,
+		"view":           view,
 	}
 
 	b, err := json.MarshalIndent(golden, "", "  ")

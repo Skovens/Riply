@@ -55,7 +55,7 @@ func (f *fakeRunner) mkvCall() []string {
 // progress on stdout, --minlength only when configured, then the mkv job.
 func TestRipArgumentConstruction(t *testing.T) {
 	fr := &fakeRunner{}
-	m, _ := newMakeMKVWithRunner("", fr)
+	m, _, _ := newMakeMKVWithRunner("", fr)
 	if _, ok := interface{}(m).(MinLengthSetter); !ok {
 		t.Fatal("makeMKV does not implement MinLengthSetter")
 	}
@@ -90,7 +90,7 @@ func TestRipArgumentConstruction(t *testing.T) {
 // event, not a silent or wedged rip.
 func TestRipStartFailureIsFailedEvent(t *testing.T) {
 	fr := &fakeRunner{startErr: errors.New("exec: not found")}
-	m, _ := newMakeMKVWithRunner("", fr)
+	m, _, _ := newMakeMKVWithRunner("", fr)
 
 	var last Event
 	for ev := range m.Rip(context.Background(), "/dev/sr0", t.TempDir(), 0) {

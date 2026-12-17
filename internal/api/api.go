@@ -85,7 +85,7 @@ type Server struct {
 // New creates a new Server and the ripcycle module behind it. The Cycle is
 // constructed here because its config accessor reads the store's snapshot
 // at decision time — ripcycle never caches config.
-func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.Ripper, namer *naming.Chain, sseMgr *sse.Manager, m *metrics.Metrics, lib *library.Store, scanEng *scan.Engine) *Server {
+func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.Ripper, namer *naming.Chain, sseMgr *sse.Manager, m *metrics.Metrics, lib *library.Store, scanEng *scan.Engine, activity rip.ActivityTracker) *Server {
 	s := &Server{
 		store:   config.NewStore(cfg, cfgPath, realCheckDirWritable),
 		scanner: scanner,
@@ -101,13 +101,14 @@ func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.
 	// not in main (ADR-0004: config reports, consumers apply).
 	s.live = newLiveSettings(s.store.Config, namer, func() rip.Ripper { return s.ripper })
 	s.cycle = ripcycle.New(ripcycle.Deps{
-		Cfg:     s.ripSnapshot,
-		Scanner: scanner,
-		Ripper:  ripper,
-		Namer:   namer,
-		Lib:     lib,
-		SSE:     sseMgr,
-		Metrics: m,
+		Cfg:      s.ripSnapshot,
+		Scanner:  scanner,
+		Ripper:   ripper,
+		Namer:    namer,
+		Lib:      lib,
+		SSE:      sseMgr,
+		Metrics:  m,
+		Activity: activity,
 	})
 	return s
 }

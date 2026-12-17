@@ -8,6 +8,7 @@ import (
 	"riply/internal/drive"
 	"riply/internal/naming"
 	"riply/internal/placement"
+	rip "riply/internal/rip"
 	rs "riply/internal/ripressession"
 	"riply/internal/sse"
 )
@@ -87,6 +88,7 @@ type DriveRow struct {
 	Suggestion        *SuggestionInfo `json:"suggestion,omitempty"`         // the card's one suggestion line, decided here
 	ActiveRip         *ActiveRip      `json:"active_rip,omitempty"`         // the rip occupying this drive, if any
 	SearchSeed        *SearchSeed     `json:"search_seed,omitempty"`        // what the search box says for this card
+	Activity          *sse.Activity   `json:"activity,omitempty"`           // MakeMKV activity (ADR-0026), seeded from the tracker's snapshot
 	MediaType         string          `json:"media_type,omitempty"`         // "movie" or "tv" from the naming match
 	DiscInfo          *DiscInfo       `json:"disc_info,omitempty"`          // the card's title line, decided here
 	ShowNeedsInput    bool            `json:"show_needs_input,omitempty"`   // naming tried, nothing derivable, no input affordance
@@ -124,6 +126,12 @@ func seedTitle(parts ...string) string {
 		}
 	}
 	return "Movie"
+}
+
+// activityWire translates a resolver-side Activity into its wire shape —
+// the same seam discipline as rip.Progress → sse.Progress (pipeline.go).
+func activityWire(a rip.Activity) *sse.Activity {
+	return &sse.Activity{State: a.State, Detail: a.Detail, Holder: a.Holder}
 }
 
 // driveSearchSeed seeds a drive card's search. With an active rip the
@@ -202,6 +210,14 @@ func (c *Cycle) View(ctx context.Context) View {
 		if lr, ok, err := c.lib.LastRip(ctx); err == nil && ok && lr.MediaType == "tv" {
 			lastSeed = lr.Title
 		}
+	}
+
+	// The MakeMKV activity seed (ADR-0026): one snapshot per View read, so
+	// a reload rebuilds every card's line; the events patch it live. Nil
+	// tracker — a MakeMKV-less server — leaves every line empty.
+	activitySnap := map[string]rip.Activity{}
+	if c.activity != nil {
+		activitySnap = c.activity.Snapshot()
 	}
 
 	// Active (rip) link per drive (GLOSSARY.md): the session occupying the
@@ -310,6 +326,10 @@ func (c *Cycle) View(ctx context.Context) View {
 		// The search seed: what the search box says for this card, decided
 		// once with the same facts the projection already holds.
 		resp.SearchSeed = driveSearchSeed(active[d.Path], canon[i], d, lastSeed)
+		// The MakeMKV activity line, seeded from the same one-snapshot read.
+		if a, ok := activitySnap[d.Path]; ok {
+			resp.Activity = activityWire(a)
+		}
 		out[i] = resp
 	}
 

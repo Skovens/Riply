@@ -46,6 +46,31 @@ test('the wire event shape feeds the store without loss', () => {
   assert.equal(p.title_total, wire.event.progress.title_total);
 });
 
+test('the activity event patches the drive card, and a nil patch clears it', () => {
+  const store = createStore();
+  const effects = [];
+  store.subscribe((s, e) => effects.push(...e));
+  const state = () => store.state();
+
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', wire.view, f.seq);
+  // seeded: the view row carries the activity shape (ADR-0026)
+  const seeded = state().activity[wire.view.drives[0].path];
+  assert.equal(seeded.state, wire.view.drives[0].activity.state);
+  assert.equal(seeded.detail, wire.view.drives[0].activity.detail);
+
+  // the golden activity event patches the same slot
+  store.event(wire.activity_event);
+  const patched = state().activity[wire.activity_event.drive];
+  assert.equal(patched.state, wire.activity_event.activity.state);
+  assert.equal(patched.holder, wire.activity_event.activity.holder);
+
+  // a nil activity means the run ended: the line clears
+  store.event({ type: 'makemkv_activity', drive: wire.activity_event.drive, activity: null });
+  assert.equal(state().activity[wire.activity_event.drive], null);
+});
+
 test('the wire search seed feeds the store: no re-derived fallbacks', () => {
   const store = createStore();
   const effects = [];
@@ -79,4 +104,28 @@ test('the wire view shape renders through the pure renderers', () => {
   // renderDrives must not throw on the golden shape
   const html = renderDrives(st);
   assert.ok(html.includes('data-drive="/dev/sr0"'));
+});
+
+test('the activity line renders the server-declared state as copy', () => {
+  const drives = wire.view.drives;
+  const st = {
+    drives, rips: [], progress: {}, transfers: {}, inFlight: {},
+    library: { entries: [], series: [], movies: 0, episodes: 0, scanned_at: '' },
+  };
+  const html = renderDrives(st);
+  // the golden drive row is named (kind 'named'), so the line joins the
+  // card below the title line
+  assert.ok(html.includes('activity-line'), 'activity line rendered');
+  assert.ok(html.includes('Reading disc — asking MakeMKV'));
+});
+
+test('the activity line never shows a duration', () => {
+  const drives = wire.view.drives;
+  const st = {
+    drives, rips: [], progress: {}, transfers: {}, inFlight: {},
+    library: { entries: [], series: [], movies: 0, episodes: 0, scanned_at: '' },
+  };
+  const html = renderDrives(st);
+  const line = html.match(/activity-line">([^<]*)</)?.[1] ?? '';
+  assert.ok(!/\d+s\)|\d+m /.test(line), `activity line must not carry a duration, got: ${line}`);
 });

@@ -44,18 +44,19 @@ func main() {
 	// MakeMKV
 	var ripper rip.Ripper
 	var resolver rip.DiscResolver
+	var activity rip.ActivityTracker
 	makemkvPath := cfg.Makemkv
 	if makemkvPath == "" {
 		makemkvPath = "makemkvcon"
 	}
-	ripper, resolver = rip.NewMakeMKV(makemkvPath)
+	ripper, resolver, activity = rip.NewMakeMKV(makemkvPath)
 
 	if !ripper.IsAvailable() {
 		// Fresh-machine offer: MakeMKV is missing, so suggest installing it.
 		// Interactive terminals get a Y/n prompt; anything else (a service
 		// launch, a piped stdin) only sees the manual steps, so an
 		// unattended server is never blocked on a TTY read.
-		ripper, resolver = maybeInstallMakeMKV(ripper, resolver, makemkvPath)
+		ripper, resolver, activity = maybeInstallMakeMKV(ripper, resolver, activity, makemkvPath)
 	}
 
 	if !ripper.IsAvailable() {
@@ -103,7 +104,7 @@ func main() {
 	defer cancelScan()
 	scanEngine := scan.New(scanCtx, lib, sseMgr, nil)
 
-	server := api.New(cfg, cfgPath, scanner, ripper, namer, sseMgr, m, lib, scanEngine)
+	server := api.New(cfg, cfgPath, scanner, ripper, namer, sseMgr, m, lib, scanEngine, activity)
 
 	// Setup routes
 	mux := http.NewServeMux()
@@ -121,6 +122,10 @@ func main() {
 	// Feed events to scanner and handle disc title lookup. The ripcycle
 	// module is the event loop's one application hook.
 	go drive.NewEventLoop(ctx, scanner, ripper, resolver, sseMgr, server.Cycle(), eventCh).Run()
+
+	// ADR-0026: the activity tracker's patch feed becomes one SSE event
+	// type — same seam discipline as the rip progress events.
+	go relayActivity(ctx, activity, sseMgr)
 
 	// Start HTTP server
 	addr := net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort))
@@ -199,24 +204,56 @@ func main() {
 // offer, a non-interactive terminal, or a failed install it returns the
 // original ripper unchanged, so rip functionality stays disabled but the
 // server still starts.
-func maybeInstallMakeMKV(original rip.Ripper, resolver rip.DiscResolver, makemkvPath string) (rip.Ripper, rip.DiscResolver) {
+func maybeInstallMakeMKV(original rip.Ripper, resolver rip.DiscResolver, activity rip.ActivityTracker, makemkvPath string) (rip.Ripper, rip.DiscResolver, rip.ActivityTracker) {
 	if makemkvinstall.Prompt() {
 		if err := makemkvinstall.RunInstall(); err != nil {
 			logger.Warn("MakeMKV install failed", "error", err)
 			fmt.Println()
 			fmt.Println(makemkvinstall.ManualInstructions())
-			return original, resolver
+			return original, resolver, activity
 		}
 		logger.Info("MakeMKV installed — re-probing")
-		fresh, freshRes := rip.NewMakeMKV(makemkvPath)
+		fresh, freshRes, freshAct := rip.NewMakeMKV(makemkvPath)
 		if fresh.IsAvailable() {
-			return fresh, freshRes
+			return fresh, freshRes, freshAct
 		}
 		logger.Warn("MakeMKV still unavailable after install — check that makemkvcon is on PATH")
 	}
 	fmt.Println()
 	fmt.Println(makemkvinstall.ManualInstructions())
-	return original, resolver
+	return original, resolver, activity
+}
+
+// relayActivity pumps the activity tracker's best-effort patch feed onto
+// the one event type it owns (ADR-0026). The feed never closes; shutdown
+// cancels the context.
+func relayActivity(ctx context.Context, tracker rip.ActivityTracker, sseMgr *sse.Manager) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case u, ok := <-tracker.Updates():
+			if !ok {
+				return
+			}
+			var a *sse.Activity
+			if u.Activity != nil {
+				a = &sse.Activity{State: u.Activity.State, Detail: u.Activity.Detail, Holder: u.Activity.Holder}
+			}
+			// Transitions are rare (a few per disc read), so the activity
+			// event both patches the line live AND invalidates the main
+			// view: the card's structure (badge, activity line, progress
+			// seed) re-renders through the normal refetch path instead of
+			// keeping a stale activity line alive until an unrelated
+			// render (ADR-0026).
+			sseMgr.Publish(sse.Event{
+				Type:     "makemkv_activity",
+				Drive:    u.Drive,
+				Activity: a,
+				Views:    []string{"main"},
+			})
+		}
+	}
 }
 
 // isLoopbackHost reports whether the bind host only accepts connections from
