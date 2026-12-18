@@ -107,6 +107,27 @@ func (c *Cycle) setName(drivePath string, match naming.Result) (Reply, error) {
 	c.positions.SetMatch(drivePath, match)
 	c.positions.ClearAccept(drivePath)
 
+	// Mirror onto the active session the same way a rip-row pick mirrors
+	// onto the canonical position: whichever surface the user renames
+	// from, the card and the row must read the same match. A queued
+	// session refreshes its queued request too, or completion would still
+	// move with the match the queue captured earlier.
+	c.mu.Lock()
+	for _, sess := range c.rips {
+		if sess.DrivePath != drivePath || !sess.Active() {
+			continue
+		}
+		sess.SetMatch(&match)
+		if snap := sess.Snapshot(); snap.State == ripressession.StateQueued {
+			sess.QueueRequest(&ripressession.QueuedRequest{
+				Match:   &match,
+				Season:  snap.SeasonNumber,
+				Episode: snap.EpisodeNumber,
+			})
+		}
+	}
+	c.mu.Unlock()
+
 	c.sse.Publish(sse.Event{
 		Type:    "naming_match",
 		Drive:   drivePath,
@@ -240,7 +261,17 @@ func (c *Cycle) acceptRip(id int, req accept.Request) (Reply, error) {
 		return nil, ErrNotFound
 	}
 
-	return acceptOutcome(c.accepts.Handle(session, req, c.dirs()))
+	res, err := acceptOutcome(c.accepts.Handle(session, req, c.dirs()))
+	// A named request is a naming decision for the disc on this drive, not
+	// just for the rip row: the drive card renders the canonical position
+	// while the row renders the session, so an unsynced pick leaves the
+	// card on the old title and poster. Both surfaces read one match.
+	if err == nil && req.Title != "" {
+		if m := session.CurrentMatch(); m != nil {
+			c.positions.SetMatch(session.DrivePath, *m)
+		}
+	}
+	return res, err
 }
 
 // acceptTitle accepts a single title from a multi-title rip. A held title
