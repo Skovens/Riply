@@ -26,6 +26,21 @@ func TestLadder(t *testing.T) {
 		{"LORD OF THE RINGS", []string{"LORD OF THE RINGS", "RINGS"}},
 		// No article: only the last-token rung applies.
 		{"DISNEY PIXAR CARS", []string{"DISNEY PIXAR CARS", "CARS"}},
+		// Trailing year token: the cleaned rung drops it (the live
+		// Marmaduke failure — two tokens, no article, nothing else to try).
+		{"MARMADUKE_2020", []string{"MARMADUKE 2020", "MARMADUKE"}},
+		// Glued trailing digits strip off ("yakari4" = disc 4 of the
+		// series); a language marker drops too.
+		{"YAKARI4_NORSK", []string{"YAKARI4 NORSK", "YAKARI"}},
+		// The second live failure: the glued digits sat on a format marker,
+		// not the title — digit-stripping alone left "MARMADUKE DVD".
+		{"MARMADUKE_DVD3", []string{"MARMADUKE DVD3", "MARMADUKE"}},
+		// A bare format marker drops like the year does.
+		{"AVENGERS_DVD", []string{"AVENGERS DVD", "AVENGERS"}},
+		// A lone all-digit token is content, not noise ("2012" is a film).
+		{"2012", []string{"2012"}},
+		// Glued digits mid-label strip without touching the tail.
+		{"AVENGERS2_ENDGAME", []string{"AVENGERS2 ENDGAME", "AVENGERS ENDGAME"}},
 		// Short labels: no rungs beyond the first.
 		{"MASK", []string{"MASK"}},
 		{"", nil},

@@ -323,9 +323,11 @@ func (s *Server) handleToggleDrive(field func(*ripcycle.ToggleDrivePlan, *bool))
 }
 
 // handleSetName sets a canonical name for a drive, overwriting any auto-named
-// match. The naming position accepts verified matches only (ADR-0024): the
-// body must carry a full match from the search modal — provider and ext_id
-// included — never a bare name.
+// match. A full match (provider + ext_id) is the normal write path, picked in
+// the search modal (ADR-0024). The body may instead carry manual: true — the
+// modal's explicit escape for discs no provider can answer ("Yakari"): the
+// name stores with Provider "manual", no ext_id, and the modal's Movie/TV
+// toggle rides along as IsTV so the placement decision keeps its input.
 func (s *Server) handleSetName(w http.ResponseWriter, r *http.Request) {
 	drivePath, ok := s.resolveDrive(w, r)
 	if !ok {
@@ -340,6 +342,7 @@ func (s *Server) handleSetName(w http.ResponseWriter, r *http.Request) {
 		Year          int    `json:"year"`
 		Poster        string `json:"poster"`
 		IsTV          bool   `json:"is_tv"`
+		Manual        bool   `json:"manual"`
 	}
 	if !decodeJSON(w, r, &body, true) {
 		return
@@ -353,14 +356,19 @@ func (s *Server) handleSetName(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "canonical_name or title is required", http.StatusBadRequest)
 		return
 	}
-	if body.Provider == "" || body.ExtID == "" {
-		http.Error(w, "provider and ext_id are required: matches must come from the search", http.StatusBadRequest)
-		return
+	provider, extID := body.Provider, body.ExtID
+	if provider == "" || extID == "" {
+		if !body.Manual {
+			http.Error(w, "provider and ext_id are required: matches must come from the search", http.StatusBadRequest)
+			return
+		}
+		provider = "manual"
+		logger.Info("Manual name set", "drive", drivePath, "title", name, "is_tv", body.IsTV)
 	}
 
 	match := naming.Result{
-		Provider: body.Provider,
-		ExtID:    body.ExtID,
+		Provider: provider,
+		ExtID:    extID,
 		Title:    name,
 		Year:     body.Year,
 		Poster:   body.Poster,

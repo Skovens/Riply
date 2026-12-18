@@ -4,7 +4,7 @@
 // the kind → branch mapping.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderDrives, renderRips, renderLibrarySeries } from '../render.js';
+import { renderDrives, renderRips, renderLibrarySeries, renderSearchResults } from '../render.js';
 
 const base = { progress: {}, transfers: {}, inFlight: {} };
 
@@ -12,6 +12,28 @@ const drive = (over = {}) => ({
   path: '/dev/sr0', name: 'BD-RE', state: 'ready', has_disc: true,
   disc_name: 'MOVIE', auto_naming_enabled: true, auto_sequence_enabled: true,
   autorip_enabled: false, ...over,
+});
+
+// The manual-name escape (ADR-0024's reserved one): the modal offers the
+// typed query as the name whenever one is typed — empty state and under
+// results alike — never as a card affordance.
+test('search modal offers the typed name as the manual escape', () => {
+  const empty = renderSearchResults({ search: { title: 'Yakari', mediaType: 'tv', results: [], busy: false } });
+  assert.ok(empty.includes('No results found'), 'empty state copy');
+  assert.ok(empty.includes('data-cmd="search.manual"'), 'empty state offers the escape');
+  assert.ok(empty.includes('series'), 'TV toggle labels the escape series');
+
+  const withResults = renderSearchResults({
+    search: { title: 'Dune', mediaType: 'movie', results: [{ provider: 'omdb', title: 'Dune', year: 1984 }], busy: false },
+  });
+  assert.ok(withResults.includes('data-cmd="search.pick"'), 'results still pick');
+  assert.ok(withResults.includes('data-cmd="search.manual"'), 'escape offered under results too');
+
+  const busy = renderSearchResults({ search: { title: 'Dune', mediaType: 'movie', results: [], busy: true } });
+  assert.ok(!busy.includes('search.manual'), 'no escape while searching');
+
+  const noName = renderSearchResults({ search: { title: '', mediaType: 'movie', results: [], busy: false } });
+  assert.ok(!noName.includes('search.manual'), 'no escape without a typed name');
 });
 
 // ADR-0023 stage lines: the renderer owns the copy per server-declared

@@ -116,6 +116,44 @@ test('rip-mode search pick still sends POST to the rip accept endpoint', () => {
   assert.ok(!state().search.open, 'modal closed on success');
 });
 
+// The manual-name escape (ADR-0024's reserved one): drive mode PUTs
+// manual: true + the modal's Movie/TV toggle; rip mode POSTs title + is_tv.
+test('drive-mode search.manual sends PUT with manual flag and toggle media type', () => {
+  const { store, effects, state } = setup();
+  openSearch(store, effects, mainView([{
+    ...driveRipping, state: 'ready', disc_name: 'Unknown disc',
+    search_seed: { title: 'Yakari', results: null },
+  }]), { mode: 'drive', driveIndex: 0 });
+  store.dispatch('search.setType', { type: 'tv', query: 'Yakari' });
+
+  store.dispatch('search.manual', {});
+  const send = lastSend(effects);
+  assert.ok(send, 'search.manual produced a send');
+  assert.equal(send.method, 'PUT');
+  assert.ok(send.url.includes('/api/drives/0/name'), send.url);
+  assert.deepEqual(send.body, { manual: true, canonical_name: 'Yakari', is_tv: true });
+  store.commandResult(send.key, true, {});
+  assert.ok(!state().search.open, 'modal closed on success');
+});
+
+test('rip-mode search.manual sends POST accept with title only', () => {
+  const { store, effects, state } = setup();
+  const rip = {
+    id: 9, state: 'complete', path: '/dev/sr0',
+    search_seed: { title: 'Yakari', results: null },
+  };
+  openSearch(store, effects, mainView([driveRipping], [rip]), { mode: 'rip', ripId: 9 });
+
+  store.dispatch('search.manual', {});
+  const send = lastSend(effects);
+  assert.ok(send, 'search.manual produced a send');
+  assert.equal(send.method, 'POST');
+  assert.ok(send.url.includes('/api/rips/9/accept'), send.url);
+  assert.deepEqual(send.body, { title: 'Yakari', is_tv: false });
+  store.commandResult(send.key, true, {});
+  assert.ok(!state().search.open, 'modal closed on success');
+});
+
 // Liveness (page): the first status fixes the boot hash; a heartbeat
 // carrying a different assets_hash emits one staleCode effect, and further
 // heartbeats do not repeat it.

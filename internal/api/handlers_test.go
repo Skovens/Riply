@@ -32,6 +32,61 @@ func TestHandleEjectUnknownDriveReturns404(t *testing.T) {
 	}
 }
 
+// --- handleSetName: the modal's manual-name escape (ADR-0024, amended) ---
+
+// manual: true stores the typed name as an identity-light match
+// (Provider "manual", no ext_id); the modal's Movie/TV toggle rides along
+// as IsTV so the placement decision keeps its input.
+func TestHandleSetNameManualEscapeStoresName(t *testing.T) {
+	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
+
+	rec := doJSON(t, s, http.MethodPut, "/api/drives/0/name", map[string]any{
+		"manual": true, "canonical_name": "Yakari", "is_tv": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manual set-name = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// The drive card shows the name (kind named), read through the View.
+	rec = doJSON(t, s, http.MethodGet, "/api/view", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("view = %d", rec.Code)
+	}
+	var view struct {
+		Drives []struct {
+			DiscInfo struct {
+				Kind  string `json:"kind"`
+				Title string `json:"title"`
+			} `json:"disc_info"`
+		} `json:"drives"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Drives) == 0 {
+		t.Fatal("view has no drives")
+	}
+	if k := view.Drives[0].DiscInfo.Kind; k != "named" {
+		t.Errorf("disc_info.kind = %q, want named", k)
+	}
+	if got := view.Drives[0].DiscInfo.Title; got != "Yakari" {
+		t.Errorf("disc_info.title = %q, want Yakari", got)
+	}
+}
+
+// Without manual: true a bare name is still refused — the normal write
+// path is a full match picked in the search modal.
+func TestHandleSetNameBareNameStillRefused(t *testing.T) {
+	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
+
+	rec := doJSON(t, s, http.MethodPut, "/api/drives/0/name", map[string]any{
+		"canonical_name": "Sneaky Bare Name",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bare name = %d, want 400", rec.Code)
+	}
+}
+
 // --- handleRetract status mapping (the verb's behavior lives in
 // ripcycle's retract tests; these only pin the HTTP-shaped answers) ---
 
