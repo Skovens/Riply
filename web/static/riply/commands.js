@@ -65,6 +65,9 @@ export const COMMANDS = {
   'drive.disarm': {
     method: 'POST', url: (st, a) => driveURL(st, a, 'disarm'),
     success: () => 'Auto-rip aborted',
+    // No SSE event carries the disarm, so refetch the main view to drop
+    // the armed card's green hue immediately (same as drive.autoRip).
+    refetch: ['main'],
   },
   'drive.accept': {
     method: 'POST', url: (st, a) => driveURL(st, a, 'accept'),
