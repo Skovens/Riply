@@ -455,11 +455,17 @@ export function formatEpisodes(eps) {
 export function renderSearchResults(st) {
   const results = st.search.results || [];
   if (st.search.busy) return '<p style="color: var(--text-secondary); text-align: center;">Searching…</p>';
+  // The manual-name escape (ADR-0024's reserved one, re-added inside the
+  // modal): when no provider answered, the typed query itself can become
+  // the name, with the modal's Movie/TV toggle as its media type. Always
+  // offered while a name is typed — never a second card affordance.
+  const name = (st.search.title || '').trim();
+  const manual = name
+    ? `<button type="button" class="btn btn-secondary" data-cmd="search.manual" style="margin: 8px auto 0; display: block;">Use “${esc(name)}” as the ${st.search.mediaType === 'tv' ? 'series' : 'movie'} name</button>`
+    : '';
   if (!results.length) {
-    // Copy only: the naming design has no manual-name escape (ADR-0024) —
-    // say what happens instead of dead-ending.
-    const hint = st.search.mode === 'drive' ? ' — the disc keeps its raw name' : '';
-    return `<p style="color: var(--text-secondary); text-align: center;">No results found${hint}</p>`;
+    const hint = st.search.mode === 'drive' ? ' — set the name below, or leave the disc as-is' : '';
+    return `<p style="color: var(--text-secondary); text-align: center;">No results found${hint}</p>${manual}`;
   }
   return results.map((r, i) => `
     <div class="search-result" data-idx="${i}" data-cmd="search.pick" role="button">
@@ -469,7 +475,7 @@ export function renderSearchResults(st) {
         <div class="year">${esc(r.year || '')}</div>
       </div>
     </div>
-  `).join('');
+  `).join('') + manual;
 }
 
 export function renderDirListing(st) {

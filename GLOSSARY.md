@@ -72,7 +72,7 @@ The drive card's title line, decided once in the View's read projection: a **kin
 
 ## Naming position
 
-A drive's answer to "what is the disc in this drive called, and has its name been accepted?" — the best naming match (from auto-naming or a pick in the search modal; the position accepts verified matches only, ADR-0024) and any pre-rip drive-level accept. Lives in `internal/ripcycle`'s `positions` store; one lock, one clearing rule (every disc notice — discovered/inserted/gone — drops the whole position), and the `View` reads it in one snapshot. A drive-level accept only fixes the naming position; the Accept itself happens on a finished rip (see Accept (a rip)). When the rip starts, the session adopts the position's match and consumes any pre-rip accept (it wins over the auto-match). Contrast the **Placement decision** (movie/TV + season/episode, per rip) and the **Rip session (record)** (per-rip state).
+A drive's answer to "what is the disc in this drive called, and has its name been accepted?" — the best naming match (from auto-naming, a pick in the search modal, or the modal's Manual name (escape); ADR-0024, as amended) and any pre-rip drive-level accept. Lives in `internal/ripcycle`'s `positions` store; one lock, one clearing rule (every disc notice — discovered/inserted/gone — drops the whole position), and the `View` reads it in one snapshot. A drive-level accept only fixes the naming position; the Accept itself happens on a finished rip (see Accept (a rip)). When the rip starts, the session adopts the position's match and consumes any pre-rip accept (it wins over the auto-match). Contrast the **Placement decision** (movie/TV + season/episode, per rip) and the **Rip session (record)** (per-rip state).
 
 ## Liveness (page)
 
@@ -113,3 +113,7 @@ The asynchronous walk of `movies_dir` / `tv_shows_dir` that records every parsea
 ## Query ladder
 
 The ranked candidate queries one naming search derives from a disc label: the label as it was read first, then progressively cleaned variants (studio prefixes and trailing tokens dropped, punctuation normalized). The search walks the ladder per provider in the provider's try-order and stops at the first variant a provider answers with results; a manual search sends the user's own query and never walks the ladder. Contrast the **Search seed** (the modal's initial state — a frontend concern) and the **Naming position** (the match the ladder's outcome adopts).
+
+## Manual name (escape)
+
+The search modal's explicit escape for a disc no provider answers ("Yakari"): the typed query itself becomes the naming match, with the modal's Movie/TV toggle as its media type. Identity-light — stored as Provider "manual" with no provider ID, so provider-ID cross-reference (next-up, dedup) cannot use it; name+year dedup still does. Eligible for Accept like any match: unverified but user-owned (ADR-0024, amended 2026-12-18). Lives nowhere but inside the modal — never a second card affordance. Contrast the verified match (a provider hit with an ext_id).

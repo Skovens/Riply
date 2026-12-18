@@ -139,6 +139,26 @@ export const COMMANDS = {
     success: (r, st, a) => `Selected: ${(st.search.results || [])[a.idx]?.title ?? 'match'}`,
     after: closeSearchAfter,
   },
+  // The modal's explicit manual-name escape (ADR-0024's reserved one): no
+  // provider answered ("Yakari"), the user takes the typed query as the
+  // name. A drive naming PUT stores it with manual: true (Provider
+  // "manual") and the modal's Movie/TV toggle as is_tv; a rip accept POSTs
+  // title + is_tv only — the accept layer already treats a title-only
+  // request as the match.
+  'search.manual': {
+    method: (st) => (st.search.mode === 'drive' ? 'PUT' : 'POST'),
+    url: searchSelectURL,
+    body: (st) => {
+      const name = (st.search.title || '').trim();
+      if (!name) return null;
+      const isTV = st.search.mediaType === 'tv';
+      return st.search.mode === 'drive'
+        ? { manual: true, canonical_name: name, is_tv: isTV }
+        : { title: name, is_tv: isTV };
+    },
+    success: (r, st) => `Named: ${(st.search.title || '').trim()}`,
+    after: closeSearchAfter,
+  },
 };
 
 // --- intents -----------------------------------------------------------------
