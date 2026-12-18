@@ -132,6 +132,9 @@ func respondReply(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Repl
 			writeJSON(w, rep.Result)
 		}
 
+	case ripcycle.DisarmRip:
+		writeJSON(w, map[string]string{"status": "ok", "message": "Auto-rip aborted"})
+
 	case ripcycle.CancelTransfer:
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, map[string]string{"status": "canceling", "message": "Transfer cancel requested"})

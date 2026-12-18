@@ -137,15 +137,21 @@ function driveCard(st, d, index) {
   // eject/retract always in slot two — the buttons never move when the
   // state changes (both slots are always present; an N/A slot is empty
   // reserved space, the placeholders keep their state-communicating copy).
-  const primaryAction = isReady
+  // Slot one always answers "start or stop": Rip is present in every state
+  // (grey unless the disc is ready), and Abort replaces it whenever the
+  // drive is armed (GLOSSARY.md: Armed (auto-rip)) — while a rip runs it
+  // cancels that rip, idle it just disarms the auto cycle.
+  const armed = d.autorip_armed && d.autorip_enabled;
+  const ripRunning = activeRip && (activeRip.state === 'ripping' || activeRip.state === 'queued');
+  const primaryAction = armed
+    ? ripRunning
+      ? `<button class="btn btn-warning" data-cmd="rip.cancel" data-rip="${activeRip.id}" ${busy(st, 'rip.cancel', { rip: activeRip.id }) ? 'disabled' : ''}>Abort</button>`
+      : `<button class="btn btn-warning" data-cmd="drive.disarm" data-drive-index="${index}" ${busy(st, 'drive.disarm', { driveIndex: index }) ? 'disabled' : ''}>Abort</button>`
+    : isReady
     ? `<button class="btn btn-primary" data-cmd="drive.start" data-drive-index="${index}" ${busy(st, 'drive.start', { driveIndex: index }) ? 'disabled' : ''}>Rip</button>`
-    : isLoading
-    ? `<button class="btn btn-secondary" disabled>Loading...</button>`
-    : activeRip && (activeRip.state === 'ripping' || activeRip.state === 'queued')
-    ? `<button class="btn btn-warning" data-cmd="rip.cancel" data-rip="${activeRip.id}" ${busy(st, 'rip.cancel', { rip: activeRip.id }) ? 'disabled' : ''}>Abort</button>`
     : isComplete
     ? `<button class="btn btn-secondary" disabled>Complete</button>`
-    : '';
+    : `<button class="btn btn-secondary" disabled>${isLoading ? 'Loading...' : 'Rip'}</button>`;
   // Slot two: the eject toggle. After one of our ejects the tray is out and
   // the same button retracts it; the flip back to Eject rides the command
   // refetch or the disc's return (GLOSSARY.md: Retract (a tray)).
@@ -158,7 +164,7 @@ function driveCard(st, d, index) {
     : d.media_type === 'movie' ? '<span class="media-badge media-movie">Movie</span>' : '';
 
   return `
-    <div class="drive-card" data-drive="${esc(d.path)}">
+    <div class="drive-card${armed ? ' armed' : ''}" data-drive="${esc(d.path)}">
       <div class="drive-thumbnail clickable" role="button" aria-label="Search metadata" data-cmd="search.open" data-mode="drive" data-drive-index="${index}">
         ${info.poster ? `<img src="${esc(info.poster)}" class="poster" alt="">` : '<div class="poster placeholder"></div>'}
         ${thumbOverlay}

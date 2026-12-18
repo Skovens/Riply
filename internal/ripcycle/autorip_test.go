@@ -71,7 +71,7 @@ func TestAutoRipDisabledSkipsEject(t *testing.T) {
 func TestMaybeStartAutoRip(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
 	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
-	tc.cycle.manualRipStarted.Store(true)
+	tc.cycle.setArmed("/dev/sr0", true)
 
 	tc.cycle.maybeStartAutoRip("/dev/sr0", "DISC")
 
@@ -91,7 +91,7 @@ func TestMaybeStartAutoRipDisabled(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
 	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 	tc.scanner.SetDrivePlan("/dev/sr0", drive.DrivePlan{AutoRip: new(false)})
-	tc.cycle.manualRipStarted.Store(true)
+	tc.cycle.setArmed("/dev/sr0", true)
 
 	tc.cycle.maybeStartAutoRip("/dev/sr0", "DISC")
 
@@ -110,7 +110,7 @@ func TestMaybeStartAutoRipSameDiscGuard(t *testing.T) {
 	tc.cycle.mu.Lock()
 	tc.cycle.lastAutoEjectedDisc["/dev/sr0"] = "DISC"
 	tc.cycle.mu.Unlock()
-	tc.cycle.manualRipStarted.Store(true)
+	tc.cycle.setArmed("/dev/sr0", true)
 
 	tc.cycle.maybeStartAutoRip("/dev/sr0", "DISC")
 
@@ -123,6 +123,77 @@ func TestMaybeStartAutoRipSameDiscGuard(t *testing.T) {
 	tc.cycle.mu.Unlock()
 	if guardLeft {
 		t.Error("same-disc guard entry not consumed on the hit")
+	}
+}
+
+// A manual rip arms only the drive it started on.
+func TestStartRipArmsOnlyThatDrive(t *testing.T) {
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
+
+	startRip(t, tc)
+
+	if !tc.cycle.armedFor("/dev/sr0") {
+		t.Error("starting a rip did not arm the drive")
+	}
+	if tc.cycle.armedFor("/dev/sr1") {
+		t.Error("starting a rip armed a different drive")
+	}
+}
+
+// Abort while a rip runs cancels the rip and disarms the drive.
+func TestCancelRipDisarms(t *testing.T) {
+	block := make(chan struct{})
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv", block: block})
+	defer close(block)
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
+
+	id := startRip(t, tc)
+	if _, err := tc.cycle.Apply(context.Background(), CancelRip{Rip: id}); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if tc.cycle.armedFor("/dev/sr0") {
+		t.Error("aborting a rip left the drive armed")
+	}
+}
+
+// The idle Abort arm: DisarmRip clears the gate, idempotently.
+func TestDisarmRipCommand(t *testing.T) {
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
+	tc.cycle.setArmed("/dev/sr0", true)
+
+	for i := 0; i < 2; i++ {
+		if _, err := tc.cycle.Apply(context.Background(), DisarmRip{DrivePath: "/dev/sr0"}); err != nil {
+			t.Fatalf("disarm %d: %v", i+1, err)
+		}
+	}
+	if tc.cycle.armedFor("/dev/sr0") {
+		t.Error("DisarmRip left the gate set")
+	}
+}
+
+// An Autorip-off toggle disarms the drive; re-enabling does not re-arm.
+func TestToggleAutoRipOffDisarms(t *testing.T) {
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
+	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
+	tc.cycle.setArmed("/dev/sr0", true)
+
+	if _, err := tc.cycle.Apply(context.Background(), ToggleDrivePlan{DrivePath: "/dev/sr0", AutoRip: new(false)}); err != nil {
+		t.Fatalf("toggle: %v", err)
+	}
+	if tc.cycle.armedFor("/dev/sr0") {
+		t.Error("Autorip-off toggle left the drive armed")
+	}
+
+	if _, err := tc.cycle.Apply(context.Background(), ToggleDrivePlan{DrivePath: "/dev/sr0", AutoRip: new(true)}); err != nil {
+		t.Fatalf("re-toggle: %v", err)
+	}
+	if tc.cycle.armedFor("/dev/sr0") {
+		t.Error("re-enabling Autorip re-armed the drive")
 	}
 }
 
@@ -142,7 +213,7 @@ func TestMaybeStartAutoRipBlockedBeforeManualRip(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
 	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
-	// manualRipStarted is false (zero value) — autorip must not start.
+	// The gate is unset (zero value) — autorip must not start.
 	tc.cycle.maybeStartAutoRip("/dev/sr0", "DISC")
 
 	time.Sleep(50 * time.Millisecond)

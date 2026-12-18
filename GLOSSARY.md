@@ -4,6 +4,10 @@
 
 Closing a tray that an Eject opened. The offer exists only while the tray Riply's own eject left open is still out — it is planted by an eject of Riply's (manual or the auto-eject after an accept) and ends when the disc returns or a successful Retract closes the tray again. A hardware eject the user performed themselves offers no Retract, and a Retract is refused where no eject of ours is outstanding. The same card control is the toggle's two halves: Eject opens, Retract closes. A disc that comes back with the retracted tray is a fresh disc to the cycle: its naming position stays cleared and the re-analyze runs. Contrast **Eject** (the opening half, which also cancels a rip and clears the drive) and the **Naming position** (what the disc's return drops).
 
+## Armed (auto-rip)
+
+A drive whose **Rip cycle** will start automatically on the next inserted disc: the Autorip plan is on for that drive and a manual Rip was pressed on it. Arming is per drive, in-memory, set by a manual rip and cleared by **Abort** — the same button that cancels the active rip — or by turning the Autorip plan off.
+
 ## Rip cycle
 
 Everything that happens between "a disc is ready in a drive" and "the rip's files are in the library or the user answered the last question on its row": naming the disc, ripping with live progress, the classification and placement decisions, the drive being freed the moment the rip finishes writing (including auto-eject), and the queued accept, which runs in the background after the drive is freed. One module owns the whole cycle; the drive event loop reports disc facts to it and the HTTP handlers send it user decisions, but neither re-implements any of its rules. Contrast with **Accept (a rip)** (the move-into-library state machine it calls, not part of the cycle module) and **Rip session (record)** (the per-rip record it owns many of).

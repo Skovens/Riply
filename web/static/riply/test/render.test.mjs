@@ -100,7 +100,7 @@ test('drive card slots and rows stay in place across states', () => {
   const empty = renderDrives({ ...base, drives: [drive({ state: 'no_disc', has_disc: false })] });
   const ripping = renderDrives({
     ...base,
-    drives: [drive({ state: 'ripping', active_rip: { id: 7, state: 'ripping' } })],
+    drives: [drive({ state: 'ripping', active_rip: { id: 7, state: 'ripping' }, autorip_armed: true, autorip_enabled: true })],
     progress: { '/dev/sr0': { rip_phase: 'saving', percent: 40, speed_mbps: 6, total_bytes: 1000, estimated_total: 2000, title_index: 1, title_total: 2, phase_started: 0 } },
   });
 
@@ -116,7 +116,42 @@ test('drive card slots and rows stay in place across states', () => {
   assert.ok(ripping.includes('card-progress') || ripping.includes('progress-bar'), 'progress rides the overlay');
   assert.ok(secondSlot(empty).includes('>Eject</button>'), 'no-disc eject in slot two');
   assert.ok(ripping.includes('>Abort</button>'), 'ripping abort in slot one');
-  assert.ok(empty.includes('<div class="action-slot"></div>'), 'N/A primary slot is empty reserved space');
+  // The grey Rip is always present when the drive is not armed (Armed
+  // (auto-rip)): no-disc renders it disabled instead of an empty slot.
+  assert.ok(empty.includes('<button class="btn btn-secondary" disabled>Rip</button>'), 'no-disc grey Rip in slot one');
+  assert.ok(ripping.includes('drive-card armed'), 'armed ripping card carries the green-hue class');
+});
+
+// Abort is present whenever the drive is armed, running rip or idle; the
+// running case cancels the rip, the idle case disarms.
+test('armed card shows Abort in both idle and ripping states', () => {
+  const idle = renderDrives({
+    ...base,
+    drives: [drive({ state: 'no_disc', has_disc: false, autorip_armed: true, autorip_enabled: true })],
+  });
+  const ripping = renderDrives({
+    ...base,
+    drives: [drive({ state: 'ripping', active_rip: { id: 7, state: 'ripping' }, autorip_armed: true, autorip_enabled: true })],
+  });
+  assert.ok(idle.includes('data-cmd="drive.disarm"'), 'idle armed → disarm Abort');
+  assert.ok(idle.includes('>Abort</button>'), 'idle armed shows Abort, not grey Rip');
+  assert.ok(!idle.includes('drive.start'), 'armed card never offers Rip');
+  assert.ok(ripping.includes('data-cmd="rip.cancel"'), 'ripping armed → rip.cancel Abort');
+});
+
+// Armed needs both the gate and the Autorip plan; neither alone shows it.
+test('armed hue requires gate and plan', () => {
+  const gateOnly = renderDrives({
+    ...base,
+    drives: [drive({ state: 'no_disc', has_disc: false, autorip_armed: true })],
+  });
+  const planOnly = renderDrives({
+    ...base,
+    drives: [drive({ state: 'no_disc', has_disc: false, autorip_enabled: true })],
+  });
+  assert.ok(!gateOnly.includes('drive-card armed'), 'gate without plan is not armed');
+  assert.ok(!planOnly.includes('drive-card armed'), 'plan without gate is not armed');
+  assert.ok(!gateOnly.includes('drive.disarm'), 'gate without plan offers no Abort');
 });
 
 test('queued accept renders the rip-level Undo on the drive card', () => {

@@ -109,8 +109,8 @@ func (c *Cycle) duplicateWarning(ctx context.Context, drivePath, discName string
 // enabled for that drive. It guards against loops and races before starting
 // the rip.
 func (c *Cycle) maybeStartAutoRip(drivePath, discName string) {
-	if !c.manualRipStarted.Load() {
-		logger.Debug("Autorip skipped: no manual rip started yet", "drive", drivePath)
+	if !c.armedFor(drivePath) {
+		logger.Debug("Autorip skipped: drive not armed", "drive", drivePath)
 		return
 	}
 	if c.ripper == nil || !c.ripper.IsAvailable() {

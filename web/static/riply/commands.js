@@ -59,6 +59,13 @@ export const COMMANDS = {
     success: (r, st, a) => `Autorip ${a.enabled ? 'enabled' : 'disabled'}`,
     refetch: ['main'],
   },
+  // Abort's idle arm: no active rip, just clear the drive's armed gate
+  // (GLOSSARY.md: Armed (auto-rip)). While a rip runs, rip.cancel does
+  // both — the server disarms on cancel.
+  'drive.disarm': {
+    method: 'POST', url: (st, a) => driveURL(st, a, 'disarm'),
+    success: () => 'Auto-rip aborted',
+  },
   'drive.accept': {
     method: 'POST', url: (st, a) => driveURL(st, a, 'accept'),
     success: () => 'Name accepted - files will move after the rip',
@@ -69,7 +76,8 @@ export const COMMANDS = {
   },
   'rip.cancel': {
     method: 'POST', url: (st, a) => ripURL(a, 'cancel'),
-    success: () => 'Rip cancelled',
+    // Cancel also disarms the drive server-side (Abort = cancel + disarm).
+    success: () => 'Rip cancelled — auto-rip aborted',
   },
   'rip.accept': {
     method: 'POST', url: (st, a) => ripURL(a, 'accept'),

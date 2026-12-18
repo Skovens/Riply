@@ -90,6 +90,8 @@ func TestWireContract(t *testing.T) {
 		CanonicalName: "Show", CanonicalYear: 2020,
 		CanonicalProvider: "tmdb", CanonicalExtID: "7",
 		AcceptedName: "Show",
+		// The auto-rip gate's wire name is pinned here (Armed (auto-rip)).
+		AutoripArmed: true,
 		Suggestion:   &ripcycle.SuggestionInfo{Kind: "up_next", Season: 2, Episode: 1},
 		ActiveRip:    &active,
 		MediaType:    "tv",

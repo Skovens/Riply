@@ -28,7 +28,17 @@ func (c *Cycle) cancelRip(id int) (Reply, error) {
 	c.mu.Unlock()
 
 	cancelActiveRip(session, 0)
-	logger.Info("Rip cancel requested", "id", id)
+	// Abort = cancel + disarm (GLOSSARY.md: Armed (auto-rip)): the same
+	// button that stops the rip stops the auto cycle for the drive.
+	c.setArmed(session.DrivePath, false)
+	logger.Info("Rip cancel requested", "id", id, "drive", session.DrivePath)
+	return Done{}, nil
+}
+
+// disarm clears a drive's auto-rip gate; idempotent (Abort's idle arm).
+func (c *Cycle) disarm(drivePath string) (Reply, error) {
+	c.setArmed(drivePath, false)
+	logger.Info("Auto-rip disarmed", "drive", drivePath)
 	return Done{}, nil
 }
 
@@ -359,6 +369,11 @@ func (c *Cycle) toggleDrivePlan(cmd ToggleDrivePlan) (Reply, error) {
 	}
 	if cmd.AutoRip != nil {
 		fields = append(fields, "autorip")
+		// Armed without the plan is meaningless: an Autorip-off toggle
+		// disarms the drive (GLOSSARY.md: Armed (auto-rip)).
+		if !*cmd.AutoRip {
+			c.setArmed(cmd.DrivePath, false)
+		}
 	}
 	logger.Info("Drive plan toggled", "drive", cmd.DrivePath, "fields", fields)
 	return Done{}, nil

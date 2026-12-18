@@ -140,7 +140,8 @@
           "raw": "SHOW",
           "action": "undo_accept",
           "poster": "http://p/1.jpg"
-        }
+        },
+        "autorip_armed": true
       }
     ],
     "rips": [

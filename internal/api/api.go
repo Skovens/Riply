@@ -171,6 +171,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/drives/{index}/start", s.handleStartRip)
 	mux.HandleFunc("POST /api/drives/{index}/eject", s.handleEject)
 	mux.HandleFunc("POST /api/drives/{index}/retract", s.handleRetract)
+	mux.HandleFunc("POST /api/drives/{index}/disarm", s.handleDisarm)
 	for route, field := range driveToggles {
 		mux.HandleFunc("PUT /api/drives/{index}/"+route, s.handleToggleDrive(field))
 	}
@@ -284,6 +285,19 @@ func (s *Server) handleStartRip(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cmd := ripcycle.StartRip{DrivePath: drivePath}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
+}
+
+// handleDisarm clears a drive's auto-rip gate (Abort while idle; GLOSSARY.md:
+// Armed (auto-rip)).
+func (s *Server) handleDisarm(w http.ResponseWriter, r *http.Request) {
+	drivePath, ok := s.resolveDrive(w, r)
+	if !ok {
+		return
+	}
+
+	cmd := ripcycle.DisarmRip{DrivePath: drivePath}
 	rep, err := s.cycle.Apply(r.Context(), cmd)
 	respond(w, cmd, rep, err)
 }
