@@ -330,6 +330,12 @@ func (r *discResolver) enumerate(ctx context.Context, run *activityRun) ([]drive
 	if err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if err != nil {
+		// A failed invocation's output is not an answer: returning it as
+		// a successful (possibly empty) enumeration once masked exit
+		// failures as "no drives" and fed the old suffix fallback.
+		return nil, err
+	}
 	var entries []driveEntry
 	for _, line := range strings.Split(out, "\n") {
 		matches := drvRegex.FindStringSubmatch(line)
@@ -351,37 +357,61 @@ func (r *discResolver) enumerate(ctx context.Context, run *activityRun) ([]drive
 	return entries, nil
 }
 
-// entryForDevice picks the enumeration entry for an OS device path. A timed
-// out or failed enumeration returns nil; an unmatched device falls back to
-// the /dev/srN suffix index (L4, logged — the suffix can lie).
-func (r *discResolver) entryForDevice(ctx context.Context, devPath string, run *activityRun) *driveEntry {
-	fallback := DriveIndex(devPath)
+// entryForDevice picks the enumeration entry for an OS device path, or an
+// error when the enumeration cannot answer. There is no /dev/srN suffix
+// fallback: the suffix is MakeMKV's *enumeration order*, not a contract
+// (L4 — the suffix can lie), and a guessed index opens the wrong physical
+// drive (2026-12-18: sr0's rip fell back to suffix 0 while a rip ran on
+// sr1, so both makemkvcon processes drove /dev/sg1 and the sr0 disc was
+// never read). An unmatched or failed enumeration is an error, and the
+// caller fails the operation visibly instead of silently acting on the
+// wrong device.
+func (r *discResolver) entryForDevice(ctx context.Context, devPath string, run *activityRun) (*driveEntry, error) {
 	entries, err := r.enumerate(ctx, run)
-	if err != nil || entries == nil {
-		logger.Warn("enumerate failed; falling back to /dev/srN suffix",
-			"path", devPath, "fallback_index", fallback, "error", err)
-		return &driveEntry{Index: fallback}
+	if err != nil {
+		logger.Error("enumerate failed; refusing to guess a /dev/srN index",
+			"path", devPath, "error", err)
+		return nil, fmt.Errorf("drive enumeration failed (%v)", err)
+	}
+	if len(entries) == 0 {
+		logger.Error("enumeration listed no drives; refusing to guess a /dev/srN index", "path", devPath)
+		return nil, fmt.Errorf("MakeMKV enumerated no drives")
 	}
 	for i := range entries {
 		if entries[i].Device == devPath {
-			if entries[i].Index != fallback {
+			if suffix := DriveIndex(devPath); entries[i].Index != suffix {
 				logger.Info("MakeMKV index differs from /dev/srN suffix",
-					"path", devPath, "mk_index", entries[i].Index, "sr_suffix", fallback)
+					"path", devPath, "mk_index", entries[i].Index, "sr_suffix", suffix)
 			}
-			return &entries[i]
+			return &entries[i], nil
 		}
 	}
-	logger.Warn("device not in makemkvcon enumeration; falling back to /dev/srN suffix",
-		"path", devPath, "fallback_index", fallback)
-	return &driveEntry{Index: fallback}
+	logger.Error("device not in makemkvcon enumeration; refusing to guess a /dev/srN index",
+		"path", devPath, "entries", dumpDriveEntries(entries))
+	return nil, fmt.Errorf("%s not listed in MakeMKV drive enumeration (%s)", devPath, dumpDriveEntries(entries))
+}
+
+// dumpDriveEntries renders an enumeration for logs: one bracket group per
+// DRV line, so a missing or corrupted listing is diagnosable after the fact.
+func dumpDriveEntries(entries []driveEntry) string {
+	parts := make([]string, len(entries))
+	for i, e := range entries {
+		parts[i] = fmt.Sprintf("[idx=%d media=%v dev=%q]", e.Index, e.Media, e.Device)
+	}
+	return strings.Join(parts, " ")
 }
 
 // resolveDriveIndex maps an OS device path (e.g. /dev/sr1) to the MakeMKV
-// drive index. Kept as the index-only face of entryForDevice for Rip.
-func (r *discResolver) resolveDriveIndex(ctx context.Context, devPath string) int {
+// drive index. Kept as the index-only face of entryForDevice for Rip; an
+// unresolvable device is an error, never a guessed index.
+func (r *discResolver) resolveDriveIndex(ctx context.Context, devPath string) (int, error) {
 	run := r.act.Start(devPath, DetailAskingMakeMKV)
 	defer r.act.End(run)
-	return r.entryForDevice(ctx, devPath, run).Index
+	entry, err := r.entryForDevice(ctx, devPath, run)
+	if err != nil {
+		return 0, err
+	}
+	return entry.Index, nil
 }
 
 // GetDiscName resolves the disc name for the drive at devPath from one
@@ -392,9 +422,16 @@ func (r *discResolver) resolveDriveIndex(ctx context.Context, devPath string) in
 func (r *discResolver) GetDiscName(ctx context.Context, devPath string) (string, error) {
 	run := r.act.Start(devPath, DetailAskingMakeMKV)
 	defer r.act.End(run)
-	entry := r.entryForDevice(ctx, devPath, run)
+	entry, resolveErr := r.entryForDevice(ctx, devPath, run)
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if resolveErr != nil {
+		// The name stays unknown — the drive card shows "Unknown disc"
+		// and a later enumeration can resolve it. Unlike the rip path,
+		// no physical action depends on the answer, so nothing is
+		// guessed here either.
+		return "", nil
 	}
 	if entry.Media && entry.Name != "" {
 		logger.Info("Disc name from enumeration", "path", devPath, "disc", entry.Name, "mk_index", entry.Index)
@@ -431,7 +468,7 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 		waitingSent = true
 		ch <- Progress{RipPhase: RipPreparing, Detail: DetailWaitingInfo, PhaseStarted: started.Unix()}
 	})
-	driveIdx := m.resolver.resolveDriveIndex(ctx, devPath)
+	driveIdx, resolveErr := m.resolver.resolveDriveIndex(ctx, devPath)
 	waitTimer.Stop()
 	emitMu.Lock()
 	resolved = true
@@ -439,6 +476,17 @@ func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalB
 	emitMu.Unlock()
 	if sent {
 		ch <- Progress{RipPhase: RipPreparing, PhaseStarted: started.Unix()}
+	}
+	if resolveErr != nil {
+		// Failing loudly beats silently opening the wrong physical
+		// drive: a wrong disc: index rips another drive's disc or dead
+		// -locks two instances on one device (2026-12-18 incident).
+		logger.Error("Rip aborted: MakeMKV drive index unresolved", "path", devPath, "error", resolveErr)
+		ch <- Failed{Message: fmt.Sprintf(
+			"could not resolve the MakeMKV drive index for %s (%v). No guess was made — a wrong index can rip the wrong drive's disc. Retry after the current rip finishes.",
+			devPath, resolveErr)}
+		close(ch)
+		return ch
 	}
 
 	// Resolve the effective byte total for progress estimation.
