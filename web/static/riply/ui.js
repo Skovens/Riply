@@ -220,7 +220,8 @@ export function mountUI(root, store) {
       if (!el) continue;
       const pct = Math.max(0, Math.min(100, Math.round(t.percent || 0)));
       const speed = t.speed_mbps ? ` · ${Math.round(t.speed_mbps)} MB/s` : '';
-      el.innerHTML = `<div class="transfer-live">Transferring to library… ${pct}%${speed}</div>`;
+      const name = t.name ? `${esc(t.name)} — ` : '';
+      el.innerHTML = `<div class="transfer-live">${name}Transferring to library… ${pct}%${speed}</div>`;
       const mirror = document.querySelector(`[data-transfer-mirror="${id}"]`);
       if (mirror) {
         const title = mirror.dataset.transferTitle ? `${mirror.dataset.transferTitle} — ` : '';

@@ -364,6 +364,16 @@ test('transfer overlay: progress writes the slot, accepted/canceled delete it', 
   assert.equal(state().transfers[12], undefined, 'rip_accepted removes the transfer');
 });
 
+test('transfer progress carries the moving title: the patch names what moves', () => {
+  const { store, effects, state } = setup();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', mainView([driveRipping]), f.seq);
+
+  store.event({ type: 'transfer_progress', rip_id: 12, progress: { percent: 40, speed_mbps: 11, name: 'Inception' } });
+  assert.equal(state().transfers[12].name, 'Inception', 'the patch event carries the name');
+});
+
 test('transfers seed from the snapshot: a reload mid-transfer rebuilds the bar', () => {
   const { store, effects, state } = setup();
   store.start();

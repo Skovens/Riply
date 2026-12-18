@@ -105,6 +105,8 @@ test('the transfer rides the view: the store seeds it (ADR-0023 pattern)', () =>
   store.view('main', wire.view, f.seq);
   const row = wire.view.rips[0];
   assert.deepEqual(state().transfers[row.id], row.transfer, 'seeded from the rip row');
+  assert.equal(row.transfer.name, 'Inception', 'the golden slot carries the moving title');
+  assert.equal(state().transfers[row.id].name, 'Inception', 'the name seeds with the slot');
   assert.deepEqual(
     state().drives[0].transfers[0],
     wire.view.drives[0].transfers[0],

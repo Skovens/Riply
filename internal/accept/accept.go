@@ -196,19 +196,21 @@ type transferFailure struct {
 // otherwise; the verb decides what its own state does with each kind (a
 // whole-rip accept resets nothing, a title accept returns its row to
 // pending).
-func (c *Coordinator) runTransfer(sess *rs.Session, destRoot string,
+func (c *Coordinator) runTransfer(sess *rs.Session, destRoot string, label string,
 	moveCall func(tr *move.Transfer) move.Outcome,
 	holdFor func(ce move.CollisionError) rs.Hold) (*transferFailure, move.Outcome) {
 	if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
 		return &transferFailure{kind: fillLimited, err: FillLimitError{err}}, nil
 	}
-	tr := move.StartTransfer(c.ctx, c.publisher(sess))
+	tr := move.StartTransfer(c.ctx, c.publisher(sess, label))
 	sess.SetTransfer(tr)
 	// The record's Transfer slot (GLOSSARY.md: Transfer) is stamped for the
-	// whole copy — 0% before the first staged byte — and unstamped at the
-	// spine's exit whatever the outcome: the slot exists exactly while the
-	// copy is in flight, never after.
-	sess.SetTransferProgress(&sse.Progress{Phase: "transfer"})
+	// whole copy — 0% before the first staged byte, named for what moves
+	// (the verb's label: the whole rip's match title, or a title accept's
+	// own accepted name) — and unstamped at the spine's exit whatever the
+	// outcome: the slot exists exactly while the copy is in flight, never
+	// after.
+	sess.SetTransferProgress(&sse.Progress{Phase: "transfer", Name: label})
 	defer sess.ClearTransferProgress()
 	defer sess.ClearTransfer()
 	outc := moveCall(tr)
@@ -287,7 +289,7 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 	// untouched. The Target is the planned landing: the fill limit and
 	// the move read the same root, built once from the Placement decision.
 	target := move.Plan(dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode)
-	fail, outc := c.runTransfer(sess, target.Root, func(tr *move.Transfer) move.Outcome {
+	fail, outc := c.runTransfer(sess, target.Root, match.Title, func(tr *move.Transfer) move.Outcome {
 		return move.Move(sess.OutputDir, target, move.Options{
 			Override: in.Override,
 			Transfer: tr,
@@ -471,7 +473,7 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 		// The Transfer spine owns the shared choreography; this verb
 		// supplies its move call and the hold's title reference. On failure
 		// the verb owns the logging and resets its title row.
-		fail, outc := c.runTransfer(sess, target.Root, func(tr *move.Transfer) move.Outcome {
+		fail, outc := c.runTransfer(sess, target.Root, title.AcceptedName, func(tr *move.Transfer) move.Outcome {
 			return move.MoveTitleFile(sess.OutputDir, target, title.SourceFile, title.IsMainFile, move.Options{
 				Override: req.Override,
 				Transfer: tr,
@@ -675,13 +677,14 @@ func (c *Coordinator) holdCollision(sess *rs.Session, h rs.Hold) error {
 // publisher adapts the Transfer module's reports to the SSE vocabulary:
 // the byte totals, cadence, and speed math live in internal/move; only the
 // wire event leaves here. Events with no staged bytes are never published.
-func (c *Coordinator) publisher(sess *rs.Session) move.Publisher {
+func (c *Coordinator) publisher(sess *rs.Session, label string) move.Publisher {
 	return func(eventType string, p move.Progress) {
 		if p.Total <= 0 {
 			return
 		}
 		prog := &sse.Progress{
 			Phase:          "transfer",
+			Name:           label,
 			Percent:        float64(p.Done) / float64(p.Total) * 100,
 			TotalBytes:     p.Done,
 			EstimatedTotal: p.Total,
