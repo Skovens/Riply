@@ -363,7 +363,14 @@ func (s *Server) handleSetName(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		provider = "manual"
-		logger.Info("Manual name set", "drive", drivePath, "title", name, "is_tv", body.IsTV)
+		// Same split as the manual search: a typed trailing year is
+		// metadata, not title text ("Yakari 3 (1988)" keeps its "3").
+		var year int
+		name, year = naming.ParseQueryYear(name)
+		if body.Year == 0 {
+			body.Year = year
+		}
+		logger.Info("Manual name set", "drive", drivePath, "title", name, "year", body.Year, "is_tv", body.IsTV)
 	}
 
 	match := naming.Result{
@@ -581,16 +588,21 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	searchType := r.URL.Query().Get("type")
 
-	logger.Debug("Manual search", "query", query, "type", searchType)
+	// A trailing release year ("Cinderella 1950", "Askepot (1950)") is
+	// selection intent, not title text: the raw string finds nothing on
+	// TMDb, so it splits off and only reorders the results.
+	title, year := naming.ParseQueryYear(query)
+
+	logger.Debug("Manual search", "query", title, "year", year, "type", searchType)
 
 	var (
 		results []naming.Result
 		err     error
 	)
 	if mt, ok := naming.MediaTypeOf(searchType); ok {
-		results, err = s.namer.Search(r.Context(), query, mt)
+		results, err = s.namer.Search(r.Context(), title, mt)
 	} else {
-		results, err = s.namer.SearchAuto(r.Context(), query)
+		results, err = s.namer.SearchAuto(r.Context(), title)
 	}
 	if err != nil {
 		logger.Error("Manual search failed", "error", err)
@@ -600,7 +612,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, results)
+	writeJSON(w, naming.PreferYear(results, year))
 }
 
 // handleGetConfig returns the current config, provider API keys scrubbed.
