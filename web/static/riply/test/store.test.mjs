@@ -188,6 +188,26 @@ test('dispatch throws on a name in neither catalog table', () => {
   assert.throws(() => store.dispatch('nope.thing'), /unknown command/);
 });
 
+// Abort's idle disarm: no SSE event carries the disarm either, so the
+// main view must refetch or the armed card keeps its green hue until a
+// manual refresh.
+test('drive.disarm refetches main so the armed hue clears', async () => {
+  const { store, effects, state } = setup();
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', mainView([{ ...driveRipping, autorip_armed: true, autorip_enabled: true }]), f.seq);
+
+  const before = effects.filter(e => e.kind === 'fetch' && e.view === 'main').length;
+  const p = store.dispatch('drive.disarm', { driveIndex: 0 });
+  const send = lastSend(effects);
+  assert.equal(send.url, '/api/drives/0/disarm?path=%2Fdev%2Fsr0');
+
+  store.commandResult(send.key, true, {});
+  await p;
+  const after = effects.filter(e => e.kind === 'fetch' && e.view === 'main').length;
+  assert.ok(after > before, 'main refetched after disarm');
+});
+
 // The drive-plan toggles: no SSE event carries a plan change, so the
 // checkbox's server truth arrives only via the command's own refetch.
 // Without it the next unrelated re-render painted the stale pre-toggle
