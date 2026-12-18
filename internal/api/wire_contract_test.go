@@ -70,7 +70,12 @@ func TestWireContract(t *testing.T) {
 		TotalBytes:     536870912,
 		EstimatedTotal: 858993459,
 		Phase:          "transfer",
+		Name:           "Inception",
 	}
+	// The mirror line's slot copy strips the name: the moving title rides
+	// the line once, at the top level (View's TransferLine shape).
+	mirrorProgress := transferProgress
+	mirrorProgress.Name = ""
 	active := ripcycle.ActiveRip{ID: 12, State: "ripping", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg", Provider: "tmdb", ExtID: "27205", Progress: &progress}
 	driveRow := ripcycle.DriveRow{
 		Drive: drive.Drive{
@@ -102,7 +107,7 @@ func TestWireContract(t *testing.T) {
 		// The card's transfer mirror lines ride the drive row (ADR-0028):
 		// the per-drive list, not the Active link — a new disc ripping
 		// mid-transfer coexists with the old transfer's line.
-		Transfers: []*ripcycle.TransferLine{{ID: 12, Title: "Inception", Progress: &transferProgress}},
+		Transfers: []*ripcycle.TransferLine{{ID: 12, Title: "Inception", Progress: &mirrorProgress}},
 	}
 	title := &rs.Title{
 		SourceFile: "SHOW_t03.mkv", SizeMB: 4200.5, IsMainFile: true,

@@ -76,9 +76,10 @@ type ActiveRip struct {
 
 // TransferLine is one of a drive's in-flight Transfers (GLOSSARY.md:
 // Transfer): the session's id — the mirror row's live patch key — its
-// display title, and the record's snapshot-carried Transfer slot
-// (ADR-0023's pattern). The list, not the Active (rip) link: a new disc
-// ripping mid-transfer coexists with the old transfer's line.
+// display title (the moving title's name, stamped by the accept; the
+// session match is the fallback), and the record's snapshot-carried
+// Transfer slot (ADR-0023's pattern). The list, not the Active (rip) link:
+// a new disc ripping mid-transfer coexists with the old transfer's line.
 type TransferLine struct {
 	ID       int           `json:"id"`
 	Title    string        `json:"title,omitempty"`
@@ -260,10 +261,19 @@ func (c *Cycle) View(ctx context.Context) View {
 			a.Progress = snap.Progress
 		}
 		if snap.Transfer != nil {
-			line := &TransferLine{ID: snap.ID, Progress: snap.Transfer}
-			if snap.Match != nil {
+			// The moving title's display name is stamped on the slot by the
+			// accept; the session match is the fallback (an unnamed move
+			// shows the bare line). The slot's own copy strips the name:
+			// the mirror line carries it once, at the top level.
+			facts := *snap.Transfer
+			line := &TransferLine{ID: snap.ID}
+			if facts.Name != "" {
+				line.Title = facts.Name
+			} else if snap.Match != nil {
 				line.Title = snap.Match.Title
 			}
+			facts.Name = ""
+			line.Progress = &facts
 			outbound[s.DrivePath] = append(outbound[s.DrivePath], line)
 		}
 		active[s.DrivePath] = a

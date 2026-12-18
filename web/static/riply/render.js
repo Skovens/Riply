@@ -100,7 +100,7 @@ function driveCard(st, d, index) {
   // id (ADR-0015's slot-patch pattern); the row list itself is the View's
   // fact, so a new disc ripping mid-transfer coexists with the old line.
   const outboundHtml = (d.transfers || [])
-    .map(t => `<div class="disc-info transfer-mirror" data-transfer-mirror="${t.id}" data-transfer-title="${esc(t.title || '')}">Transferring to library…</div>`)
+    .map(t => `<div class="disc-info transfer-mirror" data-transfer-mirror="${t.id}" data-transfer-title="${esc(t.title || '')}">${t.title ? `${esc(t.title)} — ` : ''}Transferring to library…</div>`)
     .join('');
 
   let progressHtml = '';
@@ -395,8 +395,9 @@ function transferSlotHtml(t) {
   if (!t) return '';
   const pct = Math.max(0, Math.min(100, Math.round(t.percent || 0)));
   const speed = t.speed_mbps ? ` · ${Math.round(t.speed_mbps)} MB/s` : '';
+  const name = t.name ? `${esc(t.name)} — ` : '';
 
-  return `<div class="transfer-live">Transferring to library… ${pct}%${speed}</div>`;
+  return `<div class="transfer-live">${name}Transferring to library… ${pct}%${speed}</div>`;
 }
 
 // --- library -----------------------------------------------------------------

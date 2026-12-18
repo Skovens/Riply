@@ -219,6 +219,27 @@ test('transfer slot renders the live bar for a transferring rip', () => {
   assert.ok(html.includes('data-cmd="rip.cancelTransfer"'));
 });
 
+// The slot names what moves: the server stamps the moving title's name on
+// the transfer slot; without one the bare line prints.
+test('transfer slot names the moving title', () => {
+  const html = renderRips({
+    ...base,
+    transfers: { 42: { percent: 33, speed_mbps: 12, name: 'Toy Story' } },
+    rips: [{ id: 42, disc_name: 'MOVIE', state: 'complete' }],
+  });
+  assert.ok(html.includes('Toy Story — Transferring to library… 33%'), `got: ${html.match(/transfer-live">([^<]*)</)?.[1]}`);
+});
+
+// The drive card's mirror line carries the name from the first render —
+// not only after the first live patch.
+test('transfer mirror names the moving title from the snapshot', () => {
+  const html = renderDrives({
+    ...base,
+    drives: [drive({ transfers: [{ id: 7, title: 'Toy Story' }] })],
+  });
+  assert.ok(html.includes('Toy Story — Transferring to library…'), `got: ${html.match(/transfer-mirror[^>]*>([^<]*)</)?.[1]}`);
+});
+
 test('episode runs collapse with an en-dash', () => {
   const html = renderLibrarySeries({
     ...base,

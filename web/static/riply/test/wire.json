@@ -164,7 +164,8 @@
           "speed_mbps": 11.2,
           "total_bytes": 536870912,
           "estimated_total": 858993459,
-          "phase": "transfer"
+          "phase": "transfer",
+          "name": "Inception"
         },
         "media_type": "tv",
         "completed_at": "0001-01-01T00:00:00Z",

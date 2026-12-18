@@ -30,17 +30,17 @@ func TestTransferSlotCarriesPublishedFacts(t *testing.T) {
 	c, _ := newCoordinator(t)
 	sess, _ := newTransferSession(t, t.TempDir(), t.TempDir())
 
-	c.publisher(sess)("transfer_progress", move.Progress{Done: 512, Total: 1024, SpeedMBPS: 4})
+	c.publisher(sess, "Solo Movie")("transfer_progress", move.Progress{Done: 512, Total: 1024, SpeedMBPS: 4})
 	tr := sess.Snapshot().Transfer
 	if tr == nil {
 		t.Fatal("publisher did not stamp the Transfer slot")
 	}
-	if tr.Phase != "transfer" || tr.Percent != 50 || tr.TotalBytes != 512 || tr.EstimatedTotal != 1024 || tr.SpeedMBPS != 4 {
+	if tr.Phase != "transfer" || tr.Percent != 50 || tr.TotalBytes != 512 || tr.EstimatedTotal != 1024 || tr.SpeedMBPS != 4 || tr.Name != "Solo Movie" {
 		t.Errorf("slot = %+v, want the published facts", tr)
 	}
 
 	// A report with no staged bytes neither publishes nor disturbs the slot.
-	c.publisher(sess)("transfer_progress", move.Progress{})
+	c.publisher(sess, "Solo Movie")("transfer_progress", move.Progress{})
 	if snap := sess.Snapshot(); snap.Transfer == nil || snap.Transfer.Percent != 50 {
 		t.Errorf("zero-total report disturbed the slot: %+v", snap.Transfer)
 	}
