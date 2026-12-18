@@ -187,6 +187,13 @@ func (c *Cycle) runRip(ripCtx context.Context, session *ripressession.Session, d
 
 	if cancelled {
 		logger.Info("Rip cancelled", "drive", drivePath)
+		// An aborted rip never completed: its partial MKV is unusable, so
+		// the output dir is removed instead of leaking the temp volume.
+		if err := os.RemoveAll(outDir); err != nil {
+			logger.Warn("Failed to remove cancelled rip dir", "path", outDir, "error", err)
+		} else {
+			logger.Info("Removed cancelled rip dir", "path", outDir)
+		}
 		c.scanner.MarkRipEnded(drivePath, drive.RipCanceled, session.DiscName)
 		c.sse.Publish(sse.Event{Type: "rip_cancelled", Drive: drivePath, Message: "Rip cancelled", Views: []string{"main"}})
 		return

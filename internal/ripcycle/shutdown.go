@@ -56,6 +56,9 @@ func (c *Cycle) Shutdown(shutdownCtx context.Context) error {
 		if st := session.Status(); st == ripressession.StateComplete || st == ripressession.StateAccepted {
 			continue
 		}
+		if _, err := os.Stat(session.OutputDir); os.IsNotExist(err) {
+			continue // already removed by the cancel path
+		}
 		matches, err := filepath.Glob(filepath.Join(session.OutputDir, "*.mkv"))
 		if err != nil {
 			logger.Warn("Glob failed for partial rip dir", "path", session.OutputDir, "error", err)

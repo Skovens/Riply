@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -463,6 +464,7 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 
 	// Serialise against concurrent accepts on this session (see Execute).
 	var res Result
+	allAccepted := false
 	sess.WithAcceptLock(func() {
 		// Move exactly the selected title's source file. The single signal
 		// here is the request's explicit season; Plan turns it into the
@@ -526,7 +528,7 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 		}
 		result := landed.Result
 
-		sess.TitleAccepted(idx, result.Dest)
+		allAccepted = sess.TitleAccepted(idx, result.Dest)
 
 		recordTitle := title.AcceptedName
 		if recordTitle == "" {
@@ -551,6 +553,15 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 		logger.Info("Moved title to", "destination", result.Dest)
 
 		res = MovedTitles{Result: result}
+		// Last title landed: the rip dir holds nothing the library lacks,
+		// so it leaves the temp volume too.
+		if allAccepted {
+			if err := os.RemoveAll(sess.OutputDir); err != nil {
+				logger.Warn("Failed to remove rip dir after last title", "path", sess.OutputDir, "error", err)
+			} else {
+				logger.Info("Removed rip dir after last title landed", "path", sess.OutputDir)
+			}
+		}
 	})
 	return res
 }
