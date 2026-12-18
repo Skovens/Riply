@@ -97,6 +97,17 @@ h2 {
   box-shadow: var(--shadow);
 }
 
+/* Armed (auto-rip): a green hue around the card — the same geometry as the
+   hover blue — says the drive will rip the next inserted disc on its own;
+   Abort is the way out. */
+.drive-card.armed {
+  border-color: var(--success);
+  box-shadow: 0 0 10px rgba(102, 187, 106, 0.45);
+}
+.drive-card.armed:hover {
+  box-shadow: 0 0 10px rgba(102, 187, 106, 0.45), var(--shadow);
+}
+
 /* Drive thumbnail - poster placeholder or TMDb image */
 .drive-thumbnail {
   margin-bottom: 0.75rem;

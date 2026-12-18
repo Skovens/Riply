@@ -104,6 +104,7 @@ type DriveRow struct {
 	MediaType         string          `json:"media_type,omitempty"`         // "movie" or "tv" from the naming match
 	DiscInfo          *DiscInfo       `json:"disc_info,omitempty"`          // the card's title line, decided here
 	ShowNeedsInput    bool            `json:"show_needs_input,omitempty"`   // naming tried, nothing derivable, no input affordance
+	AutoripArmed      bool            `json:"autorip_armed,omitempty"`      // the auto-rip gate set by a manual rip (GLOSSARY.md: Armed (auto-rip))
 }
 
 // DiscInfo is the drive card's title line: one display decision made once in
@@ -284,6 +285,7 @@ func (c *Cycle) View(ctx context.Context) View {
 			Poster:            canon[i].Poster,
 			AcceptedName:      accepts[i].Title,
 			AcceptedYear:      accepts[i].Year,
+			AutoripArmed:      c.armedFor(d.Path),
 		}
 
 		// The card's title line, decided once: kind, display strings, action.

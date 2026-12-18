@@ -354,14 +354,15 @@ func progressPayload(e rip.Progress) (*sse.Progress, string) {
 }
 
 // startRip executes the manual StartRip command: the pipeline start plus the
-// autorip gate — the first manual rip enables autorip for later inserts.
+// autorip gate — the manual rip arms that drive (GLOSSARY.md: Armed
+// (auto-rip)) for later inserts.
 func (c *Cycle) startRip(drivePath string) (Reply, error) {
 	session, err := c.startRipForPath(drivePath)
 	if err != nil {
 		return nil, err
 	}
-	c.manualRipStarted.Store(true)
-	logger.Info("Manual rip started; autorip enabled for session", "drive", drivePath)
+	c.setArmed(drivePath, true)
+	logger.Info("Manual rip started; drive armed for autorip", "drive", drivePath)
 	return Started{Rip: session.ID}, nil
 }
 

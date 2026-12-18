@@ -95,10 +95,10 @@ type Cycle struct {
 	wg           sync.WaitGroup
 	shuttingDown atomic.Bool
 
-	// manualRipStarted is set true by the first manual StartRip. Until then
-	// autorip is a no-op so Riply does not auto-rip a disc that was already
-	// in the tray at startup.
-	manualRipStarted atomic.Bool
+	// armed is set per drive by a manual StartRip on that drive. Until then
+	// autorip is a no-op for it, so Riply does not auto-rip a disc that was
+	// already in the tray at startup (GLOSSARY.md: Armed (auto-rip)).
+	armed map[string]bool // drivePath → autorip armed (under mu)
 
 	// mu guards the session registry and the re-rip guard. Never held across
 	// a provider search, a move, or an eject. The naming-position store
@@ -138,6 +138,7 @@ func New(deps Deps) *Cycle {
 		rips:                make(map[int]*ripressession.Session),
 		positions:           newPositions(),
 		lastAutoEjectedDisc: make(map[string]string),
+		armed:               make(map[string]bool),
 		baseCtx:             ctx,
 		cancelBase:          cancel,
 	}
@@ -186,7 +187,7 @@ type Command interface {
 }
 
 type (
-	// StartRip starts a manual rip; it sets the autorip gate (manualRipStarted).
+	// StartRip starts a manual rip; it arms the drive for autorip.
 	StartRip struct{ DrivePath string }
 	// CancelRip cancels an active rip by id.
 	CancelRip struct{ Rip int }
@@ -198,6 +199,10 @@ type (
 	// second half. No rip can be running: the offer only exists on a
 	// disc-less drive.
 	Retract struct{ DrivePath string }
+	// DisarmRip clears a drive's auto-rip gate (GLOSSARY.md: Armed
+	// (auto-rip)) — Abort's idle arm. No active rip is touched: cancelling
+	// one rides CancelRip, which disarms the drive the same way.
+	DisarmRip struct{ DrivePath string }
 	// SetName sets a canonical name for a drive: it wins over the auto-match
 	// and clears a pending drive accept.
 	SetName struct {
@@ -244,6 +249,7 @@ type (
 
 func (StartRip) isCommand()         {}
 func (CancelRip) isCommand()        {}
+func (DisarmRip) isCommand()        {}
 func (Eject) isCommand()            {}
 func (Retract) isCommand()          {}
 func (SetName) isCommand()          {}
@@ -262,6 +268,7 @@ func (ToggleDrivePlan) isCommand()  {}
 // is part of adding a command.
 func (StartRip) Validate() error         { return nil }
 func (CancelRip) Validate() error        { return nil }
+func (DisarmRip) Validate() error        { return nil }
 func (Eject) Validate() error            { return nil }
 func (Retract) Validate() error          { return nil }
 func (SetName) Validate() error          { return nil }
@@ -331,6 +338,8 @@ func (c *Cycle) apply(ctx context.Context, cmd Command) (Reply, error) {
 		return c.startRip(cmd.DrivePath)
 	case CancelRip:
 		return c.cancelRip(cmd.Rip)
+	case DisarmRip:
+		return c.disarm(cmd.DrivePath)
 	case Eject:
 		return c.eject(ctx, cmd.DrivePath)
 	case Retract:
@@ -355,6 +364,26 @@ func (c *Cycle) apply(ctx context.Context, cmd Command) (Reply, error) {
 		return c.toggleDrivePlan(cmd)
 	}
 	return nil, nil
+}
+
+// setArmed arms or disarms a drive's auto-rip gate (GLOSSARY.md: Armed
+// (auto-rip)): an armed drive rips later inserts automatically, until
+// Abort (cancel or idle disarm) or an Autorip-off toggle clears it.
+func (c *Cycle) setArmed(drivePath string, on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if on {
+		c.armed[drivePath] = true
+	} else {
+		delete(c.armed, drivePath)
+	}
+}
+
+// armedFor reports whether a drive's auto-rip gate is set.
+func (c *Cycle) armedFor(drivePath string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.armed[drivePath]
 }
 
 // session returns the session with the given id.
