@@ -139,7 +139,7 @@ func writeFakeMakemkv(t *testing.T, body string) string {
 	// (`-r info disc:9999`) before the real command; answer it with a
 	// single DRV entry plus the version banner so the fake does not re-run
 	// the test body.
-	full := "if [ \"$3\" = \"disc:9999\" ]; then echo 'DRV:0,2,999,1,\"Fake Drive\",\"X\",\"/dev/sr0\"'; echo 'MSG:1005,0,0,\"MakeMKV v2.0.0 by www.makemkv.com\"'; exit 0; fi\n" + body + "\n"
+	full := "if [ \"$3\" = \"disc:9999\" ]; then echo 'DRV:0,2,999,1,\"Fake Drive\",\"X\",\"/dev/sr0\"'; echo 'DRV:99,2,999,1,\"Fake Drive 99\",\"X\",\"/dev/sr99\"'; echo 'MSG:1005,0,0,\"MakeMKV v2.0.0 by www.makemkv.com\"'; exit 0; fi\n" + body + "\n"
 	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+full), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -625,20 +625,20 @@ exit 0
 	}
 }
 
-// L4 fallback: when enumeration does not list the device, /dev/srN suffix is
-// used (preserves the old behavior instead of failing the rip outright).
-func TestRipFallsBackWhenDeviceNotEnumerated(t *testing.T) {
+// L4 fallback removed (2026-12-18): when the enumeration does not list the
+// device, the /dev/srN suffix must NOT be used — the suffix is MakeMKV's
+// enumeration order and a guessed index opens the wrong physical drive.
+// The rip fails visibly instead.
+func TestRipFailsWhenDeviceNotEnumerated(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "fake-makemkvcon")
 	record := filepath.Join(t.TempDir(), "args.txt")
 	body := `#!/bin/sh
 if [ "$3" = "disc:9999" ]; then
-  echo 'DRV:0,256,999,0,"","",""'
+  echo 'DRV:0,2,999,0,"Other Drive","OTHER","/dev/sr9"'
   exit 0
 fi
-if [ "$5" = "all" ]; then
+if [ "$2" = "mkv" ]; then
   echo "rip $4" >> ` + record + `
-  head -c 128 /dev/zero > "$6/title_t00.mkv"
-  exit 0
 fi
 exit 0
 `
@@ -646,14 +646,55 @@ exit 0
 		t.Fatal(err)
 	}
 	m, _, _ := NewMakeMKV([]string{script})
-	for range m.Rip(context.Background(), "/dev/sr3", filepath.Join(t.TempDir(), "out"), 0) {
+
+	var last Event
+	for ev := range m.Rip(context.Background(), "/dev/sr3", filepath.Join(t.TempDir(), "out"), 0) {
+		last = ev
 	}
-	data, err := os.ReadFile(record)
-	if err != nil {
-		t.Fatalf("rip never executed: %v", err)
+	f, ok := last.(Failed)
+	if !ok {
+		t.Fatalf("last event = %T, want Failed", last)
 	}
-	if !strings.Contains(string(data), "rip disc:3") {
-		t.Errorf("fallback to /dev/srN suffix failed: %q", data)
+	if !strings.Contains(f.Message, "not listed in MakeMKV drive enumeration") {
+		t.Errorf("message = %q, want the enumeration-miss diagnosis", f.Message)
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Fatalf("a Failed resolution must never launch a rip; record: %v", err)
+	}
+}
+
+// L4 fallback, other half: a failed or timed-out enumeration is likewise an
+// error, never a suffix guess.
+func TestRipFailsWhenEnumerationFails(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-makemkvcon")
+	record := filepath.Join(t.TempDir(), "args.txt")
+	body := `#!/bin/sh
+if [ "$3" = "disc:9999" ]; then
+  exit 1
+fi
+if [ "$2" = "mkv" ]; then
+  echo "rip $4" >> ` + record + `
+fi
+exit 0
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m, _, _ := NewMakeMKV([]string{script})
+
+	var last Event
+	for ev := range m.Rip(context.Background(), "/dev/sr0", filepath.Join(t.TempDir(), "out"), 0) {
+		last = ev
+	}
+	f, ok := last.(Failed)
+	if !ok {
+		t.Fatalf("last event = %T, want Failed", last)
+	}
+	if !strings.Contains(f.Message, "drive enumeration failed") {
+		t.Errorf("message = %q, want the enumeration-failure diagnosis", f.Message)
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Fatalf("a Failed resolution must never launch a rip; record: %v", err)
 	}
 }
 

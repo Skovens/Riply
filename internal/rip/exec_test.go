@@ -54,7 +54,7 @@ func (f *fakeRunner) mkvCall() []string {
 // Rip must invoke makemkvcon with exactly the documented argv: robot-mode
 // progress on stdout, --minlength only when configured, then the mkv job.
 func TestRipArgumentConstruction(t *testing.T) {
-	fr := &fakeRunner{}
+	fr := &fakeRunner{lines: []string{`DRV:0,2,999,1,"Fake Drive","X","/dev/sr0"`}}
 	m, _, _ := newMakeMKVWithRunner(nil, fr)
 	if _, ok := interface{}(m).(MinLengthSetter); !ok {
 		t.Fatal("makeMKV does not implement MinLengthSetter")
@@ -87,7 +87,8 @@ func TestRipArgumentConstruction(t *testing.T) {
 }
 
 // A start failure (binary missing, exec error) must surface as a Failed
-// event, not a silent or wedged rip.
+// event, not a silent or wedged rip. With the binary missing the index
+// resolution fails first, so the failure arrives from the resolver.
 func TestRipStartFailureIsFailedEvent(t *testing.T) {
 	fr := &fakeRunner{startErr: errors.New("exec: not found")}
 	m, _, _ := newMakeMKVWithRunner(nil, fr)
@@ -100,8 +101,8 @@ func TestRipStartFailureIsFailedEvent(t *testing.T) {
 	if !ok {
 		t.Fatalf("last event = %T, want Failed", last)
 	}
-	if !strings.Contains(f.Message, "start") {
-		t.Errorf("message = %q, want start failure", f.Message)
+	if !strings.Contains(f.Message, "exec: not found") {
+		t.Errorf("message = %q, want the underlying exec error", f.Message)
 	}
 }
 

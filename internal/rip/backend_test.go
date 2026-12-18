@@ -74,7 +74,7 @@ func TestBackendArgvGrants(t *testing.T) {
 // carries the grant for the outDir the rip just created; the enumeration
 // runs (info class) stay grantless.
 func TestRipFlatpakGrantReachesRunner(t *testing.T) {
-	fr := &fakeRunner{}
+	fr := &fakeRunner{lines: []string{`DRV:0,2,999,1,"Fake Drive","X","/dev/sr0"`}}
 	command := []string{"flatpak", "run", "--command=makemkvcon", "com.makemkv.MakeMKV"}
 	m, res, _ := newMakeMKVWithRunner(command, fr)
 
