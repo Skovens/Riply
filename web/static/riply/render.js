@@ -290,30 +290,34 @@ function ripRow(st, r) {
     titlesHtml = r.titles.map((t, ti) => titleRow(st, r, t, ti, { allAccepted, anyPending, anyAccepting })).join('');
   }
 
+  // The row's one affordance is the server's disposition (the View's
+  // ripAction): the renderer prints it and never re-branches on state.
   let actions = '';
-  if (st.transfers[r.id]) {
-    // The button changes role with the phase: while a Transfer copies, this
-    // same button cancels it — the row never grows extra buttons.
-    actions = `<button class="btn btn-warning" data-cmd="rip.cancelTransfer" data-rip="${r.id}">Cancel transfer</button>`;
-  } else if (r.state === 'complete' && r.collision && !r.titles?.some(t => t.collision)) {
-    const list = (r.collision || []).map(p => esc(p.split('/').pop() || p)).join(', ');
-    actions = `
-      <div class="collision-question">
-        <div class="collision-q">Already in the library: ${list} — override?</div>
-        <button class="btn btn-warning btn-small" data-cmd="rip.resolveCollision" data-rip="${r.id}" data-override="true">Override & accept</button>
-        <button class="btn btn-small" data-cmd="rip.resolveCollision" data-rip="${r.id}" data-override="false">Don't accept</button>
-      </div>`;
-  } else if (r.state === 'complete' && !hasTitles && r.match) {
-    actions = `<button class="btn btn-success" data-cmd="rip.accept" data-rip="${r.id}" ${busy(st, 'rip.accept', { rip: r.id }) ? 'disabled' : ''}>Accept & Move</button>`;
-  } else if (r.state === 'complete' && hasTitles && allHaveTMDB(r.titles)) {
-    const anyPending = r.titles.some(t => t.state === 'pending');
-    if (anyPending) {
-      actions = `<button class="btn btn-success" data-cmd="rip.acceptAllTitles" data-rip="${r.id}">Accept All & Move</button>`;
+  switch (r.action) {
+    case 'cancel_transfer':
+      // The button changes role with the phase: while a Transfer copies, this
+      // same button cancels it — the row never grows extra buttons.
+      actions = `<button class="btn btn-warning" data-cmd="rip.cancelTransfer" data-rip="${r.id}">Cancel transfer</button>`;
+      break;
+    case 'resolve_collision': {
+      const list = (r.collision || []).map(p => esc(p.split('/').pop() || p)).join(', ');
+      actions = `
+        <div class="collision-question">
+          <div class="collision-q">Already in the library: ${list} — override?</div>
+          <button class="btn btn-warning btn-small" data-cmd="rip.resolveCollision" data-rip="${r.id}" data-override="true">Override & accept</button>
+          <button class="btn btn-small" data-cmd="rip.resolveCollision" data-rip="${r.id}" data-override="false">Don't accept</button>
+        </div>`;
+      break;
     }
-  } else if (r.state === 'complete' && !hasTitles && !r.match) {
-    actions = `<button class="btn btn-primary" data-cmd="search.open" data-mode="rip" data-rip="${r.id}">Search</button>`;
-  } else if (r.state === 'error') {
-    actions = `<button class="btn btn-primary" data-cmd="search.open" data-mode="rip" data-rip="${r.id}">Search</button>`;
+    case 'accept':
+      actions = `<button class="btn btn-success" data-cmd="rip.accept" data-rip="${r.id}" ${busy(st, 'rip.accept', { rip: r.id }) ? 'disabled' : ''}>Accept & Move</button>`;
+      break;
+    case 'accept_all':
+      actions = `<button class="btn btn-success" data-cmd="rip.acceptAllTitles" data-rip="${r.id}">Accept All & Move</button>`;
+      break;
+    case 'search':
+      actions = `<button class="btn btn-primary" data-cmd="search.open" data-mode="rip" data-rip="${r.id}">Search</button>`;
+      break;
   }
 
   const autofillHtml = (r.media_type === 'tv' && r.season_number > 0)
@@ -389,10 +393,6 @@ function titleRow(st, r, t, ti, { allAccepted, anyPending, anyAccepting }) {
       ${acceptBtn}
     </div>
   `;
-}
-
-function allHaveTMDB(titles) {
-  return titles.every(t => t.match);
 }
 
 // transferSlotHtml renders the live Transfer bar for a rip's row; empty while

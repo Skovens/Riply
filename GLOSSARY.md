@@ -72,7 +72,11 @@ The drive card's one suggestion line, decided once in the View's read projection
 
 ## Disc-info disposition
 
-The drive card's title line, decided once in the View's read projection: a **kind** (`named` / `ask_name` / `reading` / `plain` / `empty`), the display strings (title, year, raw disc name, poster), and the offered **action** (`accept` / `undo_accept` / `undo_rip`) — everything the card prints about the disc's name, and nothing derived downstream. The renderer owns only copy for the placeholder kinds ("Reading disc…", "Disc present", "No disc"); it never re-derives the canonical-or-active-rip fallback or re-branches on raw state. Contrast the **Naming position** (the server-side state the disposition reads) and the **Media-type preview** (the badge beside it).
+The drive card's title line, decided once in the View's read projection: a **kind** (`named` / `ask_name` / `reading` / `plain` / `empty`), the display strings (title, year, raw disc name, poster), and the offered **action** (`accept` / `undo_accept` / `undo_rip`) — everything the card prints about the disc's name, and nothing derived downstream. The renderer owns only copy for the placeholder kinds ("Reading disc…", "Disc present", "No disc"); it never re-derives the canonical-or-active-rip fallback or re-branches on raw state. Contrast the **Naming position** (the server-side state the disposition reads), the **Media-type preview** (the badge beside it), and the **Rip-row disposition** (the rip list's sibling seam).
+
+## Rip-row disposition
+
+The rip list's one row-level affordance, decided once in the View's read projection (`ripcycle.ripAction`) and stamped on each `RipRow` as `action`: `cancel_transfer` while a Transfer copies, `resolve_collision` for a whole-rip Collision hold, `accept` for a complete no-titles rip with a naming match, `accept_all` for complete titles that all carry a provider match with one still pending, `search` for a matchless complete rip or a failed one, and `none` (nothing prints) otherwise. The renderer prints the stamped action and never re-derives it — the old frontend branch chain (and its `allHaveTMDB` misnomer: the rule is *every title has a provider match*, not a TMDB fact) is deleted. A per-title Collision hold keeps its own row in the titles panel; the drive card's auto-rip armed gate stays a drive-card concern.
 
 ## Naming position
 

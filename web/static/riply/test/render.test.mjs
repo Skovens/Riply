@@ -220,6 +220,7 @@ test('collision hold renders the Override question on the title row', () => {
     ...base,
     rips: [{
       id: 42, disc_name: 'SHOW', state: 'complete', media_type: 'tv',
+      action: 'none',
       titles: [{
         source_file: 'SHOW_t00.mkv', state: 'pending', is_main_file: true,
         accepted_name: 'Show', collision: true,
@@ -236,7 +237,7 @@ test('collision hold renders the Override question on the title row', () => {
 test('whole-rip collision question lists the colliding files', () => {
   const html = renderRips({
     ...base,
-    rips: [{ id: 43, disc_name: 'MOVIE', state: 'complete', collision: ['/lib/Movie (2019)/a.mkv'] }],
+    rips: [{ id: 43, disc_name: 'MOVIE', state: 'complete', action: 'resolve_collision', collision: ['/lib/Movie (2019)/a.mkv'] }],
   });
   assert.ok(html.includes('a.mkv'));
   assert.ok(html.includes('data-cmd="rip.resolveCollision"'));
@@ -247,7 +248,7 @@ test('transfer slot renders the live bar for a transferring rip', () => {
     ...base,
     transfers: { 42: { percent: 33, speed_mbps: 12 } },
 
-    rips: [{ id: 42, disc_name: 'MOVIE', state: 'complete' }],
+    rips: [{ id: 42, disc_name: 'MOVIE', state: 'complete', action: 'cancel_transfer' }],
   });
   assert.ok(html.includes('transfer-live'));
   assert.ok(html.includes('33%'));
@@ -260,7 +261,7 @@ test('transfer slot names the moving title', () => {
   const html = renderRips({
     ...base,
     transfers: { 42: { percent: 33, speed_mbps: 12, name: 'Toy Story' } },
-    rips: [{ id: 42, disc_name: 'MOVIE', state: 'complete' }],
+    rips: [{ id: 42, disc_name: 'MOVIE', state: 'complete', action: 'cancel_transfer' }],
   });
   assert.ok(html.includes('Toy Story — Transferring to library… 33%'), `got: ${html.match(/transfer-live">([^<]*)</)?.[1]}`);
 });
@@ -293,9 +294,9 @@ test('accept-title and whole-rip accept buttons carry stable command data', () =
   const html = renderRips({
     ...base,
     rips: [
-      { id: 44, disc_name: 'MOVIE', state: 'complete', match: { title: 'Movie', year: 2019 } },
+      { id: 44, disc_name: 'MOVIE', state: 'complete', action: 'accept', match: { title: 'Movie', year: 2019 } },
       {
-        id: 45, disc_name: 'SHOW', state: 'complete', media_type: 'tv', season_number: 1,
+        id: 45, disc_name: 'SHOW', state: 'complete', media_type: 'tv', season_number: 1, action: 'none',
         titles: [{ source_file: 't00.mkv', state: 'pending', is_main_file: true, accepted_name: 'Ep 1' }],
       },
     ],

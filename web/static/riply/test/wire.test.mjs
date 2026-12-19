@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createStore } from '../store.js';
 import { POLICY, OVERLAYS, SYNTHETIC } from '../policy.js';
-import { renderDrives } from '../render.js';
+import { renderDrives, renderRips } from '../render.js';
 
 const wire = JSON.parse(await readFile(new URL('./wire.json', import.meta.url), 'utf8'));
 
@@ -70,6 +70,21 @@ test('the activity event patches the drive card, and a nil patch clears it', () 
   // a nil activity means the run ended: the line clears
   store.event({ type: 'makemkv_activity', drive: wire.activity_event.drive, activity: null });
   assert.equal(state().activity[wire.activity_event.drive], null);
+});
+
+test('the rip row carries its disposition: the renderer prints, never re-derives', () => {
+  const row = wire.view.rips[0];
+  // Server side: the row's action is a stamped field of the wire shape.
+  assert.equal(row.action, 'cancel_transfer', 'the golden transferring row cancels its transfer');
+  // Frontend side: the pure renderer prints exactly the stamped action.
+  const st = {
+    drives: [], rips: [row],
+    progress: {}, transfers: {}, inFlight: {},
+    library: { entries: [], series: [], movies: 0, episodes: 0, scanned_at: '' },
+  };
+  const html = renderRips(st);
+  assert.ok(html.includes('data-cmd="rip.cancelTransfer"'), 'the stamped action prints');
+  assert.ok(!html.includes('data-cmd="rip.accept"'), 'no re-derived accept button');
 });
 
 test('the wire search seed feeds the store: no re-derived fallbacks', () => {

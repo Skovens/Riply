@@ -121,6 +121,9 @@ func TestWireContract(t *testing.T) {
 		Drives: []ripcycle.DriveRow{driveRow},
 		Rips: []ripcycle.RipRow{{
 			Snapshot: rs.Snapshot{ID: 12, DrivePath: "/dev/sr0", DiscName: "SHOW", State: "complete", MediaType: "tv", Match: &match, Transfer: &transferProgress, Titles: []*rs.Title{title}},
+			// The rip row's disposition rides the row (one decision, no
+			// re-derivation): a transferring row cancels its transfer.
+			Action: "cancel_transfer",
 
 			SearchSeed: &ripcycle.SearchSeed{Title: "Inception", Results: []ripcycle.SearchMatch{{Provider: "tmdb", ExtID: "27205", Title: "Inception", Year: 2010, Poster: "http://p/1.jpg"}}},
 		}},
