@@ -407,14 +407,23 @@ function titleRow(st, r, t, ti) {
 }
 
 // transferSlotHtml renders the live Transfer bar for a rip's row; empty while
-// nothing copies. Patched in place by the Transfer overlay.
-function transferSlotHtml(t) {
+// nothing copies. The markup's one home: the Transfer overlay's patch path
+// (ui.js) calls the same renderer, so the transfer-live markup never forks.
+// The sentence itself is transferText's — shared with the drive card's
+// transfer-mirror line, which patches via textContent (no escaping there).
+export function transferSlotHtml(t) {
   if (!t) return '';
+  const name = t.name ? `${esc(t.name)} — ` : '';
+  return `<div class="transfer-live">${name}${transferText(t)}</div>`;
+}
+
+// transferText composes the live Transfer sentence. The raw name is left to
+// the callers: the slot markup pre-escapes it, the mirror's textContent
+// needs no escaping.
+export function transferText(t) {
   const pct = Math.max(0, Math.min(100, Math.round(t.percent || 0)));
   const speed = t.speed_mbps ? ` · ${Math.round(t.speed_mbps)} MB/s` : '';
-  const name = t.name ? `${esc(t.name)} — ` : '';
-
-  return `<div class="transfer-live">${name}Transferring to library… ${pct}%${speed}</div>`;
+  return `Transferring to library… ${pct}%${speed}`;
 }
 
 // --- library -----------------------------------------------------------------
