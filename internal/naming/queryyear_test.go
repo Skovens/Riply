@@ -37,7 +37,7 @@ func TestPreferYear(t *testing.T) {
 	d := Result{Title: "D", Year: 2022}
 
 	orig := []Result{a, b, c, d}
-	got := PreferYear(orig, 1950)
+	got := preferYear(orig, 1950)
 	want := []Result{b, c, a, d}
 	for i := range want {
 		if got[i] != want[i] {
@@ -48,7 +48,7 @@ func TestPreferYear(t *testing.T) {
 		t.Error("PreferYear must not mutate its input")
 	}
 
-	if got := PreferYear([]Result{a, b}, 0); got[0] != a {
+	if got := preferYear([]Result{a, b}, 0); got[0] != a {
 		t.Error("year 0 must be a no-op")
 	}
 }

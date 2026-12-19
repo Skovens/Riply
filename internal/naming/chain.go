@@ -354,6 +354,29 @@ func (c *Chain) SearchAuto(ctx context.Context, query string) ([]Result, error) 
 	return c.searchAutoQueries(ctx, []string{query})
 }
 
+// ManualSearch answers the search modal's typed query: a trailing
+// release year is selection intent, not title text — it splits off
+// and only reorders the results (ParseQueryYear). A classified type
+// ("movie"/"tv") runs that type's provider order; anything else runs
+// the auto path (movie pass, TV pass on shortfall). The disc-side
+// SearchDisc walks the Query ladder instead; a manual query is
+// verbatim and never laddered.
+func (c *Chain) ManualSearch(ctx context.Context, rawQuery, searchType string) ([]Result, error) {
+	title, year := ParseQueryYear(rawQuery)
+	logger.Debug("Manual search", "query", title, "year", year, "type", searchType)
+
+	var (
+		results []Result
+		err     error
+	)
+	if mt, ok := MediaTypeOf(searchType); ok {
+		results, err = c.Search(ctx, title, mt)
+	} else {
+		results, err = c.SearchAuto(ctx, title)
+	}
+	return preferYear(results, year), err
+}
+
 // ProviderNames returns the registered provider names, for logging.
 func (c *Chain) ProviderNames() []string {
 	names := make([]string, 0, len(c.providers))

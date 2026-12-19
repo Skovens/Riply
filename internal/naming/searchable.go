@@ -35,10 +35,13 @@ func ParseQueryYear(q string) (string, int) {
 	return strings.TrimSpace(q), 0
 }
 
-// PreferYear stably reorders results so entries whose year equals year
+// preferYear stably reorders results so entries whose year equals year
 // come first; a non-positive year is a no-op. TMDb ranks by popularity,
 // which can bury an old title below newer namesakes.
-func PreferYear(results []Result, year int) []Result {
+//
+// Internal to the manual-search entry point (Chain.ManualSearch): the
+// transport handler used to apply it, now the entry point does.
+func preferYear(results []Result, year int) []Result {
 	if year <= 0 || len(results) < 2 {
 		return results
 	}
