@@ -106,6 +106,23 @@ test('the title row carries its stamped action: the renderer prints, never re-de
   assert.ok(!html.includes('data-cmd="rip.resolveCollision"'), 'no re-derived collision question');
 });
 
+test('the drive row carries its slot-one primary: the renderer prints, never re-derives', () => {
+  const d = wire.view.drives[0];
+  // Server side: the card's slot-one verb is a stamped field of the wire
+  // shape (the driveAction disposition).
+  assert.equal(d.primary, 'cancel_rip', 'the golden armed ripping drive cancels its rip');
+  // Frontend side: the pure renderer prints exactly the stamped verb.
+  const st = {
+    drives: wire.view.drives,
+    progress: {}, transfers: {}, inFlight: {},
+    library: { entries: [], series: [], movies: 0, episodes: 0, scanned_at: '' },
+  };
+  const html = renderDrives(st);
+  assert.ok(html.includes('data-cmd="rip.cancel"'), 'the stamped verb prints');
+  assert.ok(html.includes('data-rip="12"'), 'the cancel targets the Active (rip) link');
+  assert.ok(!html.includes('data-cmd="drive.start"'), 'no re-derived Rip button');
+});
+
 test('the wire search seed feeds the store: no re-derived fallbacks', () => {
   const store = createStore();
   const effects = [];

@@ -92,9 +92,12 @@ func TestWireContract(t *testing.T) {
 		AcceptedName: "Show",
 		// The auto-rip gate's wire name is pinned here (Armed (auto-rip)).
 		AutoripArmed: true,
-		Suggestion:   &ripcycle.SuggestionInfo{Kind: "up_next", Season: 2, Episode: 1},
-		ActiveRip:    &active,
-		MediaType:    "tv",
+		// The slot-one verb's wire name is pinned here (the driveAction
+		// disposition): the armed ripping drive's primary cancels its rip.
+		Primary:    "cancel_rip",
+		Suggestion: &ripcycle.SuggestionInfo{Kind: "up_next", Season: 2, Episode: 1},
+		ActiveRip:  &active,
+		MediaType:  "tv",
 		DiscInfo: &ripcycle.DiscInfo{
 			Kind: "named", Title: "Show", Year: 2020, Raw: "SHOW",
 			Action: "undo_accept", Poster: "http://p/1.jpg",
