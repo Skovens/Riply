@@ -247,12 +247,16 @@ func (c *Cycle) View(ctx context.Context) View {
 	active := make(map[string]*ActiveRip, len(drives))
 	outbound := make(map[string][]*TransferLine, len(drives))
 	c.mu.Lock()
-	for _, s := range c.rips {
-		st := s.Status()
-		if st != rs.StateRipping && st != rs.StateQueued && st != rs.StateComplete {
+	// The link itself is activeSession (one home): the drive's occupying
+	// session, oldest when two compete — no inline predicate, no map-order
+	// coin flip.
+	for _, d := range drives {
+		sess, ok := c.activeSession(d.Path)
+		if !ok {
 			continue
 		}
-		snap := s.Snapshot()
+		snap := sess.Snapshot()
+		st := sess.Status()
 		a := &ActiveRip{ID: snap.ID, State: string(st)}
 		if snap.Match != nil {
 			a.Title = snap.Match.Title
@@ -264,24 +268,33 @@ func (c *Cycle) View(ctx context.Context) View {
 		if st == rs.StateRipping {
 			a.Progress = snap.Progress
 		}
-		if snap.Transfer != nil {
-			// The moving title's display name is stamped on the slot by the
-			// accept; the session match is the fallback (an unnamed move
-			// shows the bare line). The slot's own copy strips the name:
-			// the mirror line carries it once, at the top level.
-			facts := *snap.Transfer
-			line := &TransferLine{ID: snap.ID}
-			if facts.Name != "" {
-				line.Title = facts.Name
-			} else if snap.Match != nil {
-				line.Title = snap.Match.Title
-			}
-			facts.Name = ""
-			line.Progress = &facts
-			outbound[s.DrivePath] = append(outbound[s.DrivePath], line)
+		active[d.Path] = a
+	}
+	// Transfers are collected separately: every in-flight copy shows on its
+	// drive's card, even when a second session occupies the drive.
+	for _, s := range c.rips {
+		st := s.Status()
+		if st != rs.StateRipping && st != rs.StateQueued && st != rs.StateComplete {
+			continue
 		}
-		active[s.DrivePath] = a
-
+		snap := s.Snapshot()
+		if snap.Transfer == nil {
+			continue
+		}
+		// The moving title's display name is stamped on the slot by the
+		// accept; the session match is the fallback (an unnamed move
+		// shows the bare line). The slot's own copy strips the name:
+		// the mirror line carries it once, at the top level.
+		facts := *snap.Transfer
+		line := &TransferLine{ID: snap.ID}
+		if facts.Name != "" {
+			line.Title = facts.Name
+		} else if snap.Match != nil {
+			line.Title = snap.Match.Title
+		}
+		facts.Name = ""
+		line.Progress = &facts
+		outbound[s.DrivePath] = append(outbound[s.DrivePath], line)
 	}
 	c.mu.Unlock()
 

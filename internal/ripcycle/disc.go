@@ -135,12 +135,10 @@ func (c *Cycle) maybeStartAutoRip(drivePath, discName string) {
 		logger.Info("Autorip skipped: same disc just auto-ejected", "drive", drivePath, "disc", discName)
 		return
 	}
-	for _, sess := range c.rips {
-		if sess.DrivePath == drivePath && sess.Active() {
-			c.mu.Unlock()
-			logger.Debug("Autorip skipped: rip already active", "drive", drivePath)
-			return
-		}
+	if _, busy := c.busySession(drivePath); busy {
+		c.mu.Unlock()
+		logger.Debug("Autorip skipped: rip already active", "drive", drivePath)
+		return
 	}
 	c.mu.Unlock()
 

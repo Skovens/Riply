@@ -9,7 +9,6 @@ import (
 	"riply/internal/drive"
 	"riply/internal/logger"
 	"riply/internal/naming"
-	"riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
@@ -46,13 +45,7 @@ func (c *Cycle) disarm(drivePath string) (Reply, error) {
 // the drive accept, then the physical eject with scanner state and SSE.
 func (c *Cycle) eject(ctx context.Context, drivePath string) (Reply, error) {
 	c.mu.Lock()
-	var active *ripressession.Session
-	for _, sess := range c.rips {
-		if sess.DrivePath == drivePath && sess.Active() {
-			active = sess
-			break
-		}
-	}
+	active, _ := c.busySession(drivePath)
 	c.mu.Unlock()
 	c.positions.ClearAccept(drivePath)
 
@@ -167,10 +160,7 @@ func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error)
 
 	// An active rip on the drive: carry the resolved drive position onto
 	// the rip's accept (queued mid-rip, executed at completion).
-	for _, sess := range c.rips {
-		if sess.DrivePath != drivePath || !sess.Active() {
-			continue
-		}
+	if sess, ok := c.busySession(drivePath); ok {
 		var stored *naming.Result
 		if match, ok := c.positions.Match(drivePath); ok {
 			m := match
