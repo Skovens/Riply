@@ -232,6 +232,9 @@ func (c *Cycle) View(ctx context.Context) View {
 	activitySnap := map[string]rip.Activity{}
 	if c.activity != nil {
 		activitySnap = c.activity.Snapshot()
+		// The availability probe publishes under the synthetic key
+		// "makemkv": no drive is probed, so nothing may read it as one.
+		delete(activitySnap, rip.ProbeActivityDrive)
 	}
 
 	// Active (rip) link per drive (GLOSSARY.md): the session occupying the
@@ -364,6 +367,8 @@ func (c *Cycle) View(ctx context.Context) View {
 		// once with the same facts the projection already holds.
 		resp.SearchSeed = driveSearchSeed(active[d.Path], canon[i], d, lastSeed)
 		// The MakeMKV activity line, seeded from the same one-snapshot read.
+		// The availability probe publishes under its synthetic key
+		// ("makemkv") — no drive is probed — and never prints on a card.
 		if a, ok := activitySnap[d.Path]; ok {
 			resp.Activity = activityWire(a)
 		}

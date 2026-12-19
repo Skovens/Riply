@@ -30,6 +30,12 @@ type Activity struct {
 	Holder string `json:"holder,omitempty"` // waiting only: the holding drive's path
 }
 
+// ProbeActivityDrive is the synthetic key the availability probe's activity
+// publishes under. No drive is probed; the View filters the key out, so it
+// never prints on a drive card — the probe is gated through collectInfo
+// (ADR-0018), not displayed.
+const ProbeActivityDrive = "makemkv"
+
 // Activity states.
 const (
 	ActivityReading = "reading"

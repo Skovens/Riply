@@ -522,11 +522,28 @@ func TestProbeTimeoutUnavailable(t *testing.T) {
 	t.Cleanup(func() { probeTimeout = origTO })
 	probeTimeout = 300 * time.Millisecond
 
-	script := writeFakeMakemkv(t, `echo 'PRGV:0,1,1'; exec sleep 10`)
+	// Raw fake: the probe runs the disc:9999 enumeration itself now, and
+	// writeFakeMakemkv's preamble would answer it with the banner — which
+	// would make a hanging binary "available" for the wrong reason. Here
+	// every invocation must hang: no banner, timeout → unavailable.
+	script := writeFakeMakemkvRaw(t, `echo 'PRGV:0,1,1'; exec sleep 10`)
 	m, _, _ := NewMakeMKV([]string{script})
 	if m.IsAvailable() {
 		t.Fatal("hanging makemkvcon reported available")
 	}
+}
+
+// writeFakeMakemkvRaw writes the fake WITHOUT the disc:9999 enumeration
+// preamble: every invocation runs the body verbatim, whatever its args.
+// Use it for tests that exercise the probe path directly (the probe now
+// runs `-r info disc:9999` through collectInfo).
+func writeFakeMakemkvRaw(t *testing.T, body string) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "fake-makemkvcon")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
 }
 
 // L3: timeout AFTER the version banner (MSG:1005) printed still means the
@@ -536,7 +553,10 @@ func TestProbeTimeoutAfterBannerAvailable(t *testing.T) {
 	t.Cleanup(func() { probeTimeout = origTO })
 	probeTimeout = 300 * time.Millisecond
 
-	script := writeFakeMakemkv(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'
+	// Raw fake: the probe's disc:9999 run must itself print the banner and
+	// hang, so the timeout-with-banner path is exercised, not short-circuited
+	// by writeFakeMakemkv's instant preamble answer.
+	script := writeFakeMakemkvRaw(t, `echo 'MSG:1005,0,0,"MakeMKV v2.0.0 by www.makemkv.com"'
 echo 'MSG:5010,0,0,"Opening disc"'
 exec sleep 10`)
 	m, _, _ := NewMakeMKV([]string{script})
@@ -881,7 +901,9 @@ func TestProbeFailureLogLevelAfterVersionSeen(t *testing.T) {
 
 	// A failing binary whose own error text names the problem: the WARN
 	// must carry that line as the output head, not just "probe failed".
-	script := writeFakeMakemkv(t, "echo 'error: APP must be specified'; exit 3")
+	// Raw fake: the probe's own disc:9999 run must fail too, and
+	// writeFakeMakemkv's preamble would answer it with the banner instead.
+	script := writeFakeMakemkvRaw(t, "echo 'error: APP must be specified'; exit 3")
 
 	// First: never-seen version → the failure must WARN.
 	syscall.Dup2(int(tmp.Fd()), syscall.Stderr)
