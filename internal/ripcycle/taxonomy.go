@@ -20,6 +20,7 @@ const (
 	KindBadRequest   ErrorKind = "bad_request"   // the command's own validation refused the request (ADR-0009)
 	KindCollision    ErrorKind = "collision"     // destination file(s) exist; Paths carries them
 	KindFillLimit    ErrorKind = "fill_limit"    // a fill-limit check refused the move
+	KindUnavailable  ErrorKind = "unavailable"   // no MakeMKV backend, or its probe failed
 	KindInternal     ErrorKind = "internal"      // anything else
 )
 
@@ -85,6 +86,9 @@ func classify(err error) error {
 	case errors.Is(err, ErrNoSuggestion),
 		errors.Is(err, accept.ErrNoNamingSuggestion):
 		return &Error{Kind: KindNoSuggestion, Err: err}
+
+	case errors.Is(err, ErrRipperUnavailable):
+		return &Error{Kind: KindUnavailable, Err: err}
 	}
 
 	var ce move.CollisionError

@@ -70,7 +70,10 @@ type Server struct {
 
 	store   *config.Store // owns the settings spec (ADR-0004)
 	scanner *drive.Scanner
-	ripper  rip.Ripper
+	// ripper hands out the current MakeMKV backend; live-settings seeding
+	// reads it per push, and the status endpoint reads the version. The
+	// availability fact itself is classified by the Cycle (one home).
+	ripper  func() rip.Ripper
 	namer   *naming.Chain
 	sseMgr  *sse.Manager
 	metrics *metrics.Metrics
@@ -90,7 +93,7 @@ func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.
 	s := &Server{
 		store:   config.NewStore(cfg, cfgPath, realCheckDirWritable),
 		scanner: scanner,
-		ripper:  ripper,
+		ripper:  func() rip.Ripper { return ripper },
 		namer:   namer,
 		sseMgr:  sseMgr,
 		metrics: m,
@@ -100,7 +103,9 @@ func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.
 	// The live-settings registry seeds the current values onto the push-style
 	// consumers (namer, ripper) once — construction-time seeding lives here,
 	// not in main (ADR-0004: config reports, consumers apply).
-	s.live = newLiveSettings(s.store.Config, namer, func() rip.Ripper { return s.ripper })
+	// The closure reads the field per push, so a test (or a future
+	// hot-swap) can replace the accessor after construction.
+	s.live = newLiveSettings(s.store.Config, namer, func() rip.Ripper { return s.ripper() })
 	s.cycle = ripcycle.New(ripcycle.Deps{
 		Cfg:      s.ripSnapshot,
 		Scanner:  scanner,
@@ -274,11 +279,6 @@ func (s *Server) handleDrives(w http.ResponseWriter, r *http.Request) {
 
 // handleStartRip starts a rip on the given drive.
 func (s *Server) handleStartRip(w http.ResponseWriter, r *http.Request) {
-	if s.ripper == nil || !s.ripper.IsAvailable() {
-		http.Error(w, "MakeMKV not installed", http.StatusServiceUnavailable)
-		return
-	}
-
 	drivePath, ok := s.resolveDrive(w, r)
 	if !ok {
 		return
@@ -445,11 +445,6 @@ func (s *Server) handleCancelRip(w http.ResponseWriter, r *http.Request) {
 
 // handleEject ejects the disc from the given drive.
 func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
-	if s.ripper == nil || !s.ripper.IsAvailable() {
-		http.Error(w, "MakeMKV not installed", http.StatusServiceUnavailable)
-		return
-	}
-
 	drivePath, ok := s.resolveDrive(w, r)
 	if !ok {
 		return
@@ -462,14 +457,9 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 
 // handleRetract closes the tray the last Eject on this drive opened
 // (GLOSSARY.md: Retract (a tray)). The cycle refuses a drive with no
-// outstanding eject of ours (409); a MakeMKV-less server offers no
-// retract either, mirroring eject.
+// outstanding eject of ours (409); a MakeMKV-less server answers 503 at
+// the Apply seam, mirroring eject.
 func (s *Server) handleRetract(w http.ResponseWriter, r *http.Request) {
-	if s.ripper == nil || !s.ripper.IsAvailable() {
-		http.Error(w, "MakeMKV not installed", http.StatusServiceUnavailable)
-		return
-	}
-
 	drivePath, ok := s.resolveDrive(w, r)
 	if !ok {
 		return
@@ -718,14 +708,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 // statusBody builds the status payload; shared by handleStatus and the
 // composite /api/view response.
 func (s *Server) statusBody() statusResponse {
-	avail := s.ripper != nil && s.ripper.IsAvailable()
+	avail := s.cycle.Available()
 	resp := statusResponse{MakemkvAvailable: avail, AssetsHash: s.assetsHash()}
 	resp.Version = version.Version
 	if cmd := s.cfg().MakemkvCommand; len(cmd) > 0 {
 		resp.MakemkvBackend = strings.Join(cmd, " ")
 	}
 	if avail {
-		resp.MakemkvVersion = s.ripper.Version()
+		resp.MakemkvVersion = s.ripper().Version()
 	}
 	return resp
 }

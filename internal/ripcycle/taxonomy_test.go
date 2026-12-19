@@ -1,14 +1,54 @@
 package ripcycle
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
 
 	"riply/internal/accept"
 	"riply/internal/move"
+	"riply/internal/rip"
 	rs "riply/internal/ripressession"
 )
+
+// unavailableRipper always reports unavailable (missing MakeMKV); the
+// base covers the rest of the interface, which the guard never reaches.
+type unavailableRipper struct{ baseRipper }
+
+// Rip satisfies the interface; the availability guard refuses the command
+// before any verb runs, so the channel is never consumed.
+func (unavailableRipper) Rip(context.Context, string, string, int64) <-chan rip.Event {
+	ch := make(chan rip.Event)
+	close(ch)
+	return ch
+}
+
+func (unavailableRipper) IsAvailable() bool { return false }
+
+// TestApplyUnavailableRipper pins availability crossing the command
+// seam once: the three backend-touching verbs classify an unavailable
+// MakeMKV at Apply, with nil and with a failed probe.
+func TestApplyUnavailableRipper(t *testing.T) {
+	for _, kind := range []struct {
+		name   string
+		ripper rip.Ripper
+	}{
+		{"nil ripper", nil},
+		{"unavailable ripper", &unavailableRipper{}},
+	} {
+		t.Run(kind.name, func(t *testing.T) {
+			cyc := newTestCycle(t, kind.ripper)
+			for _, cmd := range []Command{StartRip{DrivePath: "/dev/sr0"}, Eject{DrivePath: "/dev/sr0"}, Retract{DrivePath: "/dev/sr0"}} {
+				_, err := cyc.cycle.Apply(t.Context(), cmd)
+				te, ok := err.(*Error)
+				if !ok || te.Kind != KindUnavailable {
+					t.Fatalf("Apply(%T) = %v, want KindUnavailable", cmd, err)
+				}
+			}
+		})
+	}
+}
 
 // TestClassifyTaxonomy pins the closed error taxonomy at the command seam
 // (ADR-0007): every underlying sentinel classifies to its Kind wrapped and
@@ -43,6 +83,7 @@ func TestClassifyTaxonomy(t *testing.T) {
 			KindCollision, []string{"/lib/a.mkv", "/lib/b.mkv"},
 		},
 		{"fill limit", accept.FillLimitError{Err: errors.New("disk full")}, KindFillLimit, nil},
+		{"makemkv unavailable", ErrRipperUnavailable, KindUnavailable, nil},
 		{"internal failure", errors.New("boom"), KindInternal, nil},
 	}
 	for _, tc := range cases {

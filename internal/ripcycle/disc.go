@@ -113,7 +113,7 @@ func (c *Cycle) maybeStartAutoRip(drivePath, discName string) {
 		logger.Debug("Autorip skipped: drive not armed", "drive", drivePath)
 		return
 	}
-	if c.ripper == nil || !c.ripper.IsAvailable() {
+	if !c.ripperAvailable() {
 		logger.Debug("Autorip skipped: MakeMKV unavailable", "drive", drivePath)
 		return
 	}
