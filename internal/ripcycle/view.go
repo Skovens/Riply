@@ -77,6 +77,27 @@ func titleAction(row rs.Snapshot, t *rs.Title) string {
 	return "none"
 }
 
+// driveAction decides one drive card's slot-one primary action: the
+// transcription of the old renderer branch chain (Abort = cancel the busy
+// rip / disarm the armed idle drive; armed = the auto-rip gate set by a
+// manual rip AND the drive's Autorip plan), the same pattern as ripAction
+// and titleAction. Armed wins over the complete state — the armed card's
+// answer to "start or stop" is always Abort. "none" prints the disabled
+// placeholder; the placeholder's copy (Loading…/Rip) stays renderer-side.
+func driveAction(a *ActiveRip, armed bool, state drive.State) string {
+	switch {
+	case armed && a != nil && (a.State == string(rs.StateRipping) || a.State == string(rs.StateQueued)):
+		return "cancel_rip"
+	case armed:
+		return "disarm"
+	case state == drive.StateReady:
+		return "start"
+	case state == drive.StateComplete:
+		return "complete"
+	}
+	return "none"
+}
+
 // titlesHaveProviderMatch reports whether every title carries a provider
 // match — the rule the renderer's allHaveTMDB misnamed: a manual name is
 // a match without a provider, and its titles accept through their own
@@ -212,6 +233,10 @@ type DriveRow struct {
 	DiscInfo          *DiscInfo       `json:"disc_info,omitempty"`          // the card's title line, decided here
 	ShowNeedsInput    bool            `json:"show_needs_input,omitempty"`   // naming tried, nothing derivable, no input affordance
 	AutoripArmed      bool            `json:"autorip_armed,omitempty"`      // the auto-rip gate set by a manual rip (GLOSSARY.md: Armed (auto-rip))
+	// Primary is the card's slot-one verb (GLOSSARY.md: Disc-info
+	// disposition's sibling, driveAction): what the fixed action slot
+	// prints, decided once here — the renderer prints it, never re-derives.
+	Primary string `json:"primary"` // cancel_rip | disarm | start | complete | none
 }
 
 // DiscInfo is the drive card's title line: one display decision made once in
@@ -406,6 +431,12 @@ func (c *Cycle) View(ctx context.Context) View {
 
 	out := make([]DriveRow, len(drives))
 	for i, d := range drives {
+		// The slot-one primary action, stamped beside the other dispositions:
+		// armed is the gate AND the drive's Autorip plan (the renderer's old
+		// `autorip_armed && autorip_enabled`), the busy rip is the Active
+		// (rip) link the row already carries.
+		armed := c.armedFor(d.Path)
+
 		resp := DriveRow{
 			Drive:             d,
 			ActiveRip:         active[d.Path],
@@ -417,7 +448,8 @@ func (c *Cycle) View(ctx context.Context) View {
 			Poster:            canon[i].Poster,
 			AcceptedName:      accepts[i].Title,
 			AcceptedYear:      accepts[i].Year,
-			AutoripArmed:      c.armedFor(d.Path),
+			AutoripArmed:      armed,
+			Primary:           driveAction(active[d.Path], armed && d.AutoRipEnabled, d.State),
 		}
 
 		// The card's title line, decided once: kind, display strings, action.

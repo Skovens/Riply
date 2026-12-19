@@ -27,8 +27,6 @@ function driveCard(st, d, index) {
   const stateClass = `state-${esc(d.state)}`;
   const isLoading = d.state === 'loading';
   const stateLabel = esc(isLoading ? 'loading disc' : d.state.replace('_', ' '));
-  const isReady = d.state === 'ready';
-  const isComplete = d.state === 'complete';
   const isRipping = d.state === 'ripping';
   const activeRip = d.active_rip || null;
   const act = d.activity || null; // MakeMKV activity (ADR-0026), server-declared
@@ -137,21 +135,32 @@ function driveCard(st, d, index) {
   // eject/retract always in slot two — the buttons never move when the
   // state changes (both slots are always present; an N/A slot is empty
   // reserved space, the placeholders keep their state-communicating copy).
-  // Slot one always answers "start or stop": Rip is present in every state
-  // (grey unless the disc is ready), and Abort replaces it whenever the
-  // drive is armed (GLOSSARY.md: Armed (auto-rip)) — while a rip runs it
-  // cancels that rip, idle it just disarms the auto cycle.
-  const armed = d.autorip_armed && d.autorip_enabled;
-  const ripRunning = activeRip && (activeRip.state === 'ripping' || activeRip.state === 'queued');
-  const primaryAction = armed
-    ? ripRunning
-      ? `<button class="btn btn-warning" data-cmd="rip.cancel" data-rip="${activeRip.id}" ${busy(st, 'rip.cancel', { rip: activeRip.id }) ? 'disabled' : ''}>Abort</button>`
-      : `<button class="btn btn-warning" data-cmd="drive.disarm" data-drive-index="${index}" ${busy(st, 'drive.disarm', { driveIndex: index }) ? 'disabled' : ''}>Abort</button>`
-    : isReady
-    ? `<button class="btn btn-primary" data-cmd="drive.start" data-drive-index="${index}" ${busy(st, 'drive.start', { driveIndex: index }) ? 'disabled' : ''}>Rip</button>`
-    : isComplete
-    ? `<button class="btn btn-secondary" disabled>Complete</button>`
-    : `<button class="btn btn-secondary" disabled>${isLoading ? 'Loading...' : 'Rip'}</button>`;
+  // Slot one prints the View's stamped verb (the driveAction disposition,
+  // the same read projection as the Disc-info line): cancel_rip aborts the
+  // busy rip, disarm aborts the armed idle drive, start offers Rip, and
+  // none keeps the disabled placeholder whose copy is this renderer's
+  // (Loading... while the disc reads, the grey Rip everywhere else —
+  // Armed (auto-rip) took the Abort branch server-side).
+  let primaryAction;
+  switch (d.primary) {
+    case 'cancel_rip':
+      primaryAction = `<button class="btn btn-warning" data-cmd="rip.cancel" data-rip="${activeRip.id}" ${busy(st, 'rip.cancel', { rip: activeRip.id }) ? 'disabled' : ''}>Abort</button>`;
+      break;
+    case 'disarm':
+      primaryAction = `<button class="btn btn-warning" data-cmd="drive.disarm" data-drive-index="${index}" ${busy(st, 'drive.disarm', { driveIndex: index }) ? 'disabled' : ''}>Abort</button>`;
+      break;
+    case 'start':
+      primaryAction = `<button class="btn btn-primary" data-cmd="drive.start" data-drive-index="${index}" ${busy(st, 'drive.start', { driveIndex: index }) ? 'disabled' : ''}>Rip</button>`;
+      break;
+    case 'complete':
+      primaryAction = `<button class="btn btn-secondary" disabled>Complete</button>`;
+      break;
+    default:
+      primaryAction = `<button class="btn btn-secondary" disabled>${isLoading ? 'Loading...' : 'Rip'}</button>`;
+  }
+  // The armed hue is the card-state the stamped verb already encodes: an
+  // armed card's slot-one is always cancel-or-disarm.
+  const armed = d.primary === 'cancel_rip' || d.primary === 'disarm';
   // Slot two: the eject toggle. After one of our ejects the tray is out and
   // the same button retracts it; the flip back to Eject rides the command
   // refetch or the disc's return (GLOSSARY.md: Retract (a tray)).

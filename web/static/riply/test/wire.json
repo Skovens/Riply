@@ -141,7 +141,8 @@
           "action": "undo_accept",
           "poster": "http://p/1.jpg"
         },
-        "autorip_armed": true
+        "autorip_armed": true,
+        "primary": "cancel_rip"
       }
     ],
     "rips": [

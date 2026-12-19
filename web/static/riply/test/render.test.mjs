@@ -11,7 +11,7 @@ const base = { progress: {}, transfers: {}, inFlight: {} };
 const drive = (over = {}) => ({
   path: '/dev/sr0', name: 'BD-RE', state: 'ready', has_disc: true,
   disc_name: 'MOVIE', auto_naming_enabled: true, auto_sequence_enabled: true,
-  autorip_enabled: false, ...over,
+  autorip_enabled: false, primary: 'start', ...over,
 });
 
 // The manual-name escape (ADR-0024's reserved one): the modal offers the
@@ -97,10 +97,10 @@ test('drive card slots and rows stay in place across states', () => {
     return m ? m[1] : '';
   };
 
-  const empty = renderDrives({ ...base, drives: [drive({ state: 'no_disc', has_disc: false })] });
+  const empty = renderDrives({ ...base, drives: [drive({ state: 'no_disc', has_disc: false, primary: 'none' })] });
   const ripping = renderDrives({
     ...base,
-    drives: [drive({ state: 'ripping', active_rip: { id: 7, state: 'ripping' }, autorip_armed: true, autorip_enabled: true })],
+    drives: [drive({ state: 'ripping', active_rip: { id: 7, state: 'ripping' }, primary: 'cancel_rip' })],
     progress: { '/dev/sr0': { rip_phase: 'saving', percent: 40, speed_mbps: 6, total_bytes: 1000, estimated_total: 2000, title_index: 1, title_total: 2, phase_started: 0 } },
   });
 
@@ -122,36 +122,34 @@ test('drive card slots and rows stay in place across states', () => {
   assert.ok(ripping.includes('drive-card armed'), 'armed ripping card carries the green-hue class');
 });
 
-// Abort is present whenever the drive is armed, running rip or idle; the
-// running case cancels the rip, the idle case disarms.
-test('armed card shows Abort in both idle and ripping states', () => {
+// Abort is present whenever the stamped verb says so: the armed idle drive
+// disarms, the armed drive with a running rip cancels it.
+test('stamped primary shows Abort in both idle and ripping states', () => {
   const idle = renderDrives({
     ...base,
-    drives: [drive({ state: 'no_disc', has_disc: false, autorip_armed: true, autorip_enabled: true })],
+    drives: [drive({ state: 'no_disc', has_disc: false, primary: 'disarm' })],
   });
   const ripping = renderDrives({
     ...base,
-    drives: [drive({ state: 'ripping', active_rip: { id: 7, state: 'ripping' }, autorip_armed: true, autorip_enabled: true })],
+    drives: [drive({ state: 'ripping', active_rip: { id: 7, state: 'ripping' }, primary: 'cancel_rip' })],
   });
-  assert.ok(idle.includes('data-cmd="drive.disarm"'), 'idle armed → disarm Abort');
+  assert.ok(idle.includes('data-cmd="drive.disarm"'), 'disarm verb → disarm Abort');
   assert.ok(idle.includes('>Abort</button>'), 'idle armed shows Abort, not grey Rip');
   assert.ok(!idle.includes('drive.start'), 'armed card never offers Rip');
-  assert.ok(ripping.includes('data-cmd="rip.cancel"'), 'ripping armed → rip.cancel Abort');
+  assert.ok(ripping.includes('data-cmd="rip.cancel"'), 'cancel_rip verb → rip.cancel Abort');
 });
 
-// Armed needs both the gate and the Autorip plan; neither alone shows it.
-test('armed hue requires gate and plan', () => {
-  const gateOnly = renderDrives({
+// The armed hue is the card-state the stamped verb encodes; any other verb
+// renders the plain card.
+test('armed hue rides the stamped verb', () => {
+  const card = (primary) => renderDrives({
     ...base,
-    drives: [drive({ state: 'no_disc', has_disc: false, autorip_armed: true })],
+    drives: [drive({ state: 'no_disc', has_disc: false, primary })],
   });
-  const planOnly = renderDrives({
-    ...base,
-    drives: [drive({ state: 'no_disc', has_disc: false, autorip_enabled: true })],
-  });
-  assert.ok(!gateOnly.includes('drive-card armed'), 'gate without plan is not armed');
-  assert.ok(!planOnly.includes('drive-card armed'), 'plan without gate is not armed');
-  assert.ok(!gateOnly.includes('drive.disarm'), 'gate without plan offers no Abort');
+  assert.ok(!card('none').includes('drive-card armed'), 'no verb is not armed');
+  assert.ok(!card('start').includes('drive-card armed'), 'start is not armed');
+  assert.ok(!card('none').includes('Abort'), 'no verb offers no Abort');
+  assert.ok(card('disarm').includes('drive-card armed'), 'disarm hue carries the armed class');
 });
 
 test('queued accept renders the rip-level Undo on the drive card', () => {
