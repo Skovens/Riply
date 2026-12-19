@@ -283,11 +283,7 @@ function ripRow(st, r) {
 
   let titlesHtml = '';
   if (hasTitles) {
-    const allAccepted = r.titles.every(t => t.state === 'accepted');
-    const anyPending = r.titles.some(t => t.state === 'pending');
-    const anyAccepting = r.titles.some(t => t.state === 'accepting');
-
-    titlesHtml = r.titles.map((t, ti) => titleRow(st, r, t, ti, { allAccepted, anyPending, anyAccepting })).join('');
+    titlesHtml = r.titles.map((t, ti) => titleRow(st, r, t, ti)).join('');
   }
 
   // The row's one affordance is the server's disposition (the View's
@@ -354,9 +350,11 @@ function ripRow(st, r) {
   `;
 }
 
-function titleRow(st, r, t, ti, { allAccepted, anyPending, anyAccepting }) {
+// The title row's one affordance is the server's stamped action (the
+// View's titleAction): the renderer prints it and never re-derives it —
+// the old branch chain (allAccepted/anyPending/anyAccepting) is deleted.
+function titleRow(st, r, t, ti) {
   const isAccepted = t.state === 'accepted';
-  const isPending = t.state === 'pending';
   const isAccepting = t.state === 'accepting';
   const isError = t.state === 'error';
 
@@ -368,19 +366,24 @@ function titleRow(st, r, t, ti, { allAccepted, anyPending, anyAccepting }) {
   const pathDisplay = t.proposed_destination ? `<div class="title-path">→ ${esc(t.proposed_destination)}</div>` : '';
   const pathAfter = t.destination ? `<div class="title-path">✓ ${esc(t.destination)}</div>` : '';
 
-  const isCollision = !!t.collision;
-  let acceptBtn = '';
-  if (isPending && !isCollision && anyPending && !allAccepted) {
-    acceptBtn = `<button class="btn btn-success btn-small" data-cmd="rip.acceptTitle" data-rip="${r.id}" data-title-index="${ti}" ${anyAccepting ? 'disabled' : ''}>Accept</button>`;
-  }
-  // A parked Collision hold renders its Override question on the colliding
-  // title's row; resolveCollision answers it for the rip.
-  const collisionHtml = isCollision ? `
+  // The accept button's disable is the server-stamped accepting fact: a
+  // title accept in flight holds every other pending title's button.
+  let affordance = '';
+  switch (t.action) {
+    case 'accept':
+      affordance = `<button class="btn btn-success btn-small" data-cmd="rip.acceptTitle" data-rip="${r.id}" data-title-index="${ti}" ${t.accepting ? 'disabled' : ''}>Accept</button>`;
+      break;
+    case 'collision':
+      // A parked Collision hold renders its Override question on the
+      // colliding title's row; resolveCollision answers it for the rip.
+      affordance = `
     <div class="collision-question">
       <div class="collision-q">Already in the library — override?</div>
       <button class="btn btn-warning btn-small" data-cmd="rip.resolveCollision" data-rip="${r.id}" data-override="true">Override &amp; accept</button>
       <button class="btn btn-small" data-cmd="rip.resolveCollision" data-rip="${r.id}" data-override="false">Don't accept</button>
-    </div>` : '';
+    </div>`;
+      break;
+  }
 
   return `
     <div class="title-item ${isError ? 'title-error' : ''}">
@@ -389,8 +392,7 @@ function titleRow(st, r, t, ti, { allAccepted, anyPending, anyAccepting }) {
       ${pathDisplay}
       ${pathAfter}
       ${isError ? `<span class="title-error-msg">${esc(t.error)}</span>` : ''}
-      ${collisionHtml}
-      ${acceptBtn}
+      ${affordance}
     </div>
   `;
 }

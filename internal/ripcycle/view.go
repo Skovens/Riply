@@ -59,6 +59,24 @@ func ripAction(row rs.Snapshot) string {
 	return "none"
 }
 
+// titleAction decides one title row's disposition: the transcription of
+// the old renderer branch chain (the accept button's guard plus the
+// Collision hold's row question), the same pattern as ripAction. The
+// disable for the accept button is a separate stamped fact (Accepting),
+// derived from titlesAccepting — one decision, server-side. "none"
+// prints nothing.
+func titleAction(row rs.Snapshot, t *rs.Title) string {
+	// A parked Collision hold's Override question prints on the held
+	// title's row; resolveCollision answers it for the rip.
+	if t.Collision {
+		return "collision"
+	}
+	if t.State == "pending" && anyPendingTitle(row.Titles) && !titlesAllAccepted(row.Titles) {
+		return "accept"
+	}
+	return "none"
+}
+
 // titlesHaveProviderMatch reports whether every title carries a provider
 // match — the rule the renderer's allHaveTMDB misnamed: a manual name is
 // a match without a provider, and its titles accept through their own
@@ -87,6 +105,24 @@ func titlesCollided(titles []*rs.Title) bool {
 func anyPendingTitle(titles []*rs.Title) bool {
 	for _, t := range titles {
 		if t.State == "pending" {
+			return true
+		}
+	}
+	return false
+}
+
+func titlesAllAccepted(titles []*rs.Title) bool {
+	for _, t := range titles {
+		if t.State != "accepted" {
+			return false
+		}
+	}
+	return len(titles) > 0
+}
+
+func titlesAccepting(titles []*rs.Title) bool {
+	for _, t := range titles {
+		if t.State == "accepting" {
 			return true
 		}
 	}
@@ -466,6 +502,14 @@ func (c *Cycle) View(ctx context.Context) View {
 		row := rip.Snapshot()
 		if row.State == rs.StateAccepted {
 			continue
+		}
+		// Per-title dispositions ride the same snapshot: every title row
+		// carries its own stamped action (and the accept button's
+		// accepting disable), so the renderer prints and never re-derives.
+		accepting := titlesAccepting(row.Titles)
+		for _, t := range row.Titles {
+			t.Action = titleAction(row, t)
+			t.Accepting = accepting
 		}
 		rips = append(rips, RipRow{Snapshot: row, Action: ripAction(row), SearchSeed: ripSearchSeed(row, lastSeed)})
 	}

@@ -215,7 +215,7 @@ test('the five disposition kinds print their branch', () => {
   assert.ok(empty.includes('No disc'));
 });
 
-test('collision hold renders the Override question on the title row', () => {
+test('collision hold renders the Override question on the stamped title row', () => {
   const html = renderRips({
     ...base,
     rips: [{
@@ -223,7 +223,7 @@ test('collision hold renders the Override question on the title row', () => {
       action: 'none',
       titles: [{
         source_file: 'SHOW_t00.mkv', state: 'pending', is_main_file: true,
-        accepted_name: 'Show', collision: true,
+        accepted_name: 'Show', action: 'collision',
       }],
     }],
   });
@@ -232,6 +232,27 @@ test('collision hold renders the Override question on the title row', () => {
   assert.ok(html.includes('data-override="true"'));
   assert.ok(html.includes('data-override="false"'));
   assert.ok(!html.includes('data-cmd="rip.acceptTitle"'), 'colliding title has no plain accept button');
+});
+
+// The per-title accept affordance is the server's stamped action: the
+// renderer prints it and disables on the stamped accepting fact — it
+// never re-derives the old allAccepted/anyPending/anyAccepting chain.
+test('per-title actions print their branch from the stamp', () => {
+  const rips = [
+    {
+      id: 46, disc_name: 'SHOW', state: 'complete', media_type: 'tv', action: 'accept_all',
+      titles: [
+        { source_file: 't00.mkv', state: 'accepted', is_main_file: true, accepted_name: 'Ep 0', action: 'none' },
+        { source_file: 't01.mkv', state: 'pending', accepted_name: 'Ep 1', action: 'accept', accepting: true },
+        { source_file: 't02.mkv', state: 'error', error: 'no match', accepted_name: 'Ep 2', action: 'none' },
+      ],
+    },
+  ];
+  const html = renderRips({ ...base, rips });
+  const acceptButtons = html.match(/data-cmd="rip.acceptTitle"/g) || [];
+  assert.equal(acceptButtons.length, 1, 'only the pending uncollided title offers accept');
+  assert.ok(/data-title-index="1"[^>]*disabled/.test(html), 'the accepting fact disables the button');
+  assert.ok(!html.includes('collision-question'), 'no collision question without the stamped action');
 });
 
 test('whole-rip collision question lists the colliding files', () => {
@@ -297,7 +318,7 @@ test('accept-title and whole-rip accept buttons carry stable command data', () =
       { id: 44, disc_name: 'MOVIE', state: 'complete', action: 'accept', match: { title: 'Movie', year: 2019 } },
       {
         id: 45, disc_name: 'SHOW', state: 'complete', media_type: 'tv', season_number: 1, action: 'none',
-        titles: [{ source_file: 't00.mkv', state: 'pending', is_main_file: true, accepted_name: 'Ep 1' }],
+        titles: [{ source_file: 't00.mkv', state: 'pending', is_main_file: true, accepted_name: 'Ep 1', action: 'accept' }],
       },
     ],
   });

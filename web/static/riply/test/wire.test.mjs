@@ -87,6 +87,25 @@ test('the rip row carries its disposition: the renderer prints, never re-derives
   assert.ok(!html.includes('data-cmd="rip.accept"'), 'no re-derived accept button');
 });
 
+test('the title row carries its stamped action: the renderer prints, never re-derives', () => {
+  const t = wire.view.rips[0].titles[0];
+  // Server side: the title's action and its accept button's disable are
+  // stamped fields of the wire shape.
+  assert.equal(t.action, 'accept', 'the golden pending title offers accept');
+  assert.equal(t.accepting, true, 'the golden disable fact is stamped');
+  // Frontend side: the renderer prints the stamped action, disabled on
+  // the stamped accepting fact.
+  const st = {
+    drives: [], rips: [wire.view.rips[0]],
+    progress: {}, transfers: {}, inFlight: {},
+    library: { entries: [], series: [], movies: 0, episodes: 0, scanned_at: '' },
+  };
+  const html = renderRips(st);
+  assert.ok(html.includes('data-cmd="rip.acceptTitle"'), 'the stamped action prints');
+  assert.ok(/data-cmd="rip.acceptTitle"[^>]*disabled/.test(html), 'the accepting disable prints');
+  assert.ok(!html.includes('data-cmd="rip.resolveCollision"'), 'no re-derived collision question');
+});
+
 test('the wire search seed feeds the store: no re-derived fallbacks', () => {
   const store = createStore();
   const effects = [];
