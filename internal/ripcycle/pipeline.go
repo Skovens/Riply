@@ -409,82 +409,33 @@ func (c *Cycle) startRip(drivePath string) (Reply, error) {
 	return Started{Rip: session.ID}, nil
 }
 
-// populateTitles builds the per-title list with proposed destinations.
+// populateTitles builds the per-title list with proposed destinations; the
+// inventory itself is move.Titles (one home for the per-title mechanics).
+// The caller names each title: the match's name when one exists, else the
+// file's own — exactly what the old two code paths did.
 func populateTitles(ripDir, moviesDir, tvDir string, match *naming.Result, mediaType string, season, episode int) []*rs.Title {
-	if match == nil {
-		// No naming match — just list files, named after the file itself.
-		return listFilesAsTitles(ripDir, mediaType, season, episode, "", 0, nil)
-	}
-
-	title := match.Title
-	year := match.Year
-
-	previews, err := move.PreviewTitles(ripDir, move.Plan(moviesDir, tvDir, title, year, season, episode))
-	if err != nil {
-		// Fallback: just list files, named after the naming match.
-		return listFilesAsTitles(ripDir, mediaType, season, episode, title, year, match)
+	title, year := "", 0
+	if match != nil {
+		title, year = match.Title, match.Year
 	}
 
 	var titles []*rs.Title
-	for _, p := range previews {
-		titles = append(titles, &rs.Title{
+	for _, p := range move.Titles(ripDir, moviesDir, tvDir, mediaType, title, year, season, episode) {
+		t := &rs.Title{
 			SourceFile:          p.SourceFile,
 			SizeMB:              p.SizeMB,
 			IsMainFile:          p.IsMainFile,
-			AcceptedName:        title,
-			Year:                year,
-			Match:               match,
 			ProposedDestination: p.ProposedDestination,
 			TvSeason:            p.TvSeason,
 			TvEpisode:           p.TvEpisode,
 			State:               "pending",
-		})
-	}
-
-	return titles
-}
-
-// listFilesAsTitles lists the MKVs in ripDir as pending titles. acceptedName/
-// year/tmdb come from a naming match when one exists; without one each title is
-// named after its own file.
-func listFilesAsTitles(ripDir, mediaType string, season, episode int, acceptedName string, year int, match *naming.Result) []*rs.Title {
-	var titles []*rs.Title
-	files, err := move.FindMKVs(ripDir)
-	if err != nil || len(files) == 0 {
-		return titles
-	}
-	biggest, err := move.BiggestFile(files)
-	if err != nil {
-		biggest = files[0]
-	}
-	for i, f := range files {
-		info, err := os.Stat(f)
-		if err != nil {
-			continue
 		}
-		sizeMB := float64(info.Size()) / 1024 / 1024
-		base := filepath.Base(f)
-		isMain := f == biggest && mediaType == "movie"
-		tvSeason, tvEpisode := 0, 0
-		if season > 0 {
-			tvSeason = season
-			tvEpisode = episode + i
+		if match != nil {
+			t.AcceptedName, t.Year, t.Match = match.Title, match.Year, match
+		} else {
+			t.AcceptedName = p.SourceFile
 		}
-		name := base
-		if acceptedName != "" {
-			name = acceptedName
-		}
-		titles = append(titles, &rs.Title{
-			SourceFile:   base,
-			SizeMB:       sizeMB,
-			IsMainFile:   isMain,
-			AcceptedName: name,
-			Year:         year,
-			Match:        match,
-			State:        "pending",
-			TvSeason:     tvSeason,
-			TvEpisode:    tvEpisode,
-		})
+		titles = append(titles, t)
 	}
 	return titles
 }
