@@ -41,11 +41,14 @@ export function createStore() {
     seq: { main: 0, library: 0, config: 0, status: 0, search: 0, paths: 0, browse: 0 },
   };
 
-  // commit applies one mutation step and notifies with (state, effects)
+  // commit applies one mutation step and notifies with (state, effects);
+  // the mutator's return value is passed through (an async intent hands
+  // its continuation promise back to dispatchIntent — see there).
   function commit(mutate) {
     const effects = [];
-    mutate(effects);
+    const out = mutate(effects);
     for (const fn of listeners) fn(s, effects);
+    return out;
   }
 
   function toast(effects, message, level = 'info') {
@@ -268,14 +271,20 @@ export function createStore() {
       return result ? result.promise : Promise.resolve(null);
     },
 
-    // intents that mutate pure UI state without touching the wire: the
-    // catalog owns which names they are and what they mutate (INTENTS rows);
-    // the store supplies the commit and the effects pump.
-    dispatchIntent(name, args = {}) {
+    // intents: the catalog (INTENTS rows) owns which names exist and what
+    // they mutate; the store supplies the commit and the effects pump.
+    // Pure-UI rows run synchronously through one commit. A row that only
+    // re-dispatches wire commands (rip.acceptAllTitles) awaits those
+    // dispatches — each one commits its own effects — so it returns a
+    // promise instead of using the caller's effects list after its first
+    // await; the store passes its own dispatch as a 4th argument and
+    // resolves the dispatch once the loop is done.
+    async dispatchIntent(name, args = {}) {
       const intent = INTENTS[name];
       if (!intent) throw new Error(`unknown command: ${name}`);
-      commit((effects) => intent(s, args, effects));
-      return Promise.resolve(null);
+      const done = commit((effects) => intent(s, args, effects, (n, a) => this.dispatch(n, a)));
+      if (done) return await done;
+      return null;
     },
 
     commandResult(key, ok, resultOrErr) {

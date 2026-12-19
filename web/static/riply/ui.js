@@ -261,25 +261,6 @@ export function mountUI(root, store) {
   }
 
   async function runCommand(el, args, name) {
-    if (name === 'rip.acceptAllTitles') {
-      // Sequential per-title accept: the whole-rip accept-all is a loop over
-      // the rip's pending titles; stop at the first failure (as today).
-      const st = store.state();
-      const ripId = args.rip ?? args.ripId;
-      const rip = st.rips.find(r => r.id === ripId);
-      if (!rip?.titles) return;
-      for (let i = 0; i < rip.titles.length; i++) {
-        if (rip.titles[i].state !== 'pending') continue;
-        try {
-          await store.dispatch('rip.acceptTitle', { ripId, titleIndex: i });
-        } catch (_) {
-          // the store already classified and toasted the failure
-          // (collision or not); the loop just stops
-          break;
-        }
-      }
-      return;
-    }
     try {
       await store.dispatch(name, args);
     } catch (_) {
