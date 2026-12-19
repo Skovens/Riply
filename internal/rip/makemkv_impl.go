@@ -131,7 +131,9 @@ func (r *discResolver) collectInfo(ctx context.Context, timeout time.Duration, a
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	return drainProc(ctx, r.proc, backendArgv(r.command, args))
+	out, derr := drainProc(ctx, r.proc, backendArgv(r.command, args))
+	logger.Debug("collectInfo drain", "args", strings.Join(args, " "), "err", derr, "lines", strings.Count(out, "\n"))
+	return out, derr
 }
 
 // drainProc runs one makemkvcon invocation to completion and returns the
@@ -152,6 +154,14 @@ func drainProc(ctx context.Context, r runner, args []string) (string, error) {
 		case procDone:
 			runErr = e.err
 		}
+	}
+	// A context deadline surfaces only as the killed process's exit status
+	// (exec reports "signal: killed", not context.DeadlineExceeded). When
+	// the deadline fired after output was collected, report the context
+	// error so callers can distinguish "timed out mid-run" from a genuine
+	// exit failure — and still see the collected output.
+	if ctx.Err() != nil && runErr != nil {
+		runErr = ctx.Err()
 	}
 	return out.String(), runErr
 }
@@ -212,26 +222,35 @@ func (m *makeMKV) minTitleLength() int {
 	return m.minTitleLenSec
 }
 
-// probe runs makemkvcon -r info disc:0 under a 3s timeout and reports what
-// it saw. The old heuristic counted a timeout as "available" — that marks a
+// probe runs makemkvcon -r info disc:9999 under a 3s timeout and reports
+// what it saw. The old heuristic counted a timeout as "available" — that marks a
 // hanging or wedged binary usable and, paired with one-shot checking at
 // startup, kept Riply disabled until restart whenever MakeMKV was installed
 // or removed after launch. A timeout now means unavailable unless the
 // version banner (MSG:1005) had already been printed.
 func (m *makeMKV) probe() (available bool, version string, output string) {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	// The probe is an info-class invocation: it goes through collectInfo
+	// like every other one (ADR-0018). It only greps the MSG:1005 version
+	// banner, and `info disc:9999` prints that banner first and opens no
+	// disc (verified on hardware, v1.18.3, ~1.7 s). Serialising it retired
+	// the last unserialized info/mkv cross-run: the old disc:0 probe raced
+	// a running rip on the same drive the rip was reading. The 3 s budget
+	// starts after the infoMu wait, per the fixed wait-consumes-budget bug.
+	run := m.resolver.act.Start(ProbeActivityDrive, DetailAskingMakeMKV)
+	defer m.resolver.act.End(run)
+	// collectInfo builds the timeout context itself (budget starts after
+	// the infoMu wait), so the deadline shows up only in drainProc's
+	// process exit status: a killed wait is the timeout's only signal.
+	pctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-
-	// Plain collect, not collectInfo: the probe only greps the MSG:1005
-	// version banner, so the MakeMKV single-instance cross-read (ADR-0018)
-	// cannot corrupt its verdict — and serialising it would make every
-	// IsAvailable caller (api handlers) block behind a 120s disc-info scan.
-	s, err := drainProc(ctx, m.proc, backendArgv(m.command, []string{"-r", "info", "disc:0"}))
+	s, err := m.resolver.collectInfo(pctx, probeTimeout,
+		[]string{"-r", "info", "disc:9999"}, run)
+	logger.Debug("probe drain returned", "err", err, "banner", strings.Contains(s, "MSG:1005"), "head", outputHead(s))
+	if err != nil && err == context.DeadlineExceeded && strings.Contains(s, "MSG:1005") {
+		// Timed out, but the banner proves the binary exists.
+		return true, extractVersion(s), s
+	}
 	if err != nil {
-		if ctx.Err() != nil && strings.Contains(s, "MSG:1005") {
-			// Timed out, but the banner proves the binary exists.
-			return true, extractVersion(s), s
-		}
 		return false, "", s
 	}
 	return true, extractVersion(s), s
