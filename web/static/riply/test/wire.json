@@ -192,6 +192,7 @@
             "state": "pending"
           }
         ],
+        "action": "cancel_transfer",
         "search_seed": {
           "title": "Inception",
           "results": [

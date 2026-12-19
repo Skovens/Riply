@@ -20,7 +20,77 @@ import (
 // bind in rewritten files (PR #151 notes).
 type RipRow struct {
 	rs.Snapshot
+	// Action is the rip row's disposition: what the row's one affordance
+	// is, decided once server-side (ripAction) — the renderer prints it,
+	// never re-derives it.
+	Action     string      `json:"action"`
 	SearchSeed *SearchSeed `json:"search_seed,omitempty"`
+}
+
+// ripAction decides one rip row's disposition: the transcription of the
+// old renderer branch chain, the same pattern as the Disc-info
+// disposition. "none" prints nothing.
+func ripAction(row rs.Snapshot) string {
+	// A running Transfer owns the row: the slot's button cancels it — the
+	// row never grows extra buttons.
+	if row.Transfer != nil {
+		return "cancel_transfer"
+	}
+	switch row.State {
+	case rs.StateComplete:
+		// Whole-rip Collision hold: the row asks the Override question. A
+		// per-title hold keeps its own row (the titles panel's question).
+		if len(row.Collision) > 0 && !titlesCollided(row.Titles) {
+			return "resolve_collision"
+		}
+		if len(row.Titles) == 0 {
+			if row.Match != nil {
+				return "accept"
+			}
+			return "search"
+		}
+		if titlesHaveProviderMatch(row.Titles) && anyPendingTitle(row.Titles) {
+			return "accept_all"
+		}
+	case rs.StateError:
+		// A failed rip re-enters through the search modal.
+		return "search"
+	}
+	return "none"
+}
+
+// titlesHaveProviderMatch reports whether every title carries a provider
+// match — the rule the renderer's allHaveTMDB misnamed: a manual name is
+// a match without a provider, and its titles accept through their own
+// panel rows, not a whole-rip accept-all.
+func titlesHaveProviderMatch(titles []*rs.Title) bool {
+	if len(titles) == 0 {
+		return false
+	}
+	for _, t := range titles {
+		if t.Match == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func titlesCollided(titles []*rs.Title) bool {
+	for _, t := range titles {
+		if t.Collision {
+			return true
+		}
+	}
+	return false
+}
+
+func anyPendingTitle(titles []*rs.Title) bool {
+	for _, t := range titles {
+		if t.State == "pending" {
+			return true
+		}
+	}
+	return false
 }
 
 // SearchMatch is the single pre-selected result a seed can carry: the
@@ -397,7 +467,7 @@ func (c *Cycle) View(ctx context.Context) View {
 		if row.State == rs.StateAccepted {
 			continue
 		}
-		rips = append(rips, RipRow{Snapshot: row, SearchSeed: ripSearchSeed(row, lastSeed)})
+		rips = append(rips, RipRow{Snapshot: row, Action: ripAction(row), SearchSeed: ripSearchSeed(row, lastSeed)})
 	}
 	c.mu.Unlock()
 	sort.Slice(rips, func(i, j int) bool { return rips[i].ID > rips[j].ID })
