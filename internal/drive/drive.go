@@ -42,11 +42,20 @@ type Scanner struct {
 	mu        sync.RWMutex
 	drives    map[string]*Drive
 	insertGen map[string]uint64 // bumped on every DiscInserted; CAS for resolve
+	// ejectedByUs marks drives whose current absence was a Riply eject
+	// (MarkEjected) rather than a physical one: the event loop consults it
+	// so the poller's echo of our own eject does not publish a second
+	// drive_ejected (the mutation site already published one, ADR-0021).
+	ejectedByUs map[string]bool
 }
 
 // New creates a new Scanner.
 func New() *Scanner {
-	return &Scanner{drives: make(map[string]*Drive), insertGen: make(map[string]uint64)}
+	return &Scanner{
+		drives:      make(map[string]*Drive),
+		insertGen:   make(map[string]uint64),
+		ejectedByUs: make(map[string]bool),
+	}
 }
 
 // ApplyEvent updates drive state for one detected event.
@@ -80,6 +89,7 @@ func (s *Scanner) handleEvent(event DiscEvent) {
 	case DiscInserted:
 		if d, exists := s.drives[event.Path]; exists {
 			s.insertGen[event.Path]++
+			delete(s.ejectedByUs, event.Path) // the drive's absence is over; the suppression fact dies with it
 			d.MediaSize = event.MediaSize
 			d.Retractable = false // the tray is closed again; the retract offer ends with the disc's return
 			switch d.State {
@@ -208,8 +218,24 @@ func (s *Scanner) MarkEjected(path string) {
 	defer s.mu.Unlock()
 	if d, ok := s.drives[path]; ok {
 		d.Retractable = true
+		s.ejectedByUs[path] = true
 		logger.Info("Retract offered", "path", path)
 	}
+}
+
+// TakeEjectedByUs reports whether the drive's current absence was a Riply
+// eject (MarkEjected) rather than a physical one, and consumes the fact —
+// returned once, never again. The event loop consults it before publishing
+// drive_ejected: the eject mutation already published eagerly (ADR-0021's
+// mutation-site rule), so the poller's echo must stay silent. The fact also
+// dies with the drive's absence (DiscInserted clears it), so a later
+// physical eject on the same drive publishes normally.
+func (s *Scanner) TakeEjectedByUs(path string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was := s.ejectedByUs[path]
+	delete(s.ejectedByUs, path)
+	return was
 }
 
 // MarkRetracted clears the retract offer after a successful Retract: the

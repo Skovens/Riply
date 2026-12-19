@@ -31,6 +31,20 @@ type Activity struct {
 	Holder string `json:"holder,omitempty"` // waiting only: the holding drive's path
 }
 
+// DriveEjected is the one constructor for the drive_ejected event: the
+// message text and the ADR-0022 view invalidation live here, so the two
+// publish homes (the event loop's physical-eject leg, and the ripcycle
+// eject mutation that publishes eagerly at the mutation site, ADR-0021)
+// cannot drift apart.
+func DriveEjected(path string) Event {
+	return Event{
+		Type:    "drive_ejected",
+		Drive:   path,
+		Message: "Disc ejected",
+		Views:   []string{"main"},
+	}
+}
+
 // AllTypes returns every event type Riply publishes. The frontend wire
 // contract pins this list: a new event type cannot ship without a frontend
 // Display policy decision (see web/static/riply/policy.js). Update this list

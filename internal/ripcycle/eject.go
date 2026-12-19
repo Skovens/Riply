@@ -70,12 +70,12 @@ func (c *Cycle) ejectDrive(ctx context.Context, drivePath string) error {
 	}
 
 	c.scanner.MarkEjected(drivePath)
-	c.sse.Publish(sse.Event{
-		Type:    "drive_ejected",
-		Drive:   drivePath,
-		Message: "Disc ejected",
-		Views:   []string{"main"},
-	})
+	// ADR-0021: the mutation site publishes — eagerly, so the card flips to
+	// no_disc in the same beat. MarkEjected also leaves the scanner's
+	// ejected-by-us fact, which makes the event loop skip the poller's echo
+	// (one drive_ejected per physical eject). Physical ejects publish
+	// through the event loop with the same constructor.
+	c.sse.Publish(sse.DriveEjected(drivePath))
 
 	return nil
 }

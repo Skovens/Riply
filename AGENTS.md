@@ -87,6 +87,7 @@ See `README.md` for the full architecture diagram. Key modules:
 - Event types: `drive_loading`, `drive_ready`, `drive_ejected`, `rip_progress`, `rip_complete`, `rip_failed`, `rip_cancelled`, `rip_accepted`, `rip_duplicate`, `naming_started`, `naming_match`, `naming_failed`, `drive_accepted`, `library_scanned`, `library_scan_failed`, `library_reset`, `shutdown`, `transfer_progress`, `transfer_canceled`, `accept_collision`
 - The `transfer_*` and `accept_collision` events are emitted by the accept coordinator (`internal/accept`); they key on `rip_id`, not drive
 - The `naming_*` events and `rip_duplicate` are emitted by `internal/ripcycle` (`disc.go`)
+- `drive_ejected` has two publish homes — the drive event loop's physical-eject leg and the ripcycle eject mutation (`ejectDrive`) — both via `sse.DriveEjected(path)`; a Riply eject publishes once at the mutation site and the scanner's ejected-by-us fact (`MarkEjected`/`TakeEjectedByUs`) keeps the poller's echo silent
 - Include `Progress` struct with `Title`, `Percent`, `SpeedMBPS` for progress events
 
 ### Drive State Machine (`internal/drive/`)
