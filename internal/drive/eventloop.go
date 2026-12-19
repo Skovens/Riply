@@ -101,12 +101,14 @@ func (l *EventLoop) Run() {
 				go l.resolveDiscName(event.Path)
 			case DiscEjected:
 				l.hooks.Disc(DiscNotice{Kind: NoticeGone, Drive: event.Path})
-				l.sseMgr.Publish(sse.Event{
-					Type:    "drive_ejected",
-					Drive:   event.Path,
-					Message: "Disc ejected",
-					Views:   []string{"main"},
-				})
+				// ADR-0021: the loop is the publisher of the scanner's
+				// disc-fact events — except the echo of a Riply eject, whose
+				// mutation site (ripcycle's ejectDrive) published eagerly and
+				// left an ejected-by-us fact on the scanner. Consuming it here
+				// keeps one drive_ejected per physical eject.
+				if !l.scanner.TakeEjectedByUs(event.Path) {
+					l.sseMgr.Publish(sse.DriveEjected(event.Path))
+				}
 			}
 		}
 	}
