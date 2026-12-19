@@ -36,7 +36,7 @@ import (
 	"riply/internal/move"
 	"riply/internal/naming"
 	"riply/internal/rip"
-	"riply/internal/ripressession"
+	rs "riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
@@ -104,7 +104,7 @@ type Cycle struct {
 	// a provider search, a move, or an eject. The naming-position store
 	// locks itself (positions below).
 	mu                  sync.Mutex
-	rips                map[int]*ripressession.Session
+	rips                map[int]*rs.Session
 	ripCount            int
 	positions           positions         // drivePath → naming position (match + pre-rip accept)
 	lastAutoEjectedDisc map[string]string // drivePath → re-rip guard
@@ -135,7 +135,7 @@ func New(deps Deps) *Cycle {
 		metrics:             deps.Metrics,
 		lib:                 deps.Lib,
 		activity:            deps.Activity,
-		rips:                make(map[int]*ripressession.Session),
+		rips:                make(map[int]*rs.Session),
 		positions:           newPositions(),
 		lastAutoEjectedDisc: make(map[string]string),
 		armed:               make(map[string]bool),
@@ -386,8 +386,48 @@ func (c *Cycle) armedFor(drivePath string) bool {
 	return c.armed[drivePath]
 }
 
+// activeSession returns the session that occupies the drive under the
+// Active (rip) policy: the drive's newest session whose state is ripping,
+// queued, or complete-but-unaccepted (StateComplete counts — the drive is
+// not yet free until the accept lands, ADR-0028). Locking convention: the
+// caller holds c.mu (View's active pass and the command verbs all take it
+// around the scan).
+func (c *Cycle) activeSession(drivePath string) (*rs.Session, bool) {
+	return c.oldestActiveFor(drivePath, func(st rs.State) bool {
+		return st == rs.StateRipping || st == rs.StateQueued || st == rs.StateComplete
+	})
+}
+
+// busySession returns the drive's running-or-queued session — the target
+// for cancels and the "may a new rip start" occupancy check. It drops
+// complete-but-unaccepted: a complete rip is cancelled or accepted through
+// its rip row, not by touching the drive. Same locking convention as
+// activeSession.
+func (c *Cycle) busySession(drivePath string) (*rs.Session, bool) {
+	return c.oldestActiveFor(drivePath, func(st rs.State) bool {
+		return st == rs.StateRipping || st == rs.StateQueued
+	})
+}
+
+// oldestActiveFor is the one scan behind the drive→session link: it walks
+// the registry (c.mu held) and returns the matching session with the
+// lowest rip id. With two sessions on one drive the oldest wins — a queued
+// accept belongs to the earlier rip — so map iteration order is irrelevant.
+func (c *Cycle) oldestActiveFor(drivePath string, want func(rs.State) bool) (*rs.Session, bool) {
+	var best *rs.Session
+	for id, sess := range c.rips {
+		if sess.DrivePath != drivePath || !want(sess.Status()) {
+			continue
+		}
+		if best == nil || id < best.ID {
+			best = sess
+		}
+	}
+	return best, best != nil
+}
+
 // session returns the session with the given id.
-func (c *Cycle) session(id int) (*ripressession.Session, bool) {
+func (c *Cycle) session(id int) (*rs.Session, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	session, ok := c.rips[id]

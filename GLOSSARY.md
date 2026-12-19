@@ -38,7 +38,7 @@ The answer to the collision question: a Transfer whose destination file already 
 
 ## Active (rip)
 
-The rip occupying a drive: state ripping, queued, or complete-but-unaccepted. An accepted rip no longer occupies the drive, so it is never active; neither is an errored or cancelled one. One policy, one home: `View` computes the drive→active-rip link (id, state, and the match's title/year/poster/provider), and nothing downstream re-derives it. Consumers: drive-card rendering, the accept shortcut, search seeding, and the abort/undo buttons. Contrast **Rip cycle** (the whole lifecycle the active rip sits inside) and **Rip session (record)** (the record the link reads).
+The rip occupying a drive: state ripping, queued, or complete-but-unaccepted. An accepted rip no longer occupies the drive, so it is never active; neither is an errored or cancelled one. One policy, one home: `ripcycle.activeSession` owns the drive→session link (oldest when two sessions compete), `View` stamps it into the read projection (id, state, and the match's title/year/poster/provider), and every command routes through it — nothing downstream re-derives it. Consumers: drive-card rendering, the accept shortcut, search seeding, and the abort/undo buttons. Contrast **Rip cycle** (the whole lifecycle the active rip sits inside) and **Rip session (record)** (the record the link reads).
 
 ## Collision hold
 
