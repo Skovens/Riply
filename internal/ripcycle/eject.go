@@ -105,22 +105,57 @@ func (c *Cycle) maybeAutoEject(drivePath, discName string) {
 }
 
 // setName sets a canonical name for a drive, overwriting any auto-named
-// match and clearing a pending drive accept.
-func (c *Cycle) setName(drivePath string, match naming.Result) (Reply, error) {
+// match and clearing a pending drive accept. The request shape validated
+// at the seam (SetName.Validate, ADR-0009); the manual escape normalizes
+// here, not in the transport (ADR-0024): provider "manual", no ext_id,
+// and the typed trailing year splits off the name ("Yakari 3 (1988)"
+// keeps its "3") unless an explicit Year rode along.
+func (c *Cycle) setName(cmd SetName) (Reply, error) {
+	name := cmd.CanonicalName
+	if name == "" {
+		name = cmd.Title
+	}
+	provider, extID := cmd.Provider, cmd.ExtID
+	year := cmd.Year
+	// The escape is the manual name without a full match: a full provider
+	// match picked with manual: true stores unchanged.
+	manualEscape := cmd.Manual && (provider == "" || extID == "")
+	if manualEscape {
+		provider = "manual"
+		// Same split as the manual search: a typed trailing year is
+		// metadata, not title text ("Yakari 3 (1988)" keeps its "3").
+		var splitYear int
+		name, splitYear = naming.ParseQueryYear(name)
+		if year == 0 {
+			year = splitYear
+		}
+	}
+	match := naming.Result{
+		Provider: provider,
+		ExtID:    extID,
+		Title:    name,
+		Year:     year,
+		Poster:   cmd.Poster,
+		IsTV:     cmd.IsTV,
+	}
+	if manualEscape {
+		logger.Info("Manual name set", "drive", cmd.DrivePath, "title", match.Title, "year", match.Year, "is_tv", match.IsTV)
+	}
+
 	// A manual rename overwrites the position and every active session
 	// (the match-adoption seam's renameMatch); it displaces a pending
 	// drive accept on the way.
-	c.renameMatch(drivePath, match)
-	c.positions.ClearAccept(drivePath)
+	c.renameMatch(cmd.DrivePath, match)
+	c.positions.ClearAccept(cmd.DrivePath)
 
 	c.sse.Publish(sse.Event{
 		Type:    "naming_match",
-		Drive:   drivePath,
+		Drive:   cmd.DrivePath,
 		Message: fmt.Sprintf("Name set: %s", match.Title),
 		Views:   []string{"main"},
 	})
-	logger.Info("Manual name set", "drive", drivePath, "name", match.Title)
-	return Done{}, nil
+	logger.Info("Manual name set", "drive", cmd.DrivePath, "name", match.Title)
+	return Accepted{Title: match.Title}, nil
 }
 
 // acceptOutcome is the one home where a coordinator Result becomes a

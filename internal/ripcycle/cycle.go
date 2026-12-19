@@ -209,10 +209,22 @@ type (
 	// one rides CancelRip, which disarms the drive the same way.
 	DisarmRip struct{ DrivePath string }
 	// SetName sets a canonical name for a drive: it wins over the auto-match
-	// and clears a pending drive accept.
+	// and clears a pending drive accept. The request shape — canonical_name
+	// or title, provider+ext_id unless the manual escape — validates at the
+	// seam (Validate, ADR-0009); the escape normalizes in the verb
+	// (ADR-0024: provider "manual", no ext_id, identity-light). The JSON
+	// tags mirror the PUT /api/drives/{index}/name body, which the handler
+	// decodes straight into the command.
 	SetName struct {
-		DrivePath string
-		Match     naming.Result
+		DrivePath     string
+		CanonicalName string `json:"canonical_name"`
+		Title         string `json:"title"`
+		Provider      string `json:"provider"`
+		ExtID         string `json:"ext_id"`
+		Year          int    `json:"year"`
+		Poster        string `json:"poster"`
+		IsTV          bool   `json:"is_tv"`
+		Manual        bool   `json:"manual"`
 	}
 	// AcceptDrive accepts a naming suggestion for a drive before/without a rip.
 	AcceptDrive struct {
@@ -267,16 +279,24 @@ func (ResolveCollision) isCommand() {}
 func (CancelTransfer) isCommand()   {}
 func (ToggleDrivePlan) isCommand()  {}
 
-// Validate carries each command's request rules. Only the accept commands
-// have any (the season/episode bounds the move layer needs); commands
-// without request rules validate to nil — declaring "no rule" explicitly
-// is part of adding a command.
-func (StartRip) Validate() error         { return nil }
-func (CancelRip) Validate() error        { return nil }
-func (DisarmRip) Validate() error        { return nil }
-func (Eject) Validate() error            { return nil }
-func (Retract) Validate() error          { return nil }
-func (SetName) Validate() error          { return nil }
+// Validate carries each command's request rules. The accept commands (the
+// season/episode bounds the move layer needs) and SetName (the request
+// shape, ADR-0009) have any; commands without request rules validate to
+// nil — declaring "no rule" explicitly is part of adding a command.
+func (StartRip) Validate() error  { return nil }
+func (CancelRip) Validate() error { return nil }
+func (DisarmRip) Validate() error { return nil }
+func (Eject) Validate() error     { return nil }
+func (Retract) Validate() error   { return nil }
+func (c SetName) Validate() error {
+	if c.CanonicalName == "" && c.Title == "" {
+		return errors.New("canonical_name or title is required")
+	}
+	if !c.Manual && (c.Provider == "" || c.ExtID == "") {
+		return errors.New("provider and ext_id are required: matches must come from the search")
+	}
+	return nil
+}
 func (c AcceptDrive) Validate() error    { return c.Req.Validate() }
 func (UndoDriveAccept) Validate() error  { return nil }
 func (c Accept) Validate() error         { return c.Req.Validate() }
@@ -304,7 +324,7 @@ type (
 	MovedTitle struct{ Dest string }
 	// Declined: a ResolveCollision override was declined — nothing moved.
 	Declined struct{}
-	// Accepted carries the resolved drive-accept title (AcceptDrive).
+	// Accepted carries the stored name's title (AcceptDrive, SetName).
 	Accepted struct{ Title string }
 	// Done reports a completed cancel / undo / eject / transfer-cancel.
 	Done struct{}
@@ -360,7 +380,7 @@ func (c *Cycle) apply(ctx context.Context, cmd Command) (Reply, error) {
 	case Retract:
 		return c.retract(ctx, cmd.DrivePath)
 	case SetName:
-		return c.setName(cmd.DrivePath, cmd.Match)
+		return c.setName(cmd)
 	case AcceptDrive:
 		return c.acceptDrive(cmd.DrivePath, cmd.Req)
 	case UndoDriveAccept:
