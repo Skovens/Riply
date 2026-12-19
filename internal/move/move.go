@@ -91,14 +91,14 @@ func Move(ripDir string, target Target, opt Options) Outcome {
 	destDir := titleDir(moviesDir, target.Title, target.Year)
 	extrasPath := extrasDir(moviesDir, target.Title, target.Year)
 
-	files, err := FindMKVs(ripDir)
+	files, err := findMKVs(ripDir)
 	if err != nil {
 		return Failed{fmt.Errorf("find MKVs: %w", err)}
 	}
 	if len(files) == 0 {
 		return Failed{fmt.Errorf("no MKV files found in %s", ripDir)}
 	}
-	biggest, err := BiggestFile(files)
+	biggest, err := biggestFile(files)
 	if err != nil {
 		return Failed{err}
 	}
@@ -244,7 +244,7 @@ func moveTV(ripDir string, target Target, opt Options) Outcome {
 
 	seasonDir := filepath.Join(titleDir(moviesDir, title, year), fmt.Sprintf("Season %d", season))
 
-	files, err := FindMKVs(ripDir)
+	files, err := findMKVs(ripDir)
 	if err != nil {
 		return Failed{fmt.Errorf("find MKVs: %w", err)}
 	}
@@ -254,7 +254,7 @@ func moveTV(ripDir string, target Target, opt Options) Outcome {
 
 	// Largest first: same ordering rule as the movie layout's biggest-file
 	// pick, so a disc's main feature leads the episode sequence.
-	biggest, err := BiggestFile(files)
+	biggest, err := biggestFile(files)
 	if err != nil {
 		return Failed{err}
 	}
@@ -416,7 +416,7 @@ type PreviewTitlesResult struct {
 // sequentially from Episode (the first title on the disc gets Episode, the
 // next Episode+1, and so on).
 func PreviewTitles(ripDir string, target Target) ([]PreviewTitlesResult, error) {
-	files, err := FindMKVs(ripDir)
+	files, err := findMKVs(ripDir)
 	if err != nil {
 		return nil, fmt.Errorf("find MKVs: %w", err)
 	}
@@ -428,7 +428,7 @@ func PreviewTitles(ripDir string, target Target) ([]PreviewTitlesResult, error) 
 	root := target.Root
 	var biggest string
 	if target.Season == 0 {
-		biggest, _ = BiggestFile(files)
+		biggest, _ = biggestFile(files)
 	}
 
 	var results []PreviewTitlesResult
@@ -470,7 +470,71 @@ func PreviewTitles(ripDir string, target Target) ([]PreviewTitlesResult, error) 
 	return results, nil
 }
 
-func FindMKVs(dir string) ([]string, error) {
+// TitlePreview is one file in the rip dir with its planned destination
+// and title metadata under a (possibly nil) naming match (an empty title
+// means none).
+type TitlePreview struct {
+	SourceFile          string // base name
+	SizeMB              float64
+	IsMainFile          bool   // biggest file when the layout has one
+	ProposedDestination string // empty on the fallback path: nothing was planned
+	TvSeason, TvEpisode int
+}
+
+// Titles inventories the rip dir as pending titles — the one home for the
+// per-title list mechanics. With a title (the naming match's name) the
+// PreviewTitles naming applies; without one — or when the planned naming
+// cannot be computed, e.g. an empty rip dir — the fallback lists the files
+// with no planned destination. Same main/extras/Season+N episode rules as
+// PreviewTitles; the caller names each title from the match or the file.
+func Titles(ripDir, moviesDir, tvDir string, mediaType, title string, year, season, episode int) []TitlePreview {
+	if title != "" {
+		if previews, err := PreviewTitles(ripDir, Plan(moviesDir, tvDir, title, year, season, episode)); err == nil {
+			out := make([]TitlePreview, 0, len(previews))
+			for _, p := range previews {
+				out = append(out, TitlePreview{
+					SourceFile:          p.SourceFile,
+					SizeMB:              p.SizeMB,
+					IsMainFile:          p.IsMainFile,
+					ProposedDestination: p.ProposedDestination,
+					TvSeason:            p.TvSeason,
+					TvEpisode:           p.TvEpisode,
+				})
+			}
+			return out
+		}
+	}
+	files, err := findMKVs(ripDir)
+	if err != nil || len(files) == 0 {
+		return nil
+	}
+	biggest, err := biggestFile(files)
+	if err != nil {
+		biggest = files[0]
+	}
+	var out []TitlePreview
+	for i, f := range files {
+		info, err := os.Stat(f)
+		if err != nil {
+			continue
+		}
+		tvSeason, tvEpisode := 0, 0
+		if season > 0 {
+			tvSeason = season
+			tvEpisode = episode + i
+		}
+		out = append(out, TitlePreview{
+			SourceFile: filepath.Base(f),
+			SizeMB:     float64(info.Size()) / 1024 / 1024,
+			IsMainFile: f == biggest && mediaType == "movie",
+			TvSeason:   tvSeason,
+			TvEpisode:  tvEpisode,
+		})
+	}
+	return out
+}
+
+func findMKVs(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -486,7 +550,7 @@ func FindMKVs(dir string) ([]string, error) {
 	return files, nil
 }
 
-func BiggestFile(files []string) (string, error) {
+func biggestFile(files []string) (string, error) {
 	if len(files) == 0 {
 		return "", fmt.Errorf("no files")
 	}
