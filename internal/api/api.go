@@ -534,39 +534,23 @@ func (s *Server) handleCancelTransfer(w http.ResponseWriter, r *http.Request) {
 	respond(w, cmd, rep, err)
 }
 
-// handleSearch allows manual metadata search. The optional `type` query
-// parameter ("movie" or "tv") selects that type's provider order; anything
-// else runs the auto path (movie pass, then immediate TV pass on shortfall).
+// handleSearch answers the search modal's typed query: decode → call →
+// write. The optional `type` query parameter ("movie" or "tv") selects that
+// type's provider order; anything else runs the auto path — the rule lives
+// in naming.Chain.ManualSearch, not here.
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if s.namer == nil {
 		http.Error(w, "naming not configured", http.StatusServiceUnavailable)
 		return
 	}
 
-	// Parse query parameter
 	query := r.URL.Query().Get("q")
 	if query == "" {
 		http.Error(w, "missing query parameter 'q'", http.StatusBadRequest)
 		return
 	}
-	searchType := r.URL.Query().Get("type")
 
-	// A trailing release year ("Cinderella 1950", "Askepot (1950)") is
-	// selection intent, not title text: the raw string finds nothing on
-	// TMDb, so it splits off and only reorders the results.
-	title, year := naming.ParseQueryYear(query)
-
-	logger.Debug("Manual search", "query", title, "year", year, "type", searchType)
-
-	var (
-		results []naming.Result
-		err     error
-	)
-	if mt, ok := naming.MediaTypeOf(searchType); ok {
-		results, err = s.namer.Search(r.Context(), title, mt)
-	} else {
-		results, err = s.namer.SearchAuto(r.Context(), title)
-	}
+	results, err := s.namer.ManualSearch(r.Context(), query, r.URL.Query().Get("type"))
 	if err != nil {
 		logger.Error("Manual search failed", "error", err)
 		// Upstream failure text (wrapped URLs, status bodies) must never reach
@@ -575,7 +559,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, naming.PreferYear(results, year))
+	writeJSON(w, results)
 }
 
 // handleGetConfig returns the current config, provider API keys scrubbed.
