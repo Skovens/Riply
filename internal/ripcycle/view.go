@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"riply/internal/drive"
+	"riply/internal/logger"
 	"riply/internal/naming"
 	"riply/internal/placement"
 	rip "riply/internal/rip"
@@ -49,7 +50,18 @@ func ripAction(row rs.Snapshot) string {
 			}
 			return "search"
 		}
+		// A parked per-title Collision hold blocks the whole-rip arm too:
+		// the held title is pending and matched, but accept-all would
+		// dispatch it and the Hold refuses a second question
+		// (ErrQuestionPending, the record's one-question invariant) — the
+		// pending titles after it would never accept. The row offers
+		// nothing; the Override question prints on the held title's row
+		// and the remaining titles still accept individually.
 		if titlesHaveProviderMatch(row.Titles) && anyPendingTitle(row.Titles) {
+			if titlesCollided(row.Titles) {
+				logger.Info("Accept-all withheld: Collision hold parked", "id", row.ID, "drive", row.DrivePath)
+				return "none"
+			}
 			return "accept_all"
 		}
 	case rs.StateError:

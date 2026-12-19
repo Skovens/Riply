@@ -30,11 +30,22 @@ func TestRipActionBranches(t *testing.T) {
 	}{
 		{"transferring", rs.Snapshot{State: rs.StateComplete, Transfer: sseProgress}, "cancel_transfer"},
 		{"whole-rip collision", rs.Snapshot{State: rs.StateComplete, Collision: []string{"/lib/a.mkv"}}, "resolve_collision"},
-		// A per-title hold keeps its own row; the row-level chain falls
-		// through to the titles checks (the old renderer's exact order).
-		{"per-title collision", rs.Snapshot{State: rs.StateComplete, Collision: []string{"/lib/a.mkv"}, Titles: titles(true, "pending", true)}, "accept_all"},
+		// A parked per-title hold parks the row too: the held title is
+		// pending and matched, but accept-all would dispatch it and the
+		// Hold refuses a second question — the pending titles after it
+		// would never accept. The Override question prints on the held
+		// title's row; the rip row offers nothing.
+		{"per-title collision", rs.Snapshot{State: rs.StateComplete, Collision: []string{"/lib/a.mkv"}, Titles: titles(true, "pending", true)}, "none"},
+		{"per-title hold parks other pending titles", rs.Snapshot{State: rs.StateComplete, Collision: []string{"/lib/a.mkv"}, Titles: []*rs.Title{
+			{Match: &match, State: "pending", Collision: true},
+			{Match: &match, State: "pending"},
+		}}, "none"},
 		{"complete no titles with match", rs.Snapshot{State: rs.StateComplete, Match: &match}, "accept"},
 		{"complete titles with match pending", rs.Snapshot{State: rs.StateComplete, Titles: titles(true, "pending", false)}, "accept_all"},
+		{"hold answered restores accept_all", rs.Snapshot{State: rs.StateComplete, Titles: []*rs.Title{
+			{Match: &match, State: "pending"},
+			{Match: &match, State: "pending"},
+		}}, "accept_all"},
 		{"complete titles with match accepted", rs.Snapshot{State: rs.StateComplete, Titles: titles(true, "accepted", false)}, "none"},
 		{"complete titles without match", rs.Snapshot{State: rs.StateComplete, Titles: titles(false, "pending", false)}, "none"},
 		{"complete no titles no match", rs.Snapshot{State: rs.StateComplete}, "search"},
