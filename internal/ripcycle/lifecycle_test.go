@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -51,37 +52,40 @@ func TestEjectCancelsActiveRip(t *testing.T) {
 // manual accept (the same state machine, from the temp staging dir) lands
 // it. The drive freed in the disc-finished stage regardless.
 func TestFailedTransferParksForRetry(t *testing.T) {
-	release := make(chan struct{})
-	tc := newTestCycle(t, &blockingRipper{outName: "movie.mkv", release: release})
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
 	tc.scanner.CommitReady("/dev/sr0", "Inception", tc.scanner.InsertGeneration("/dev/sr0"))
 
-	id := startRip(t, tc)
-
-	// The naming match the queued accept carries.
-	tc.cycle.positions.SetMatch("/dev/sr0", naming.Result{Title: "Inception", Year: 2010, IsTV: false})
-
-	// Queue the accept while the rip runs.
-	if _, err := tc.cycle.Apply(context.Background(), Accept{Rip: id, Req: accept.Request{Title: "Inception"}}); err != nil {
-		t.Fatalf("queue accept: %v", err)
+	// A completed session with the accept queued (the match the pop
+	// adopts) — the finishRip seam replaces the real rip: only the
+	// publishing stage's failure is under test here.
+	outDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outDir, "movie.mkv"), []byte("mkv"), 0o644); err != nil {
+		t.Fatal(err)
 	}
+	match := naming.Result{Title: "Inception", Year: 2010, IsTV: false}
+	sess, ok := tc.cycle.session(tc.seedSession(t, 1, "/dev/sr0", "Inception", outDir, func(s *ripressession.Session) {
+		s.SetMatch(&match)
+		s.QueueRequest(&ripressession.QueuedRequest{Match: &match})
+		s.MarkComplete()
+	}))
+	if !ok {
+		t.Fatal("session missing")
+	}
+	id := sess.ID
 
-	// The rip is parked mid-disc: make the destination unwritable so the
-	// move fails before anything lands (a source-side failure can leave a
-	// partial landing, and the retry would correctly collide — a different
-	// story), then release the rip.
+	// Make the destination unwritable so the move fails before anything
+	// lands (a source-side failure can leave a partial landing, and the
+	// retry would correctly collide — a different story).
 	if err := os.Chmod(tc.moviesDir, 0o555); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(tc.moviesDir, 0o755) })
 
-	close(release)
+	tc.cycle.finishRip(sess, "/dev/sr0", outDir, "Inception",
+		ripOutcome{kind: ripEnded, stats: mkvStats{guess: "movie", medianMB: 4000}}, tc.cycle.metrics.RipStarted())
 
 	// The publishing stage fails and parks: the state stays complete, the
 	// record carries the failure, the drive is free.
-	sess, ok := tc.cycle.session(id)
-	if !ok {
-		t.Fatal("session missing")
-	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		snap := sess.Snapshot()
