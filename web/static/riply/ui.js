@@ -3,7 +3,7 @@
 // one delegated click/change listener that turns [data-cmd] buttons into
 // dispatch() calls, renders toasts and banners, and binds the few static DOM
 // islands (nav, settings form, dir modal frame, modals' close buttons).
-import { renderDrives, renderRips, renderLibrarySummary, renderLibrarySeries, renderLibraryMovies, renderSearchResults, renderDirListing, formatProgress, esc } from './render.js';
+import { renderDrives, renderRips, renderLibrarySummary, renderLibrarySeries, renderLibraryMovies, renderSearchResults, renderDirListing, formatProgress, transferSlotHtml, transferText, esc } from './render.js';
 import { splitCommand, joinCommand, presetFor, BACKEND_PRESETS } from './command-args.js';
 
 export function mountUI(root, store) {
@@ -218,14 +218,15 @@ export function mountUI(root, store) {
     for (const [id, t] of Object.entries(state.transfers)) {
       const el = document.querySelector(`[data-transfer-slot="${id}"]`);
       if (!el) continue;
-      const pct = Math.max(0, Math.min(100, Math.round(t.percent || 0)));
-      const speed = t.speed_mbps ? ` · ${Math.round(t.speed_mbps)} MB/s` : '';
-      const name = t.name ? `${esc(t.name)} — ` : '';
-      el.innerHTML = `<div class="transfer-live">${name}Transferring to library… ${pct}%${speed}</div>`;
+      // The patch path prints the same renderer the markup path uses —
+      // one home for the transfer-live markup — and the mirror sources
+      // its sentence from the same helper (its title prefix stays the
+      // dataset's raw text: textContent needs no escaping).
+      el.innerHTML = transferSlotHtml(t);
       const mirror = document.querySelector(`[data-transfer-mirror="${id}"]`);
       if (mirror) {
         const title = mirror.dataset.transferTitle ? `${mirror.dataset.transferTitle} — ` : '';
-        mirror.textContent = `${title}Transferring to library… ${pct}%${speed}`;
+        mirror.textContent = `${title}${transferText(t)}`;
       }
     }
   }
