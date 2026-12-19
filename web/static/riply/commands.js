@@ -174,12 +174,16 @@ export const COMMANDS = {
 
 // --- intents -----------------------------------------------------------------
 //
-// Pure-UI intents (no HTTP): one table, same file as the wire commands —
-// the Command catalog (GLOSSARY.md) is the single home that declares which
-// user intents exist and whether they touch the wire. Each row owns its
-// state mutation; the store supplies the commit and the effects list.
-// An intent here and a command there: a name in neither home is a bug the
-// store surfaces by throwing (tests) or toasting (UI).
+// One table, same file as the wire commands — the Command catalog
+// (GLOSSARY.md) is the single home that declares which user intents exist
+// and whether they touch the wire. Each row owns its state mutation; the
+// store supplies the commit and the effects list. A row that only
+// re-dispatches existing wire commands (rip.acceptAllTitles loops
+// rip.acceptTitle over the pending titles) receives the store's own
+// dispatch as a 4th argument — the loop lives in the store's intent layer,
+// DOM-free and tested. An intent here and a command there: a name in
+// neither home is a bug the store surfaces by throwing (tests) or toasting
+// (UI).
 export const INTENTS = {
   'search.open': (s, args, effects) => {
     const seed = seedSearch(s, args);
@@ -225,6 +229,27 @@ export const INTENTS = {
     s.dir = { targetId: null, dir: '', listing: null };
     s.rev.dir++;
     void effects;
+  },
+  // The whole-rip accept-all: no new wire shape — the row re-dispatches the
+  // existing rip.acceptTitle command for each pending title, sequentially,
+  // stopping at the first failure (the store already classified and toasted
+  // it — collision or not). State is read once up front, as the DOM shell
+  // did before this row existed.
+  'rip.acceptAllTitles': async (s, args, effects, dispatch) => {
+    void effects;
+    const ripId = args.rip ?? args.ripId;
+    const rip = s.rips.find(r => r.id === ripId);
+    if (!rip?.titles) return;
+    for (let i = 0; i < rip.titles.length; i++) {
+      if (rip.titles[i].state !== 'pending') continue;
+      try {
+        await dispatch('rip.acceptTitle', { ripId, titleIndex: i });
+      } catch (_) {
+        // the store already classified and toasted the failure
+        // (collision or not); the loop just stops
+        break;
+      }
+    }
   },
   'reset.show': (s, _args, effects) => { s.resetConfirm = true; void effects; },
   'reset.hide': (s, _args, effects) => { s.resetConfirm = false; void effects; },

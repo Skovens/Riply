@@ -179,6 +179,93 @@ test('heartbeat with a different asset hash flags stale code once', () => {
   assert.equal(effects.filter(e => e.kind === 'custom' && e.name === 'staleCode').length, 1, 'fired once');
 });
 
+// --- rip.acceptAllTitles: the intent layer's sequential accept loop -------
+
+function titleRow(source, state, extra = {}) {
+  return { source_file: source, state, year: 1984, is_main_file: false,
+    tv_season: 0, tv_episode: 0, ...extra };
+}
+
+const titleRip = (titles) => ({ id: 12, state: 'complete', disc_name: 'MOVIE', titles });
+
+function seedRip(store, effects, titles) {
+  store.start();
+  const f = lastFetch(effects, 'main');
+  store.view('main', mainView([driveComplete], [titleRip(titles)]), f.seq);
+}
+
+const titleSends = (effects) => effects.filter(e => e.kind === 'send' && e.name === 'rip.acceptTitle');
+
+// 3 titles with 1 accepted: two ordered accept-title POSTs, one per pending
+// title — the loop the DOM shell carried before it joined the Command catalog.
+test('rip.acceptAllTitles sends one ordered rip.acceptTitle POST per pending title', async () => {
+  const { store, effects } = setup();
+  seedRip(store, effects, [
+    titleRow('a.mkv', 'accepted', { is_main_file: true }),
+    titleRow('b.mkv', 'pending'),
+    titleRow('c.mkv', 'pending'),
+  ]);
+
+  const p = store.dispatch('rip.acceptAllTitles', { rip: 12 });
+  const sends = titleSends(effects);
+  assert.equal(sends.length, 1, 'the first POST goes out before any await');
+  assert.equal(sends[0].url, '/api/rips/12/accept-title');
+  assert.equal(sends[0].body.title_name, 'b.mkv', 'pending titles only, in order');
+  assert.equal(sends[0].body.index, 1);
+
+  store.commandResult(sends[0].key, true, {});
+  await Promise.resolve(); // the loop's continuation is a microtask
+  const afterFirst = titleSends(effects);
+  assert.equal(afterFirst.length, 2, 'the second POST follows the first reply');
+  assert.equal(afterFirst[1].body.title_name, 'c.mkv');
+  assert.equal(afterFirst[1].body.index, 2);
+
+  store.commandResult(afterFirst[1].key, true, {});
+  await p; // the dispatch resolves once the whole loop is done
+  assert.equal(titleSends(effects).length, 2, 'exactly one POST per pending title');
+});
+
+// a failing title stops the loop: the store already classified and toasted
+// the failure (collision or not); the intent just breaks.
+test('rip.acceptAllTitles stops at the first failure and toasts once', async () => {
+  const { store, effects } = setup();
+  seedRip(store, effects, [
+    titleRow('a.mkv', 'pending'),
+    titleRow('b.mkv', 'pending'),
+    titleRow('c.mkv', 'pending'),
+  ]);
+
+  const p = store.dispatch('rip.acceptAllTitles', { rip: 12 });
+  const send = titleSends(effects)[0];
+  const base = effects.length;
+  store.commandResult(send.key, false, { status: 409, body: { collision: ['/lib/a.mkv'] } });
+  await p;
+
+  assert.equal(titleSends(effects).length, 1, 'no POST after the failure');
+  const toasts = effects.slice(base).filter(e => e.kind === 'toast');
+  assert.equal(toasts.length, 1, 'one toast: the store already classified the failure');
+  assert.ok(toasts[0].message.includes('already exists'), toasts[0].message);
+});
+
+// zero pending titles (or a missing rip) sends nothing at all
+test('rip.acceptAllTitles with no pending titles sends nothing', async () => {
+  const { store, effects } = setup();
+  seedRip(store, effects, [
+    titleRow('a.mkv', 'accepted'),
+    titleRow('b.mkv', 'accepted', { is_main_file: true }),
+  ]);
+
+  const base = effects.length;
+  const p = store.dispatch('rip.acceptAllTitles', { rip: 12 });
+  assert.equal(titleSends(effects.slice(base)).length, 0, 'no POST for zero pending');
+  await p;
+
+  const base2 = effects.length;
+  const p2 = store.dispatch('rip.acceptAllTitles', { rip: 99 });
+  assert.equal(titleSends(effects.slice(base2)).length, 0, 'no POST for a missing rip');
+  await p2;
+});
+
 // The Command catalog is the single routing home: a name in neither table
 // throws instead of silently doing nothing (the search.select bug class).
 test('dispatch throws on a name in neither catalog table', () => {
