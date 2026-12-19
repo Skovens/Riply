@@ -202,9 +202,9 @@ func TestSetName(t *testing.T) {
 	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
 	tc.cycle.positions.Accept("/dev/sr0", driveAccept{result: naming.Result{Title: "Stale"}})
 
-	if _, err := tc.cycle.Apply(context.Background(), SetName{DrivePath: "/dev/sr0", Match: naming.Result{
-		Provider: "tmdb", ExtID: "27205", Title: "The Mask", Year: 1994,
-	}}); err != nil {
+	if _, err := tc.cycle.Apply(context.Background(), SetName{
+		DrivePath: "/dev/sr0", Provider: "tmdb", ExtID: "27205", Title: "The Mask", Year: 1994,
+	}); err != nil {
 		t.Fatalf("set name: %v", err)
 	}
 	match, _ := tc.cycle.positions.Match("/dev/sr0")

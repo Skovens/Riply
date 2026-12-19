@@ -36,7 +36,10 @@ func TestHandleEjectUnknownDriveReturns404(t *testing.T) {
 
 // manual: true stores the typed name as an identity-light match
 // (Provider "manual", no ext_id); the modal's Movie/TV toggle rides along
-// as IsTV so the placement decision keeps its input.
+// as IsTV so the placement decision keeps its input. The request-shape
+// 400s and the manual normalization itself are pinned on the command
+// (ripcycle's TestCommandValidationBehindApply / TestSetNameRequestShape);
+// this test keeps the success path's HTTP shape and View read.
 func TestHandleSetNameManualEscapeStoresName(t *testing.T) {
 	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
 
@@ -71,19 +74,6 @@ func TestHandleSetNameManualEscapeStoresName(t *testing.T) {
 	}
 	if got := view.Drives[0].DiscInfo.Title; got != "Yakari" {
 		t.Errorf("disc_info.title = %q, want Yakari", got)
-	}
-}
-
-// Without manual: true a bare name is still refused — the normal write
-// path is a full match picked in the search modal.
-func TestHandleSetNameBareNameStillRefused(t *testing.T) {
-	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-
-	rec := doJSON(t, s, http.MethodPut, "/api/drives/0/name", map[string]any{
-		"canonical_name": "Sneaky Bare Name",
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("bare name = %d, want 400", rec.Code)
 	}
 }
 
@@ -161,19 +151,9 @@ func TestHandleToggles(t *testing.T) {
 	}
 }
 
-// --- handleSetName / handleDriveAccept decode-mapping failures ---
-
-// The naming position accepts verified matches only (ADR-0024): a bare name —
-// the old inline-input path — is refused at the seam.
-func TestSetNameEmptyBody400(t *testing.T) {
-	s, _ := newRipServer(t, &instantRipper{outName: "movie.mkv"})
-	if rec := doJSON(t, s, http.MethodPut, "/api/drives/0/name", map[string]any{}); rec.Code != http.StatusBadRequest {
-		t.Fatalf("empty body = %d, want 400", rec.Code)
-	}
-	if rec := doJSON(t, s, http.MethodPut, "/api/drives/0/name", map[string]any{"canonical_name": "Dune"}); rec.Code != http.StatusBadRequest {
-		t.Fatalf("bare name = %d, want 400", rec.Code)
-	}
-}
+// --- handleSetName: the request-shape 400s moved to the command table
+// (internal/ripcycle/command_validate_test.go, TestCommandValidationBehindApply
+// + TestSetNameRequestShape); the mapper pins KindBadRequest → 400. ---
 
 // Unknown rip ids map to 404 before any state is touched, and garbage ids
 // to 400 — pure HTTP-shaped mapping, no session needed.

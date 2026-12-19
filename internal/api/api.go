@@ -339,63 +339,22 @@ func (s *Server) handleToggleDrive(field func(*ripcycle.ToggleDrivePlan, *bool))
 // handleSetName sets a canonical name for a drive, overwriting any auto-named
 // match. A full match (provider + ext_id) is the normal write path, picked in
 // the search modal (ADR-0024). The body may instead carry manual: true — the
-// modal's explicit escape for discs no provider can answer ("Yakari"): the
-// name stores with Provider "manual", no ext_id, and the modal's Movie/TV
-// toggle rides along as IsTV so the placement decision keeps its input.
+// modal's explicit escape for discs no provider can answer ("Yakari").
+// The request shape — canonical_name or title, provider+ext_id unless the
+// manual escape — validates at the command seam (ripcycle.SetName.Validate,
+// ADR-0009), and the escape normalizes in the verb; the handler only
+// resolves the drive, decodes into the command and maps the outcome.
 func (s *Server) handleSetName(w http.ResponseWriter, r *http.Request) {
 	drivePath, ok := s.resolveDrive(w, r)
 	if !ok {
 		return
 	}
 
-	var body struct {
-		CanonicalName string `json:"canonical_name"`
-		Provider      string `json:"provider"`
-		ExtID         string `json:"ext_id"`
-		Title         string `json:"title"`
-		Year          int    `json:"year"`
-		Poster        string `json:"poster"`
-		IsTV          bool   `json:"is_tv"`
-		Manual        bool   `json:"manual"`
-	}
-	if !decodeJSON(w, r, &body, true) {
+	var cmd ripcycle.SetName
+	if !decodeJSON(w, r, &cmd, true) {
 		return
 	}
-
-	name := body.CanonicalName
-	if name == "" {
-		name = body.Title
-	}
-	if name == "" {
-		http.Error(w, "canonical_name or title is required", http.StatusBadRequest)
-		return
-	}
-	provider, extID := body.Provider, body.ExtID
-	if provider == "" || extID == "" {
-		if !body.Manual {
-			http.Error(w, "provider and ext_id are required: matches must come from the search", http.StatusBadRequest)
-			return
-		}
-		provider = "manual"
-		// Same split as the manual search: a typed trailing year is
-		// metadata, not title text ("Yakari 3 (1988)" keeps its "3").
-		var year int
-		name, year = naming.ParseQueryYear(name)
-		if body.Year == 0 {
-			body.Year = year
-		}
-		logger.Info("Manual name set", "drive", drivePath, "title", name, "year", body.Year, "is_tv", body.IsTV)
-	}
-
-	match := naming.Result{
-		Provider: provider,
-		ExtID:    extID,
-		Title:    name,
-		Year:     body.Year,
-		Poster:   body.Poster,
-		IsTV:     body.IsTV,
-	}
-	cmd := ripcycle.SetName{DrivePath: drivePath, Match: match}
+	cmd.DrivePath = drivePath
 	rep, err := s.cycle.Apply(r.Context(), cmd)
 	respond(w, cmd, rep, err)
 }

@@ -77,7 +77,10 @@ func TestDriveRenameReachesActiveSession(t *testing.T) {
 	id := startRip(t, tc)
 
 	renamed := naming.Result{Provider: "tmdb", ExtID: "363076", Title: "Spider-Man: Far From Home", Year: 2019, Poster: "https://img/new.jpg"}
-	if _, err := tc.cycle.Apply(context.Background(), SetName{DrivePath: "/dev/sr0", Match: renamed}); err != nil {
+	if _, err := tc.cycle.Apply(context.Background(), SetName{
+		DrivePath: "/dev/sr0", Provider: renamed.Provider, ExtID: renamed.ExtID,
+		Title: renamed.Title, Year: renamed.Year, Poster: renamed.Poster,
+	}); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 
