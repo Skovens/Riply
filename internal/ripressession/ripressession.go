@@ -88,6 +88,11 @@ type Title struct {
 	State               string         `json:"state"`
 	Error               string         `json:"error,omitempty"`
 	Collision           bool           `json:"collision,omitempty"` // this title's row holds the Override question
+	// Action is the title row's disposition and Accepting the disable
+	// fact for its accept button — both stamped by the View's read
+	// projection (ripcycle.titleAction), never by the record itself.
+	Action    string `json:"action,omitempty"`
+	Accepting bool   `json:"accepting,omitempty"`
 }
 
 // Title lookup errors. The HTTP layer maps both to 404 with the error

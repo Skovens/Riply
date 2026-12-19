@@ -189,7 +189,9 @@
             "proposed_destination": "/lib/Show (2020)/Season 2/Show S02E01.mkv",
             "tv_season": 2,
             "tv_episode": 1,
-            "state": "pending"
+            "state": "pending",
+            "action": "accept",
+            "accepting": true
           }
         ],
         "action": "cancel_transfer",

@@ -111,11 +111,15 @@ func TestWireContract(t *testing.T) {
 		// mid-transfer coexists with the old transfer's line.
 		Transfers: []*ripcycle.TransferLine{{ID: 12, Title: "Inception", Progress: &mirrorProgress}},
 	}
+	// The title row's disposition rides the title (the View's
+	// titleAction), with the accept button's accepting disable beside it
+	// — a shape, not a realistic moment.
 	title := &rs.Title{
 		SourceFile: "SHOW_t03.mkv", SizeMB: 4200.5, IsMainFile: true,
 		AcceptedName: "Show", Year: 2020, Match: &match,
 		ProposedDestination: "/lib/Show (2020)/Season 2/Show S02E01.mkv",
 		TvSeason:            2, TvEpisode: 1, State: "pending",
+		Action: "accept", Accepting: true,
 	}
 	view := viewResponse{
 		Drives: []ripcycle.DriveRow{driveRow},

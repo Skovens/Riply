@@ -1,6 +1,7 @@
 package ripcycle
 
 import (
+	"fmt"
 	"testing"
 
 	"riply/internal/naming"
@@ -47,6 +48,84 @@ func TestRipActionBranches(t *testing.T) {
 				t.Errorf("ripAction = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestTitleActionBranches pins the title-row disposition's branch chain,
+// one assertion per branch — the transcription the renderer now prints
+// instead of re-deriving. The chain is exact: pending ∧ uncollided ∧
+// anyPending ∧ !allAccepted, else the Collision hold's question, else
+// nothing.
+func TestTitleActionBranches(t *testing.T) {
+	type tSpec struct {
+		state     string
+		collision bool
+	}
+	match := naming.Result{Title: "Show", Year: 2020}
+	titles := func(specs ...tSpec) []*rs.Title {
+		out := make([]*rs.Title, 0, len(specs))
+		for i, s := range specs {
+			out = append(out, &rs.Title{
+				SourceFile: fmt.Sprintf("SHOW_t%02d.mkv", i),
+				State:      s.state,
+				Collision:  s.collision,
+				Match:      &match,
+			})
+		}
+		return out
+	}
+	cases := []struct {
+		name string
+		row  rs.Snapshot
+		idx  int
+		want string
+	}{
+		{"pending title offered", rs.Snapshot{State: rs.StateComplete, Titles: titles(tSpec{"accepted", false}, tSpec{"pending", false})}, 1, "accept"},
+		{"accepted title silent", rs.Snapshot{State: rs.StateComplete, Titles: titles(tSpec{"accepted", false}, tSpec{"pending", false})}, 0, "none"},
+		{"errored title silent", rs.Snapshot{State: rs.StateComplete, Titles: titles(tSpec{"error", false}, tSpec{"pending", false})}, 0, "none"},
+		{"accepting title silent", rs.Snapshot{State: rs.StateComplete, Titles: titles(tSpec{"accepting", false}, tSpec{"pending", false})}, 0, "none"},
+		{"colliding title holds the question", rs.Snapshot{State: rs.StateComplete, Titles: titles(tSpec{"pending", true})}, 0, "collision"},
+		{"fully accepted rip keeps rows silent", rs.Snapshot{State: rs.StateComplete, Titles: titles(tSpec{"accepted", false}, tSpec{"accepted", false})}, 1, "none"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := titleAction(tc.row, tc.row.Titles[tc.idx]); got != tc.want {
+				t.Errorf("titleAction = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestViewStampsTitleActions pins that the wire titles carry the
+// dispositions the View decided — through a real completed session, the
+// accepting disable stamped beside the accept action.
+func TestViewStampsTitleActions(t *testing.T) {
+	tc := newTestCycle(t, &instantRipper{outName: "movie.mkv"})
+	out := t.TempDir()
+	id := seedCompletedRip(t, tc, "Show", out, []*rs.Title{
+		{SourceFile: "t00.mkv", SizeMB: 1, AcceptedName: "Ep 0", State: "accepted"},
+		{SourceFile: "t01.mkv", SizeMB: 1, AcceptedName: "Ep 1", State: "accepting"},
+		{SourceFile: "t02.mkv", SizeMB: 1, AcceptedName: "Ep 2", State: "pending"},
+		{SourceFile: "t03.mkv", SizeMB: 1, AcceptedName: "Ep 3", State: "pending", Collision: true},
+	})
+	view := tc.cycle.View(t.Context())
+	var row *RipRow
+	for i := range view.Rips {
+		if view.Rips[i].ID == id {
+			row = &view.Rips[i]
+		}
+	}
+	if row == nil {
+		t.Fatalf("rip %d missing from the view", id)
+	}
+	want := []string{"none", "none", "accept", "collision"}
+	for i, w := range want {
+		if got := row.Titles[i].Action; got != w {
+			t.Errorf("title %d action = %q, want %q", i, got, w)
+		}
+		if got := row.Titles[i].Accepting; !got {
+			t.Errorf("title %d accepting = false, want true (one title is moving)", i)
+		}
 	}
 }
 
