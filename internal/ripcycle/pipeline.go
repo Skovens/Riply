@@ -95,9 +95,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 	c.mu.Lock()
 	c.ripCount++
 	session := ripressession.New(c.ripCount, drivePath, discName, outDir, discSize, ripCancel, done)
-	if match, ok := c.positions.Match(drivePath); ok {
-		session.SetMatch(&match)
-	}
+	c.adoptPosition(session, drivePath)
 	// Consume pre-accept if present (wins over auto-match). N1: carry the
 	// explicit TV position through PendingAccept so the move lands Season N/.
 	if acc, ok := c.positions.TakeAccept(drivePath); ok {
@@ -224,10 +222,8 @@ func (c *Cycle) completeRip(session *ripressession.Session, drivePath, outDir, d
 	// never block every other HTTP handler and the drive poller for
 	// seconds (the pre-adapter client had the same shape but only ever
 	// made one call).
-	autoMatch, hasAutoMatch := c.positions.Match(drivePath)
 	session.SetClassification(string(guess), parsedTitle)
-	if hasAutoMatch {
-		session.SetMatch(&autoMatch)
+	if autoMatch, ok := c.adoptPosition(session, drivePath); ok {
 		logger.Info("Auto-naming match available", "title", autoMatch.Title, "year", autoMatch.Year)
 	}
 	sessionMatch := session.CurrentMatch()

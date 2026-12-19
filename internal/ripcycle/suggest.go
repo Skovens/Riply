@@ -41,8 +41,9 @@ func (c *Cycle) shouldSearch(cleanName string) bool {
 // The adoption target: sess non-nil (the rip-completion site) adopts into
 // that session only — the fallback suggestion never writes the drive's
 // naming position, so the drive card's Disc-info disposition is untouched.
-// sess nil (the disc-insert site) adopts drive-scoped: the position store
-// plus every unnamed active session on the drive.
+// sess nil (the disc-insert site) adopts drive-scoped, through the
+// match-adoption seam's suggestMatch arm: the position store plus every
+// unnamed active session on the drive.
 //
 // Returns the adopted match, or nil (gates refused, search failed or came
 // up empty). Runs off the cycle lock; the provider passes are rate-limited
@@ -93,14 +94,7 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 	if sess != nil {
 		sess.AdoptMatchIfUnnamed(m)
 	} else {
-		c.positions.SetMatch(drivePath, m)
-		c.mu.Lock()
-		for _, s := range c.rips {
-			if s.DrivePath == drivePath && s.Active() {
-				s.AdoptMatchIfUnnamed(m)
-			}
-		}
-		c.mu.Unlock()
+		c.suggestMatch(drivePath, m)
 	}
 
 	logger.Info("Naming suggestion", "title", m.Title, "year", m.Year, "disc", discName, "drive", drivePath)

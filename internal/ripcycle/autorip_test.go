@@ -132,6 +132,11 @@ func TestStartRipArmsOnlyThatDrive(t *testing.T) {
 	tc.scanner.CommitReady("/dev/sr0", "DISC", tc.scanner.InsertGeneration("/dev/sr0"))
 
 	startRip(t, tc)
+	// The instant rip still completes on a detached goroutine; wait for it
+	// before the test's TempDir cleanup (the 761c30e rule).
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
 
 	if !tc.cycle.armedFor("/dev/sr0") {
 		t.Error("starting a rip did not arm the drive")
