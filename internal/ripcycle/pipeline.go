@@ -16,13 +16,13 @@ import (
 	"riply/internal/naming"
 	"riply/internal/placement"
 	"riply/internal/rip"
-	"riply/internal/ripressession"
+	rs "riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
 // startRipForPath starts a rip on a drive that is already verified Ready.
 // It is used by both the manual StartRip command and the autorip attempt.
-func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error) {
+func (c *Cycle) startRipForPath(drivePath string) (*rs.Session, error) {
 	// Reject non-ready drives before doing any work. This check must not sit
 	// behind a makemkvcon probe: an IsAvailable re-probe can block the
 	// handler for up to one probeTimeout, and the drive state is already
@@ -94,14 +94,14 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 	// Create rip session
 	c.mu.Lock()
 	c.ripCount++
-	session := ripressession.New(c.ripCount, drivePath, discName, outDir, discSize, ripCancel, done)
+	session := rs.New(c.ripCount, drivePath, discName, outDir, discSize, ripCancel, done)
 	c.adoptPosition(session, drivePath)
 	// Consume pre-accept if present (wins over auto-match). N1: carry the
 	// explicit TV position through PendingAccept so the move lands Season N/.
 	if acc, ok := c.positions.TakeAccept(drivePath); ok {
 		a := acc.result
 		session.SetMatch(&a)
-		session.QueueRequest(&ripressession.QueuedRequest{Match: &a, Season: acc.season, Episode: acc.episode})
+		session.QueueRequest(&rs.QueuedRequest{Match: &a, Season: acc.season, Episode: acc.episode})
 	}
 	c.rips[c.ripCount] = session
 	c.mu.Unlock()
@@ -135,7 +135,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*ripressession.Session, error
 // goroutine exists); the sequence itself is the Rip cycle's completion
 // bookkeeping, named so its ordering rules are pinned by tests through a
 // second-class seam instead of only through a full fake rip.
-func (c *Cycle) runRip(ripCtx context.Context, session *ripressession.Session, drivePath, outDir, discName string, ripCounter *metrics.RipCounter, done chan struct{}) {
+func (c *Cycle) runRip(ripCtx context.Context, session *rs.Session, drivePath, outDir, discName string, ripCounter *metrics.RipCounter, done chan struct{}) {
 	defer close(done)
 	logger.Info("Rip", "drive_path", drivePath, "operation", "rip")
 	progressCh := c.ripper.Rip(ripCtx, drivePath, outDir, session.DiscSizeBytes)
@@ -157,33 +157,85 @@ func (c *Cycle) runRip(ripCtx context.Context, session *ripressession.Session, d
 		}
 	}
 
+	c.finishRip(session, drivePath, outDir, discName, c.classifyEnded(ripCtx, session, outDir), ripCounter)
+}
+
+// classifyEnded turns the pump's end into the ripOutcome sum: exit
+// classification (the session's terminal state) and, on the ended path,
+// the rip dir's classification facts. Side effects beyond the record's
+// own state transitions are finishRip's — this is the boundary, not the
+// choreography.
+func (c *Cycle) classifyEnded(ripCtx context.Context, session *rs.Session, outDir string) ripOutcome {
 	// A context cancellation counts as cancelled even before the state
 	// flips, and in that case the session keeps its current state —
 	// exactly as before: the complete-marking is skipped, not undone.
-	var failed, cancelled bool
-	var errMsg string
 	if ripCtx.Err() != nil {
 		snap := session.Snapshot()
-		failed = snap.State == ripressession.StateError
-		cancelled = true
-		errMsg = snap.Error
-	} else {
-		failed, cancelled, errMsg = session.MarkComplete()
+		if snap.State == rs.StateError {
+			return ripOutcome{kind: ripFailed, err: errors.New(snap.Error)}
+		}
+		return ripOutcome{kind: ripCanceled}
 	}
+	failed, cancelled, errMsg := session.MarkComplete()
+	switch {
+	case failed:
+		return ripOutcome{kind: ripFailed, err: errors.New(errMsg)}
+	case cancelled:
+		return ripOutcome{kind: ripCanceled}
+	}
+	guess, medianMB := placement.Classify(outDir)
+	return ripOutcome{kind: ripEnded, stats: mkvStats{guess: guess, medianMB: medianMB}}
+}
 
+// mkvStats are the classification facts classifyEnded finds in the rip
+// dir: the file-size heuristic's guess and its median-size evidence.
+// Zero for failed/canceled — their outcome never reads the dir.
+type mkvStats struct {
+	guess    placement.Guess
+	medianMB float64
+}
+
+// ripOutcome is the rip→ended boundary's typed sum, mirroring accept's
+// typed-result style (ADR-0013/0016): exactly one of ended, failed,
+// canceled, with the failed variant carrying the classified error and the
+// ended variant the rip dir's classification facts.
+type ripOutcome struct {
+	kind  ripOutcomeKind
+	err   error    // for failed: the classified rip error
+	stats mkvStats // for ended: files/bytes found in outDir (or zero)
+}
+
+type ripOutcomeKind string
+
+const (
+	ripEnded    ripOutcomeKind = "ended"
+	ripFailed   ripOutcomeKind = "failed"
+	ripCanceled ripOutcomeKind = "canceled"
+)
+
+// finishRip is the ADR-0028 choreography, entered with the outcome in
+// hand: the outcome's counter, then the per-outcome drive transition and
+// event — stage one, synchronous (the drive frees, the completed rip's
+// classification/naming/placement run, rip_complete publishes, the
+// auto-eject fires) — and the async publish (stage two: the queued
+// accept). Called by runRip and by tests (the order pin lives in
+// finish_test.go). Everything session- and drive-derived is re-read
+// through the record's interface — a manual name or accept that landed
+// while the rip ran wins over the values the rip started with.
+func (c *Cycle) finishRip(session *rs.Session, drivePath, outDir, discName string, out ripOutcome, ripCounter *metrics.RipCounter) {
 	// The rip process has ended — the bookkeeping module owns what
 	// that means for each counter (total counts every outcome; only a
 	// failed rip counts as failed).
-	ripCounter.Ended(failed)
+	ripCounter.Ended(out.kind == ripFailed)
 
-	if failed {
-		logger.Warn("Rip failed", "drive", drivePath, "error", errMsg)
+	switch out.kind {
+	case ripFailed:
+		logger.Warn("Rip failed", "drive", drivePath, "error", out.err)
 		c.scanner.MarkRipEnded(drivePath, drive.RipFailed, session.DiscName)
-		c.sse.Publish(sse.Event{Type: "rip_failed", Drive: drivePath, Message: fmt.Sprintf("Rip failed: %s", errMsg), Views: []string{"main"}})
+		c.sse.Publish(sse.Event{Type: "rip_failed", Drive: drivePath, Message: fmt.Sprintf("Rip failed: %s", out.err), Views: []string{"main"}})
 		return
-	}
 
-	if cancelled {
+	case ripCanceled:
 		logger.Info("Rip cancelled", "drive", drivePath)
 		// An aborted rip never completed: its partial MKV is unusable, so
 		// the output dir is removed instead of leaking the temp volume.
@@ -197,20 +249,8 @@ func (c *Cycle) runRip(ripCtx context.Context, session *ripressession.Session, d
 		return
 	}
 
-	c.completeRip(session, drivePath, outDir, discName, ripCounter)
-}
-
-// completeRip runs the completed-rip bookkeeping: classification, naming,
-// the Placement decision, the per-title list, the queued accept, the
-// drive's completion transition and the rip_complete event. Everything
-// session- and drive-derived is re-read through the record's interface —
-// a manual name or accept that landed while the rip ran wins over the
-// values the rip started with.
-func (c *Cycle) completeRip(session *ripressession.Session, drivePath, outDir, discName string, ripCounter *metrics.RipCounter) {
 	logger.Info("Rip complete", "drive", drivePath)
-
-	// Smart classification
-	guess, medianMB := placement.Classify(outDir)
+	guess, medianMB := out.stats.guess, out.stats.medianMB
 	logger.Debug("Classified rip", "guess", string(guess), "median_mb", fmt.Sprintf("%.1f", medianMB))
 
 	// Parse title for display
@@ -370,7 +410,7 @@ func (c *Cycle) startRip(drivePath string) (Reply, error) {
 }
 
 // populateTitles builds the per-title list with proposed destinations.
-func populateTitles(ripDir, moviesDir, tvDir string, match *naming.Result, mediaType string, season, episode int) []*ripressession.Title {
+func populateTitles(ripDir, moviesDir, tvDir string, match *naming.Result, mediaType string, season, episode int) []*rs.Title {
 	if match == nil {
 		// No naming match — just list files, named after the file itself.
 		return listFilesAsTitles(ripDir, mediaType, season, episode, "", 0, nil)
@@ -385,9 +425,9 @@ func populateTitles(ripDir, moviesDir, tvDir string, match *naming.Result, media
 		return listFilesAsTitles(ripDir, mediaType, season, episode, title, year, match)
 	}
 
-	var titles []*ripressession.Title
+	var titles []*rs.Title
 	for _, p := range previews {
-		titles = append(titles, &ripressession.Title{
+		titles = append(titles, &rs.Title{
 			SourceFile:          p.SourceFile,
 			SizeMB:              p.SizeMB,
 			IsMainFile:          p.IsMainFile,
@@ -407,8 +447,8 @@ func populateTitles(ripDir, moviesDir, tvDir string, match *naming.Result, media
 // listFilesAsTitles lists the MKVs in ripDir as pending titles. acceptedName/
 // year/tmdb come from a naming match when one exists; without one each title is
 // named after its own file.
-func listFilesAsTitles(ripDir, mediaType string, season, episode int, acceptedName string, year int, match *naming.Result) []*ripressession.Title {
-	var titles []*ripressession.Title
+func listFilesAsTitles(ripDir, mediaType string, season, episode int, acceptedName string, year int, match *naming.Result) []*rs.Title {
+	var titles []*rs.Title
 	files, err := move.FindMKVs(ripDir)
 	if err != nil || len(files) == 0 {
 		return titles
@@ -434,7 +474,7 @@ func listFilesAsTitles(ripDir, mediaType string, season, episode int, acceptedNa
 		if acceptedName != "" {
 			name = acceptedName
 		}
-		titles = append(titles, &ripressession.Title{
+		titles = append(titles, &rs.Title{
 			SourceFile:   base,
 			SizeMB:       sizeMB,
 			IsMainFile:   isMain,
