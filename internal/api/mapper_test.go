@@ -30,6 +30,7 @@ func TestRespondErrorTaxonomy(t *testing.T) {
 		{"no suggestion", &ripcycle.Error{Kind: ripcycle.KindNoSuggestion, Err: errors.New("nameless")}, http.StatusBadRequest},
 		{"bad request", &ripcycle.Error{Kind: ripcycle.KindBadRequest, Err: errors.New("season")}, http.StatusBadRequest},
 		{"fill limit", &ripcycle.Error{Kind: ripcycle.KindFillLimit, Err: errors.New("disk full")}, http.StatusInsufficientStorage},
+		{"makemkv unavailable", &ripcycle.Error{Kind: ripcycle.KindUnavailable, Err: errors.New(ripcycle.ErrRipperUnavailable.Error())}, http.StatusServiceUnavailable},
 		{"internal failure", &ripcycle.Error{Kind: ripcycle.KindInternal, Err: errors.New("boom")}, http.StatusInternalServerError},
 		{"unclassified fallback", errors.New("raw"), http.StatusInternalServerError},
 	}

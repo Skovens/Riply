@@ -17,6 +17,7 @@ import (
 	"riply/internal/metrics"
 	"riply/internal/naming"
 	"riply/internal/placement"
+	"riply/internal/rip"
 	"riply/internal/scan"
 	"riply/internal/sse"
 )
@@ -332,7 +333,7 @@ func TestConfigAutoSequenceRoundTrip(t *testing.T) {
 func TestConfigMinTitleLengthRoundTrip(t *testing.T) {
 	s, _, _, _ := newSeqServer(t)
 	fake := &recordingRipper{}
-	s.ripper = fake
+	s.ripper = func() rip.Ripper { return fake }
 	mux := http.NewServeMux()
 	s.RegisterRoutes(mux)
 

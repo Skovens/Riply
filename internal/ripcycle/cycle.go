@@ -32,6 +32,7 @@ import (
 	"riply/internal/accept"
 	"riply/internal/drive"
 	"riply/internal/library"
+	"riply/internal/logger"
 	"riply/internal/metrics"
 	"riply/internal/move"
 	"riply/internal/naming"
@@ -173,6 +174,10 @@ var (
 	// ErrNotRetractable: the drive carries no retract offer — no eject of
 	// ours is outstanding (GLOSSARY.md: Retract (a tray)).
 	ErrNotRetractable = errors.New("no eject to retract")
+	// ErrRipperUnavailable: no MakeMKV backend is configured, or its
+	// availability probe fails. The exact message the old handler-side 503
+	// precheck wrote, so no frontend copy changes.
+	ErrRipperUnavailable = errors.New("MakeMKV not installed")
 )
 
 // Command is one rip-touching user action — one per HTTP verb today; a CLI
@@ -333,6 +338,16 @@ func (c *Cycle) apply(ctx context.Context, cmd Command) (Reply, error) {
 	if err := cmd.Validate(); err != nil {
 		return nil, &Error{Kind: KindBadRequest, Err: err}
 	}
+	// MakeMKV availability crosses the command seam once (ADR-0005/0009):
+	// the verbs that touch the backend classify an unavailable one here,
+	// not in a per-handler precheck.
+	switch cmd.(type) {
+	case StartRip, Eject, Retract:
+		if !c.ripperAvailable() {
+			logger.Debug("Rip command refused: MakeMKV unavailable")
+			return nil, ErrRipperUnavailable
+		}
+	}
 	switch cmd := cmd.(type) {
 	case StartRip:
 		return c.startRip(cmd.DrivePath)
@@ -432,6 +447,28 @@ func (c *Cycle) session(id int) (*rs.Session, bool) {
 	defer c.mu.Unlock()
 	session, ok := c.rips[id]
 	return session, ok
+}
+
+// ripperAvailable reports whether a MakeMKV backend is configured and its
+// probe passes — the one availability fact. apply classifies the rip verbs
+// against it, maybeStartAutoRip guards on it, and the status endpoint reads
+// it through Available(). IsAvailable may re-probe (bounded), so callers
+// keep it at decision points, never in a polling loop.
+func (c *Cycle) ripperAvailable() bool {
+	return c.ripper != nil && c.ripper.IsAvailable()
+}
+
+// Available exposes the ripperAvailable fact to read-side callers that sit
+// outside the command seam (the status endpoint).
+func (c *Cycle) Available() bool { return c.ripperAvailable() }
+
+// RipperVersion returns the MakeMKV backend's version string, empty when
+// no backend is configured.
+func (c *Cycle) RipperVersion() string {
+	if c.ripper == nil {
+		return ""
+	}
+	return c.ripper.Version()
 }
 
 // dirs snapshots the destination directories from the live config so a

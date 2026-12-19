@@ -12,7 +12,7 @@ import (
 // (Command, Reply, error) → response mapping lives here (ADR-0006), so a
 // handler's job is decode → Apply → respond. Handlers keep only the
 // pre-Apply request-shape work: path parsing, body decoding, req.Validate,
-// resolveDrive, the MakeMKV 503 precheck.
+// resolveDrive.
 //
 // The error vocabulary is ripcycle's closed taxonomy (ADR-0007): Apply
 // classifies, respond maps Kind → status. The success body is per command
@@ -32,7 +32,8 @@ func respond(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Reply, er
 // whose own validation refused the request (ADR-0009), 409 for state
 // conflicts, the 409 + {collision, message} body for a refused move (the
 // frontend's Override question — the one collision body, for both accept
-// verbs), 507 when a fill limit blocked the move, and 500 for anything
+// verbs), 503 when MakeMKV is unavailable (classified at the Apply seam),
+// 507 when a fill limit blocked the move, and 500 for anything
 // else (KindInternal, or the unreachable case of an unclassified error
 // reaching the mapper).
 func respondError(w http.ResponseWriter, err error) {
@@ -66,6 +67,9 @@ func respondError(w http.ResponseWriter, err error) {
 
 	case ripcycle.KindFillLimit:
 		http.Error(w, err.Error(), http.StatusInsufficientStorage)
+
+	case ripcycle.KindUnavailable:
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 
 	default:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
