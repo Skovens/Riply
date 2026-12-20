@@ -43,6 +43,23 @@ func TestLadder(t *testing.T) {
 		{"AVENGERS2_ENDGAME", []string{"AVENGERS2 ENDGAME", "AVENGERS ENDGAME"}},
 		// Short labels: no rungs beyond the first.
 		{"MASK", []string{"MASK"}},
+		// The live Firefly failure: a disc-number token drops as noise and
+		// the glued region code strips as the deepest rung.
+		{"FIREFLYUS_D1", []string{"FIREFLYUS D1", "FIREFLYUS", "FIREFLY"}},
+		// Disc-number markers beyond the "D" form drop the same way.
+		{"MARMADUKE_DISC2", []string{"MARMADUKE DISC2", "MARMADUKE"}},
+		// A bare DISC token is format noise like DVD ("BONUS_DISC" → the
+		// bonus disc of some set, never a title word).
+		{"BONUS_DISC", []string{"BONUS DISC", "BONUS"}},
+		// Episode markers are label furniture, stripped before any rung is
+		// derived (the ladder owns the whole disc-label translation).
+		{"SHOW_-_S01E01_-_PILOT", []string{"SHOW"}},
+		// The region stem guard: a 2-letter code is a common English
+		// ending. "TITUS" would leave a 3-char stem — refused; "STATUS"
+		// leaves a 4-char stem — an accepted wasted request, and only as
+		// the deepest rung.
+		{"TITUS", []string{"TITUS"}},
+		{"STATUS_2020", []string{"STATUS 2020", "STATUS", "STAT"}},
 		{"", nil},
 	}
 	for _, tt := range tests {
@@ -71,9 +88,12 @@ func TestSearchDiscWalksLadderPerProvider(t *testing.T) {
 	tmdb := &fakeProvider{name: "tmdb", enabled: true}
 	c := newTestChain([]string{"tmdb", "omdb"}, nil, tmdb, omdb)
 
-	results, err := c.SearchDisc(context.Background(), "MARVELS_THE_AVENGERS", Movie)
-	if err != nil || len(results) != 1 || results[0].Title != "The Avengers" {
-		t.Fatalf("SearchDisc = (%+v, %v)", results, err)
+	hits, err := c.SearchDisc(context.Background(), "MARVELS_THE_AVENGERS", Movie)
+	if err != nil || len(hits.Results) != 1 || hits.Results[0].Title != "The Avengers" {
+		t.Fatalf("SearchDisc = (%+v, %v)", hits, err)
+	}
+	if hits.Query != "THE AVENGERS" {
+		t.Errorf("winning query = %q, want the rung that hit", hits.Query)
 	}
 	// tmdb runs its whole ladder first (3 candidates), then omdb answers on
 	// its second rung.
@@ -108,13 +128,87 @@ func TestSearchDiscAutoMovieThenTV(t *testing.T) {
 	}}
 	c := newTestChain([]string{"p"}, []string{"p"}, p)
 
-	results, err := c.SearchDisc(context.Background(), "GONE_GIRL", "")
-	if err != nil || len(results) != 1 || results[0].Title != "FromTV" {
-		t.Fatalf("SearchDisc = (%+v, %v)", results, err)
+	hits, err := c.SearchDisc(context.Background(), "GONE_GIRL", "")
+	if err != nil || len(hits.Results) != 1 || hits.Results[0].Title != "FromTV" {
+		t.Fatalf("SearchDisc = (%+v, %v)", hits, err)
 	}
 	// One rung only: the label produced a single candidate.
 	if got := strings.Join(p.calls, ","); got != "movie:GONE GIRL,tv:GONE GIRL" {
 		t.Errorf("calls = %q, want one rung per pass", got)
+	}
+}
+
+// A label with a TV marker (here a disc-number token) runs the TV pass
+// first; the winning query — the deepest rung — crosses back with the
+// results for adoption scoring.
+func TestSearchDiscTVFirstOnDiscMarker(t *testing.T) {
+	var p *fakeProvider
+	p = &fakeProvider{name: "p", enabled: true, byType: map[MediaType]func() ([]Result, error){
+		Movie: okResults("FromMovie"),
+		// Only the deepest rung finds it, like the live TMDb case.
+		TV: func() ([]Result, error) {
+			if omdbQueryOf(t, p) == "FIREFLY" {
+				return okResults("FromTV")()
+			}
+			return nil, nil
+		},
+	}}
+	c := newTestChain([]string{"p"}, []string{"p"}, p)
+
+	hits, err := c.SearchDisc(context.Background(), "FIREFLYUS_D1", "")
+	if err != nil || len(hits.Results) != 1 || hits.Results[0].Title != "FromTV" {
+		t.Fatalf("SearchDisc = (%+v, %v)", hits, err)
+	}
+	if hits.Query != "FIREFLY" {
+		t.Errorf("winning query = %q, want the region rung", hits.Query)
+	}
+	// The TV pass ran first and hit on its deepest rung; the movie pass
+	// never ran.
+	if got := strings.Join(p.calls, ","); got != "tv:FIREFLYUS D1,tv:FIREFLYUS,tv:FIREFLY" {
+		t.Errorf("calls = %q", got)
+	}
+}
+
+// An episode-marker label flips the auto path the same way.
+func TestSearchDiscTVFirstOnEpisodeMarker(t *testing.T) {
+	p := &fakeProvider{name: "p", enabled: true, byType: map[MediaType]func() ([]Result, error){
+		Movie: okResults("FromMovie"),
+		TV:    okResults("FromTV"),
+	}}
+	c := newTestChain([]string{"p"}, []string{"p"}, p)
+
+	hits, err := c.SearchDisc(context.Background(), "SHOW_-_S01E01", "")
+	if err != nil || len(hits.Results) != 1 || hits.Results[0].Title != "FromTV" {
+		t.Fatalf("SearchDisc = (%+v, %v)", hits, err)
+	}
+	if hits.Query != "SHOW" {
+		t.Errorf("winning query = %q, want the marker-stripped label", hits.Query)
+	}
+	if got := strings.Join(p.calls, ","); got != "tv:SHOW" {
+		t.Errorf("calls = %q, want the TV pass only", got)
+	}
+}
+
+// TV-first is a pass order, not a media-type verdict: a TV-side miss
+// falls through to the movie pass immediately.
+func TestSearchDiscTVFirstFallsBackToMovie(t *testing.T) {
+	p := &fakeProvider{name: "p", enabled: true, byType: map[MediaType]func() ([]Result, error){
+		Movie: okResults("FromMovie"),
+		TV:    func() ([]Result, error) { return nil, nil },
+	}}
+	c := newTestChain([]string{"p"}, []string{"p"}, p)
+
+	hits, err := c.SearchDisc(context.Background(), "FIREFLYUS_D1", "")
+	if err != nil || len(hits.Results) != 1 || hits.Results[0].Title != "FromMovie" {
+		t.Fatalf("SearchDisc = (%+v, %v)", hits, err)
+	}
+	// The TV side ran its whole ladder and missed; the movie pass hit on
+	// its first rung and that rung crosses back as the winning query.
+	if got := strings.Join(p.calls, ","); got != "tv:FIREFLYUS D1,tv:FIREFLYUS,tv:FIREFLY,movie:FIREFLYUS D1" {
+		t.Errorf("calls = %q", got)
+	}
+	if hits.Query != "FIREFLYUS D1" {
+		t.Errorf("winning query = %q, want the rung that hit", hits.Query)
 	}
 }
 
@@ -129,9 +223,9 @@ func TestSearchDiscProviderErrorSkipsItsLadder(t *testing.T) {
 	}}
 	c := newTestChain([]string{"tmdb", "omdb"}, nil, boom, fine)
 
-	results, err := c.SearchDisc(context.Background(), "MARVELS_THE_AVENGERS", Movie)
-	if err != nil || len(results) != 1 || results[0].Title != "FromFine" {
-		t.Fatalf("SearchDisc = (%+v, %v)", results, err)
+	hits, err := c.SearchDisc(context.Background(), "MARVELS_THE_AVENGERS", Movie)
+	if err != nil || len(hits.Results) != 1 || hits.Results[0].Title != "FromFine" {
+		t.Fatalf("SearchDisc = (%+v, %v)", hits, err)
 	}
 	if got := len(boom.calls); got != 1 {
 		t.Errorf("errored provider ran %d candidates, want 1 then stop", got)

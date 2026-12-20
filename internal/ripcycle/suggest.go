@@ -19,19 +19,26 @@ import (
 // the suggestion policy around it.
 
 // shouldSearch reports whether a provider search is worth running for
-// cleanName: the naming chain must be enabled and the name searchable.
-// A drive's AutoNaming toggle is the insert-time site's own gate — it does
-// not belong here (the completion site has no drive toggle).
-func (c *Cycle) shouldSearch(cleanName string) bool {
-	return c.namer != nil && c.namer.Enabled() && naming.Searchable(cleanName)
+// discName: the naming chain must be enabled and the name searchable.
+// The raw name is the gate — the Query ladder owns all label cleaning
+// (a label that is only episode-marker furniture empties to no
+// candidates and fails honestly rather than silently). A drive's
+// AutoNaming toggle is the insert-time site's own gate — it does not
+// belong here (the completion site has no drive toggle).
+func (c *Cycle) shouldSearch(discName string) bool {
+	return c.namer != nil && c.namer.Enabled() && naming.Searchable(discName)
 }
 
 // suggest runs one naming search for a disc and adopts the result —
 // everything the two trigger sites used to re-state:
 //
+//   - The label translation: the raw disc name goes to the Query ladder
+//     as-is; naming owns every cleaning rule, the two sites pre-clean
+//     nothing.
 //   - The pass choice: a classified media type runs exactly that type's
-//     provider order (Search); unclassified runs the auto path (SearchAuto:
-//     movie pass, then immediate TV pass on shortfall).
+//     provider order (Search); unclassified runs the auto path — the TV
+//     pass first when the label carries a TV marker, the movie pass
+//     otherwise, the other pass immediately on shortfall.
 //   - The adoption rule: a manual name or drive accept that landed while
 //     the search ran wins — the record's own rule (AdoptMatchIfUnnamed).
 //   - The events: naming_match / naming_failed for the caller that speaks
@@ -49,8 +56,8 @@ func (c *Cycle) shouldSearch(cleanName string) bool {
 // up empty). Runs off the cycle lock; the provider passes are rate-limited
 // and slow, so callers must not be on the cycle lock or the drive event
 // loop's critical path.
-func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, mediaType string, sess *ripressession.Session, events bool) *naming.Result {
-	if !c.shouldSearch(cleanName) {
+func (c *Cycle) suggest(ctx context.Context, drivePath, discName, mediaType string, sess *ripressession.Session, events bool) *naming.Result {
+	if !c.shouldSearch(discName) {
 		if !events && c.namer != nil && c.namer.Enabled() {
 			// The completion site's skip log: the chain was willing, the
 			// name was not searchable. (The insert-time site logs its own
@@ -60,9 +67,9 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 		return nil
 	}
 
-	results, err := c.searchPasses(ctx, cleanName, mediaType)
+	hits, err := c.searchPasses(ctx, discName, mediaType)
 	if err != nil {
-		logger.Error("Metadata search failed", "drive", drivePath, "query", cleanName, "error", err)
+		logger.Error("Metadata search failed", "drive", drivePath, "query", discName, "error", err)
 		if events {
 			c.sse.Publish(sse.Event{
 				Type:    "naming_failed",
@@ -73,8 +80,8 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 		}
 		return nil
 	}
-	if len(results) == 0 {
-		logger.Info("Metadata search found no match", "drive", drivePath, "query", cleanName)
+	if len(hits.Results) == 0 {
+		logger.Info("Metadata search found no match", "drive", drivePath, "query", discName)
 		if events {
 			c.sse.Publish(sse.Event{
 				Type:    "naming_failed",
@@ -87,10 +94,13 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 	}
 
 	// The provider's top hit is its relevance opinion, not ours: the
-	// adoption rule prefers a title the disc label accounts for tightly
-	// (a junk title sharing one token scores low). Manual search never
-	// ranks — the user picks from the full list.
-	m, _ := naming.PickBest(results, cleanName)
+	// adoption rule prefers a title the winning rung accounts for tightly
+	// (a junk title sharing one token scores low). The scoring label is
+	// the winning query — the ladder's cleaned form — because the raw
+	// label's noise tokens ("FIREFLYUS_D1") share nothing with a real
+	// title. Manual search never ranks — the user picks from the full
+	// list.
+	m, _ := naming.PickBest(hits.Results, hits.Query)
 	if sess != nil {
 		sess.AdoptMatchIfUnnamed(m)
 	} else {
@@ -110,14 +120,16 @@ func (c *Cycle) suggest(ctx context.Context, drivePath, discName, cleanName, med
 }
 
 // searchPasses runs the provider passes for one suggestion: the Query
-// ladder derived from the disc label, walked per provider. A classified
-// media type runs exactly that type's order; unclassified runs the auto
-// path (movie pass first, TV pass immediately on shortfall). The disc
-// label is marketing text — the ladder is what turns it into findable
-// queries; a manual search never comes through here.
-func (c *Cycle) searchPasses(ctx context.Context, cleanName, mediaType string) ([]naming.Result, error) {
+// ladder derived from the raw disc label, walked per provider. A
+// classified media type runs exactly that type's order; unclassified
+// runs the auto path (TV pass first when the label carries a TV marker,
+// movie pass otherwise, the other pass immediately on shortfall). The
+// disc label is marketing text — the ladder is what turns it into
+// findable queries, and its winning rung crosses back inside the Hits
+// for adoption scoring; a manual search never comes through here.
+func (c *Cycle) searchPasses(ctx context.Context, discName, mediaType string) (naming.Hits, error) {
 	mt, _ := naming.MediaTypeOf(mediaType)
-	return c.namer.SearchDisc(ctx, cleanName, mt)
+	return c.namer.SearchDisc(ctx, discName, mt)
 }
 
 // coverageSuffix renders who will run the search and who was skipped, for

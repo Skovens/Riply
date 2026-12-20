@@ -1,25 +1,38 @@
 package naming
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // Query-ladder rules: the ranked candidate queries derived from one disc
-// label. Disc labels are marketing strings ("MARVELS_THE_AVENGERS"), not
-// titles; providers' fuzzy search answers the label as-is only when it
-// happens to equal the title (GONE_GIRL). The ladder's tiers:
+// label. The ladder owns the whole disc-label translation: callers pass
+// the raw disc name ("FIREFLYUS_D1", "SHOW_-_S01E01"), never a
+// pre-cleaned form. Disc labels are marketing strings
+// ("MARVELS_THE_AVENGERS"), not titles; providers' fuzzy search answers
+// the label as-is only when it happens to equal the title (GONE_GIRL).
+// The ladder's tiers:
 //
-//  1. the label normalized (underscores → spaces, whitespace collapsed)
+//  1. the label normalized, episode markers stripped ("SHOW - S01E01 -
+//     Pilot" → "SHOW"; the same strip ParseTitle applies, applied here
+//     after normalization so underscore-glued markers strip too)
 //  2. everything before an article dropped ("MARVELS THE AVENGERS" →
 //     "THE AVENGERS", "WALT DISNEY'S THE LION KING" → "THE LION KING")
 //  3. the label cleaned of marketing noise ("MARMADUKE 2020" →
 //     "MARMADUKE", "YAKARI4 NORSK" → "YAKARI", "MARMADUKE DVD3" →
-//     "MARMADUKE"): tokens with glued trailing digits stripped, bare year
-//     tokens and language-marker and format-marker tokens dropped
+//     "MARMADUKE", "FIREFLYUS D1" → "FIREFLYUS"): tokens with glued
+//     trailing digits stripped, bare year tokens and language-marker,
+//     format-marker and disc-number tokens dropped
 //  4. the last cleaned token alone, when the label is long enough to have
 //     a head worth dropping ("DISNEY PIXAR CARS" → "CARS")
+//  5. the cleaned form's trailing glued region code stripped
+//     ("FIREFLYUS" → "FIREFLY") — the deepest rung: a false positive
+//     ("STATUS" → "STAT") only costs one rate-limited request, never a
+//     wrong match at a higher rung
 //
-// Cap: four candidates per provider pass — each miss is a real rate-limited
-// request (OMDb free tier: 1 req/s). A manual search never walks the ladder:
-// the user's own query is their intent.
+// Cap: five candidates per provider pass — each miss is a real
+// rate-limited request (OMDb free tier: 1 req/s). A manual search never
+// walks the ladder: the user's own query is their intent.
 
 var articleTokens = map[string]bool{"the": true, "a": true, "an": true}
 
@@ -28,7 +41,27 @@ var articleTokens = map[string]bool{"the": true, "a": true, "an": true}
 // numbers come off first ("DVD3" → "dvd"). Extend as labels show new ones.
 var formatTokens = map[string]bool{
 	"dvd": true, "bluray": true, "uhd": true, "bd": true,
+	"disc": true, "disk": true,
 }
+
+// discNumberRe matches a disc-number marker token ("D1", "DISC3",
+// "DISK2") — the box-set position marker labels carry
+// ("FIREFLYUS_D1" = the US release, disc 1). Checked before
+// digit-stripping, so the digit survives as the marker's payload.
+var discNumberRe = regexp.MustCompile(`(?i)^(?:d|disc|disk)\d+$`)
+
+// regionCodes are the market markers labels glue onto the title token
+// ("FIREFLYUS" = the US release). Extend as labels show new codes.
+var regionCodes = []string{
+	"us", "uk", "de", "fr", "it", "se", "dk", "no", "nl", "ca", "au", "jp",
+}
+
+// minRegionStem is the shortest stem a glued region strip may leave
+// ("FIREFLYUS" → "FIREFLY" passes; "TITUS" would leave "TIT" — refused).
+// A 2-letter code is a common English ending, so the stem guard keeps
+// the rung from spawning junk queries for words like "STATUS" (→ "STAT"
+// still passes: an accepted wasted request) or "TITUS" (refused).
+const minRegionStem = 4
 
 // languageTokens are the language markers disc labels carry to name an
 // audio or subtitle track ("YAKARI4 NORSK" = the Norwegian release). The
@@ -48,9 +81,10 @@ func NormalizeLabel(label string) string {
 
 // Ladder returns the ranked candidate queries for one disc label,
 // normalized and deduplicated (case-insensitively), in try order. An empty
-// label yields no candidates.
+// label — or one that is only episode-marker furniture — yields no
+// candidates.
 func Ladder(label string) []string {
-	base := NormalizeLabel(label)
+	base := ParseTitle(NormalizeLabel(label))
 	if base == "" {
 		return nil
 	}
@@ -90,7 +124,50 @@ func Ladder(label string) []string {
 		}
 	}
 
+	// Tier 5: the cleaned form's trailing glued region code off — the
+	// deepest rung, appended last so a legit deeper rung ("AVENGERS")
+	// is never preempted by its own suffix ("AVENGER").
+	if region := stripRegionSuffix(strings.Join(cleaned, " ")); region != "" && !sameQuery(region, base) {
+		candidates = append(candidates, region)
+	}
+
 	return candidates
+}
+
+// tvMarker reports whether a normalized disc label carries a TV signal: an
+// episode/season marker ("SHOW - S01E01", "KLOVN S01", "EP 4") or a
+// disc-number token ("FIREFLYUS_D1") — a box-set position, the shape
+// season boxes are labelled with. The auto path's pass order reads it.
+func tvMarker(label string) bool {
+	if season, episode := ParseSeasonEpisode(label); season > 0 || episode > 0 {
+		return true
+	}
+	for _, tok := range strings.Fields(label) {
+		if discNumberRe.MatchString(tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripRegionSuffix strips a glued region code off the label's last token:
+// "FIREFLYUS" → "FIREFLY". A standalone region token ("FIREFLY US") is
+// left alone — the code must be glued to a stem of at least
+// minRegionStem characters, else the label returns unchanged.
+func stripRegionSuffix(label string) string {
+	tokens := strings.Fields(label)
+	if len(tokens) == 0 {
+		return ""
+	}
+	last := tokens[len(tokens)-1]
+	lower := strings.ToLower(last)
+	for _, code := range regionCodes {
+		if strings.HasSuffix(lower, code) && len(last)-len(code) >= minRegionStem {
+			tokens[len(tokens)-1] = last[:len(last)-len(code)]
+			return strings.Join(tokens, " ")
+		}
+	}
+	return ""
 }
 
 // cleanTokens applies the tier-3 rules to one normalized label's tokens,
@@ -98,6 +175,9 @@ func Ladder(label string) []string {
 func cleanTokens(tokens []string) []string {
 	out := make([]string, 0, len(tokens))
 	for _, t := range tokens {
+		if len(tokens) > 1 && discNumberRe.MatchString(t) {
+			continue
+		}
 		stripped := stripTrailingDigits(t)
 		if len(tokens) > 1 && noiseToken(stripped) {
 			continue

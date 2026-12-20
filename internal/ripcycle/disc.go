@@ -37,16 +37,17 @@ func (c *Cycle) Disc(n drive.DiscNotice) drive.DiscPlan {
 func (c *Cycle) discReady(n drive.DiscNotice) {
 	if c.namer != nil && c.namer.Enabled() {
 		if d, ok := c.scanner.Snapshot(n.Drive); ok && d.AutoNamingEnabled {
-			cleanName := naming.ParseTitle(n.DiscName)
-			if naming.Searchable(cleanName) {
-				logger.Info("Auto-naming started", "drive", n.Drive, "query", cleanName)
+			// The raw name is the gate and the query — the Query ladder
+			// owns every cleaning rule; nothing is pre-parsed here.
+			if naming.Searchable(n.DiscName) {
+				logger.Info("Auto-naming started", "drive", n.Drive, "query", n.DiscName)
 				c.positions.SetPending(n.Drive)
 				c.sse.Publish(sse.Event{
 					Type:    "naming_started",
 					Drive:   n.Drive,
-					Message: fmt.Sprintf("Searching metadata providers for %q%s...", cleanName, c.coverageSuffix("")),
+					Message: fmt.Sprintf("Searching metadata providers for %q%s...", n.DiscName, c.coverageSuffix("")),
 				})
-				go c.autoNamingSearch(n.Drive, n.DiscName, cleanName)
+				go c.autoNamingSearch(n.Drive, n.DiscName)
 			} else {
 				logger.Debug("Skipping auto-naming", "drive", n.Drive, "reason", "empty/unknown disc name")
 			}
@@ -62,14 +63,14 @@ func (c *Cycle) discReady(n drive.DiscNotice) {
 // TV pass on shortfall) off the cycle lock, stores the top match for the
 // drive and adopts it into any active session on that drive that is still
 // unnamed — a manual name or drive accept that landed meanwhile wins.
-func (c *Cycle) autoNamingSearch(drivePath, discName, cleanName string) {
+func (c *Cycle) autoNamingSearch(drivePath, discName string) {
 	defer c.positions.ClearPending(drivePath)
 	// The suggestion module owns the gates, the auto pass, the adoption
 	// (drive-scoped here: the position store plus unnamed active sessions)
 	// and the naming_match / naming_failed events; this site owns only the
 	// insert timing — the pending flag and the naming_started event were
 	// published synchronously in discReady.
-	c.suggest(c.baseCtx, drivePath, discName, cleanName, "", nil, true)
+	c.suggest(c.baseCtx, drivePath, discName, "", nil, true)
 }
 
 // duplicateWarning checks library history for a previous rip of this disc

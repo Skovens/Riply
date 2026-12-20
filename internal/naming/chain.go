@@ -213,14 +213,25 @@ func (c *Chain) clearCache() {
 	c.cacheMu.Unlock()
 }
 
+// Hits is one disc-search outcome: the winning rung's result set and the
+// query that produced it. Adoption scores the results against the winning
+// query — the ladder's cleaned form — not the raw disc label, whose
+// noise tokens would otherwise share nothing with a real title
+// ("FIREFLYUS_D1" vs "Firefly").
+type Hits struct {
+	Query   string
+	Results []Result
+}
+
 // searchOrder walks the order skipping disabled providers. For each
 // provider, its full Query ladder is tried — each candidate is a real,
 // cached request (cache checked and stored per candidate) — before the
 // next provider runs. A provider error abandons that provider's remaining
 // candidates (the next one is likelier to answer); empty result sets move
-// on to the next candidate. First non-empty result set wins; if every
-// enabled provider errored, the last error is returned.
-func (c *Chain) searchOrder(ctx context.Context, queries []string, mediaType MediaType, order []Provider) ([]Result, error) {
+// on to the next candidate. First non-empty result set wins, and the
+// winning query crosses back with the results; if every enabled provider
+// errored, the last error is returned.
+func (c *Chain) searchOrder(ctx context.Context, queries []string, mediaType MediaType, order []Provider) ([]Result, string, error) {
 	var lastErr error
 	for _, p := range order {
 		if !p.Enabled() {
@@ -230,12 +241,12 @@ func (c *Chain) searchOrder(ctx context.Context, queries []string, mediaType Med
 			key := cacheKey(string(mediaType), query)
 			if results, ok := c.cachedSearch(key); ok {
 				logger.Debug("Search cache hit", "type", string(mediaType), "query", query, "count", len(results))
-				return results, nil
+				return results, query, nil
 			}
 			results, err := p.Search(ctx, query, mediaType)
 			if err != nil {
 				if ctx.Err() != nil {
-					return nil, err
+					return nil, "", err
 				}
 				lastErr = err
 				logger.Warn("Metadata provider search failed", "provider", p.Name(), "query", query, "error", err)
@@ -245,48 +256,56 @@ func (c *Chain) searchOrder(ctx context.Context, queries []string, mediaType Med
 				continue
 			}
 			c.storeSearch(key, results)
-			return results, nil
+			return results, query, nil
 		}
 	}
 	if lastErr != nil {
-		return nil, lastErr
+		return nil, "", lastErr
 	}
-	return nil, nil
+	return nil, "", nil
 }
 
 // searchOne runs one provider pass: a media type's order over the given
 // candidates.
-func (c *Chain) searchOne(ctx context.Context, queries []string, mediaType MediaType) ([]Result, error) {
+func (c *Chain) searchOne(ctx context.Context, queries []string, mediaType MediaType) ([]Result, string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	order := c.orderFor(mediaType)
 	if !anyEnabled(order) {
-		return nil, errors.New("no metadata provider enabled")
+		return nil, "", errors.New("no metadata provider enabled")
 	}
 	return c.searchOrder(ctx, queries, mediaType, order)
 }
 
 // Search runs the given media type's order with that type's filter. The
-// manual path: the query is sent verbatim — no Query ladder.
+// manual path: the query is sent verbatim — no Query ladder, and the
+// caller already knows its own query.
 func (c *Chain) Search(ctx context.Context, query string, mediaType MediaType) ([]Result, error) {
-	return c.searchOne(ctx, []string{query}, mediaType)
+	results, _, err := c.searchOne(ctx, []string{query}, mediaType)
+	return results, err
 }
 
-// SearchDisc runs the disc-label path: the Query ladder derived from label,
-// walked per provider. A classified mediaType runs exactly that type's
-// order; an empty one runs the auto path — movie pass first, TV pass
-// immediately on shortfall. This is the only entry point that walks the
-// ladder: manual searches carry the user's own query.
-func (c *Chain) SearchDisc(ctx context.Context, label string, mediaType MediaType) ([]Result, error) {
+// SearchDisc runs the disc-label path: the Query ladder derived from the
+// raw disc label, walked per provider. A classified mediaType runs
+// exactly that type's order; an empty one runs the auto path — the TV
+// pass first when the label carries a TV marker (an episode/season
+// marker or a disc-number token, tvMarker), the movie pass first
+// otherwise, and the other pass immediately on shortfall either way.
+// This is the only entry point that walks the ladder: manual searches
+// carry the user's own query.
+func (c *Chain) SearchDisc(ctx context.Context, label string, mediaType MediaType) (Hits, error) {
 	queries := Ladder(label)
 	if len(queries) == 0 {
-		return nil, nil
+		return Hits{}, nil
 	}
 	if mediaType != "" {
-		return c.searchOne(ctx, queries, mediaType)
+		results, query, err := c.searchOne(ctx, queries, mediaType)
+		return Hits{Query: query, Results: results}, err
 	}
-	return c.searchAutoQueries(ctx, queries)
+	// The TV marker reads the normalized label: underscores break the
+	// marker regexes ("SHOW_-_S01E01").
+	return c.searchAutoQueries(ctx, queries, tvMarker(NormalizeLabel(label)))
 }
 
 // Skipped is a provider in a try-order that will not run, and why.
@@ -311,47 +330,53 @@ func (c *Chain) Coverage(mediaType MediaType) (running []string, skipped []Skipp
 	return running, skipped
 }
 
-// searchAutoQueries runs the auto path over the given candidates: movie
-// pass first; when the movie side comes up short (every enabled provider
-// errored or returned empty), the TV pass runs immediately in the same
-// goroutine — never gated on rip state. Errors from the movie pass never
-// abort the TV pass, and a movie-pass error only surfaces when the TV
-// pass comes up empty too.
-func (c *Chain) searchAutoQueries(ctx context.Context, queries []string) ([]Result, error) {
+// searchAutoQueries runs the auto path over the given candidates: the TV
+// pass first when tvFirst (the label carries a TV marker — a disc-number
+// token or an episode/season marker), the movie pass first otherwise;
+// whichever side comes up short (every enabled provider errored or
+// returned empty) hands over to the other immediately, in the same
+// goroutine — never gated on rip state. A pass's error never aborts the
+// other, and only surfaces when both sides come up empty.
+func (c *Chain) searchAutoQueries(ctx context.Context, queries []string, tvFirst bool) (Hits, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Hits{}, err
+	}
+	first, second := Movie, TV
+	if tvFirst {
+		first, second = TV, Movie
 	}
 	var lastErr error
 
-	results, err := c.searchOne(ctx, queries, Movie)
+	results, query, err := c.searchOne(ctx, queries, first)
 	if ctx.Err() != nil {
-		return nil, err
+		return Hits{}, err
 	}
 	if err != nil {
 		lastErr = err
 	} else if len(results) > 0 {
-		return results, nil
+		return Hits{Query: query, Results: results}, nil
 	}
 
-	// Movie side exhausted → TV side, immediately.
-	results, err = c.searchOne(ctx, queries, TV)
+	// First side exhausted → the other side, immediately.
+	results, query, err = c.searchOne(ctx, queries, second)
 	if len(results) > 0 {
-		return results, nil
+		return Hits{Query: query, Results: results}, nil
 	}
 	if err != nil {
 		if lastErr != nil {
-			return nil, lastErr
+			return Hits{}, lastErr
 		}
-		return nil, err
+		return Hits{}, err
 	}
-	return results, nil
+	return Hits{Query: query, Results: results}, nil
 }
 
 // SearchAuto is the manual, unclassified search: one verbatim query over
 // the auto path (movie pass, then TV pass on shortfall). Never walks the
 // Query ladder — the query is the user's own.
 func (c *Chain) SearchAuto(ctx context.Context, query string) ([]Result, error) {
-	return c.searchAutoQueries(ctx, []string{query})
+	hits, err := c.searchAutoQueries(ctx, []string{query}, false)
+	return hits.Results, err
 }
 
 // ManualSearch answers the search modal's typed query: a trailing

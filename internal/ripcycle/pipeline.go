@@ -267,10 +267,6 @@ func (c *Cycle) finishRip(session *rs.Session, drivePath, outDir, discName strin
 		logger.Info("Auto-naming match available", "title", autoMatch.Title, "year", autoMatch.Year)
 	}
 	sessionMatch := session.CurrentMatch()
-	cleanName := parsedTitle
-	if cleanName == "" {
-		cleanName = discName
-	}
 
 	// The fallback: when the session carries no match (no auto-match at
 	// insert time), the suggestion module searches and adopts — session-
@@ -283,8 +279,9 @@ func (c *Cycle) finishRip(session *rs.Session, drivePath, outDir, discName strin
 		if mt, ok := guess.MediaType(); ok {
 			mediaType = string(mt)
 		}
-		// The adopted result lands on the session inside the module.
-		c.suggest(c.baseCtx, drivePath, discName, cleanName, mediaType, session, false)
+		// The adopted result lands on the session inside the module; the
+		// raw disc name crosses — naming owns the label translation.
+		c.suggest(c.baseCtx, drivePath, discName, mediaType, session, false)
 	}
 
 	// Snapshot dirs (config accessor is itself race-safe vs a concurrent
