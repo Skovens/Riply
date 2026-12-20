@@ -4,7 +4,7 @@
 // dispatch() calls, renders toasts and banners, and binds the few static DOM
 // islands (nav, settings form, dir modal frame, modals' close buttons).
 import { renderDrives, renderRips, renderLibrarySummary, renderLibrarySeries, renderLibraryMovies, renderSearchResults, renderDirListing, formatProgress, transferSlotHtml, transferText, esc } from './render.js';
-import { splitCommand, joinCommand, presetFor, BACKEND_PRESETS } from './command-args.js';
+import { configToForm, formToUpdates, formEquals, presetFor, BACKEND_PRESETS } from './command-args.js';
 
 export function mountUI(root, store) {
   const $ = id => document.getElementById(id);
@@ -83,10 +83,14 @@ export function mountUI(root, store) {
       $('scan-library').disabled = state.scanBusy;
     }
 
-    // settings form population: only the FIRST config resolution fills the
-    // form (today's parity — a reconnect refetch must not clobber typing)
-    if (state.config && lastConfigRev === -1) {
-      fillSettings(state.config);
+    // settings form population: the FIRST config resolution fills the form;
+    // every later server config change refills only a clean form (the
+    // mapping's formEquals — field values still read back what the server
+    // last served), so a second tab's save resyncs this tab while
+    // mid-typing is never clobbered.
+    if (state.config && lastConfigRev !== state.rev.config) {
+      const read = lastConfigRev === -1 ? null : readForm();
+      if (read === null || formEquals(read, state.config)) fillSettings(state.config);
       lastConfigRev = state.rev.config;
     }
     fillPaths(state);
@@ -175,23 +179,42 @@ export function mountUI(root, store) {
     }
   }
 
+  // The form mapping (command-args.js) owns what a field displays and what
+  // a save sends; the DOM shell only reads and writes elements. readForm
+  // mirrors configToForm's keys — null when no settings form exists.
+  function readForm() {
+    if (!$('settings-form')) return null;
+    const text = id => $(id) ? $(id).value : '';
+    const check = id => $(id) ? $(id).checked : false;
+    return {
+      movies_dir: text('movies_dir'),
+      tv_shows_dir: text('tv_shows_dir'),
+      temp_dir: text('temp_dir'),
+      http_port: text('http_port'),
+      temp_fill_limit_percent: text('temp_fill_limit_percent'),
+      move_fill_limit_percent: text('move_fill_limit_percent'),
+      makemkv_command: text('makemkv_command'),
+      tmdb_api_key: text('tmdb_api_key'),
+      omdb_api_key: text('omdb_api_key'),
+      metadata_primary_movies: text('metadata_primary_movies'),
+      metadata_primary_tv: text('metadata_primary_tv'),
+      metadata_fallback_movies: check('metadata_fallback_movies'),
+      metadata_fallback_tv: check('metadata_fallback_tv'),
+      auto_sequence: check('auto_sequence'),
+    };
+  }
+
   function fillSettings(cfg) {
-    const set = (id, fn) => { const el = $(id); if (el) fn(el); };
-    set('movies_dir', el => el.value = cfg.movies_dir || '');
-    set('tv_shows_dir', el => el.value = cfg.tv_shows_dir || '');
-    set('temp_dir', el => el.value = cfg.temp_dir || '');
-    set('http_port', el => el.value = cfg.http_port || 3000);
-    set('makemkv_command', el => el.value = joinCommand(cfg.makemkv_command || []));
-    set('makemkv_backend_preset', el => el.value = presetFor(joinCommand(cfg.makemkv_command || [])));
-    set('auto_sequence', el => el.checked = cfg.auto_sequence !== false);
-    set('temp_fill_limit_percent', el => el.value = cfg.temp_fill_limit_percent ?? 80);
-    set('move_fill_limit_percent', el => el.value = cfg.move_fill_limit_percent ?? 95);
-    const movieOrder = (cfg.metadata?.movies?.length) ? cfg.metadata.movies : ['tmdb'];
-    const tvOrder = (cfg.metadata?.tv?.length) ? cfg.metadata.tv : ['tmdb'];
-    set('metadata_primary_movies', el => el.value = movieOrder[0]);
-    set('metadata_primary_tv', el => el.value = tvOrder[0]);
-    set('metadata_fallback_movies', el => el.checked = movieOrder.length > 1);
-    set('metadata_fallback_tv', el => el.checked = tvOrder.length > 1);
+    for (const [id, value] of Object.entries(configToForm(cfg))) {
+      const el = $(id);
+      if (!el) continue;
+      if (typeof value === 'boolean') el.checked = value;
+      else el.value = value;
+    }
+    // display-only two-way binding: the preset select reads back from the
+    // command input; it is never part of the wire body.
+    const preset = $('makemkv_backend_preset');
+    if (preset) preset.value = presetFor($('makemkv_command')?.value || '');
   }
 
   function fillPaths(state) {
@@ -349,35 +372,11 @@ export function mountUI(root, store) {
   });
   $('settings-form')?.addEventListener('submit', async e => {
     e.preventDefault();
-    const updates = {
-      movies_dir: $('movies_dir').value,
-      tv_shows_dir: $('tv_shows_dir').value,
-      temp_dir: $('temp_dir').value,
-      http_port: parseInt($('http_port').value) || 3000,
-      auto_sequence: $('auto_sequence').checked,
-      temp_fill_limit_percent: parseInt($('temp_fill_limit_percent').value) || 0,
-      move_fill_limit_percent: parseInt($('move_fill_limit_percent').value) || 0,
-      makemkv_command: splitCommand($('makemkv_command').value),
-    };
-    const providers = {};
-    const tmdbKey = $('tmdb_api_key').value;
-    const omdbKey = $('omdb_api_key').value;
-    if (tmdbKey) providers.tmdb = { api_key: tmdbKey };
-    if (omdbKey) providers.omdb = { api_key: omdbKey };
-    if (Object.keys(providers).length) updates.providers = providers;
-
-    // Providers that hold a key: typed this session, or configured earlier
-    // (GET /api/config redacts values but names the providers).
-    const known = ['tmdb', 'omdb'].filter(name => providers[name] || (store.state().config?.providers && store.state().config.providers[name]?.api_key !== undefined));
-    const moviePrimary = $('metadata_primary_movies').value;
-    const tvPrimary = $('metadata_primary_tv').value;
-    const movieFallback = $('metadata_fallback_movies').checked;
-    const tvFallback = $('metadata_fallback_tv').checked;
-    updates.metadata = {
-      movies: [moviePrimary, ...(movieFallback ? known.filter(n => n !== moviePrimary) : [])],
-      tv: [tvPrimary, ...(tvFallback ? known.filter(n => n !== tvPrimary) : [])],
-    };
-    await store.dispatch('config.save', { updates }).catch(() => {});
+    // The DOM shell only reads the fields; the Command catalog's body
+    // builder (the form mapping) owns what saving sends — a blank numeric
+    // field omits its key (a cleared fill limit keeps its protection) and
+    // the provider names come from the config, never hardcoded.
+    await store.dispatch('config.save', { read: readForm() }).catch(() => {});
   });
 
   // Liveness (page): the server runs newer code than this page and a

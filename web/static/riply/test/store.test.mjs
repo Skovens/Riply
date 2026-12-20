@@ -163,7 +163,8 @@ test('heartbeat with a different asset hash flags stale code once', () => {
   let fetch = lastFetch(effects, 'main');
   store.view('main', mainView([driveRipping]), fetch.seq);
 
-  // heartbeats are the status fetch source (one heartbeat, one status read)
+  // heartbeats are the status fetch source (one heartbeat, one status read
+  // plus the config beat)
   store.event({ type: 'heartbeat' });
   store.view('status', { makemkv_available: true, version: 'v', assets_hash: 'aaa' }, lastFetch(effects, 'status').seq);
   assert.equal(state().codeStale, false, 'first status boots the page');
@@ -177,6 +178,35 @@ test('heartbeat with a different asset hash flags stale code once', () => {
   store.event({ type: 'heartbeat' });
   store.view('status', { makemkv_available: true, version: 'v', assets_hash: 'ccc' }, lastFetch(effects, 'status').seq);
   assert.equal(effects.filter(e => e.kind === 'custom' && e.name === 'staleCode').length, 1, 'fired once');
+});
+
+// The heartbeat's config beat: no SSE event carries a config change, so the
+// beat is the only same-connection channel that can surface one (another
+// tab's save, a config.toml edit). The settings form refills only a
+// not-dirty form on top of it — mid-typing is never clobbered.
+test('heartbeat refetches config alongside status', () => {
+  const { store, effects } = setup();
+  store.start();
+  const base = effects.length;
+  store.event({ type: 'heartbeat' });
+  assert.ok(lastFetchSince(effects, 'status', base), 'status beat unchanged');
+  assert.ok(lastFetchSince(effects, 'config', base), 'config beat added');
+});
+
+// config.save: no SSE event carries a config change and the PUT reply is
+// not applied to state, so the reply's refetch is the one channel that
+// pulls server truth into state.config after a save — another tab's change
+// included. Without it this tab's next Save silently reverted the other
+// tab's edits.
+test('config.save refetches the config view on success', () => {
+  const { store, effects } = setup();
+  store.start();
+  const before = effects.filter(e => e.kind === 'fetch' && e.view === 'config').length;
+  store.dispatch('config.save', { read: { movies_dir: '/m' } });
+  const send = lastSend(effects);
+  store.commandResult(send.key, true, {});
+  const after = effects.filter(e => e.kind === 'fetch' && e.view === 'config').length;
+  assert.ok(after > before, 'config refetched after the save');
 });
 
 // --- rip.acceptAllTitles: the intent layer's sequential accept loop -------

@@ -56,14 +56,20 @@ export const OVERLAYS = {
 };
 
 // Synthetic events the store consumes (never arrives over the wire).
+// The heartbeat also refetches config: no SSE event carries a config
+// change, and the beat is the only same-connection channel that can
+// surface one (another tab's save, a config.toml edit). The settings
+// form's refill is not-dirty-guarded (GLOSSARY.md: Form mapping), so the
+// beat never clobbers a form mid-typing.
 export const SYNTHETIC = {
-  heartbeat: (s) => [fetchEffectOf(s, 'status')],
+  heartbeat: (s) => [fetchEffectOf(s, 'status'), fetchEffectOf(s, 'config')],
 };
 
 // What a reconnect (or first connect) resyncs: the atomic /api/view for the
-// main surfaces plus the library. Config and paths load once at start — a
-// reconnect refetch would clobber a settings form mid-typing.
-export const REFRESH_ON_OPEN = ['main', 'library'];
+// main surfaces plus the library and the config. A reconnect config refetch
+// is safe since the not-dirty refill guard exists — a settings form
+// mid-typing is never clobbered.
+export const REFRESH_ON_OPEN = ['main', 'library', 'config'];
 
 // Internal: build a fetch effect, bumping the view's monotonic seq so a fetch
 // issued before an event can never overwrite state applied after it.

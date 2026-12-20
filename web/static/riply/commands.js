@@ -1,4 +1,5 @@
 import { fetchEffectOf } from './policy.js';
+import { formToUpdates } from './command-args.js';
 
 // Command catalog — the one home for (intent → HTTP request). The Store
 // (frontend) resolves a dispatch() through this table: it builds the URL and
@@ -132,8 +133,16 @@ export const COMMANDS = {
   },
   'config.save': {
     method: 'PUT', url: () => '/api/config',
-    body: (st, a) => a.updates,
+    // The catalog's body is built by the form mapping (command-args.js):
+    // blank numeric fields omit their key, provider names come from the
+    // config itself. The dispatch carries the form's field read.
+    body: (st, a) => formToUpdates(a.read, st.config),
     success: () => 'Settings saved',
+    // No SSE event carries a config change, so this refetch is the one
+    // channel that pulls server truth back after a save — another tab's
+    // change included. Without it state.config stayed at whatever start()
+    // fetched and this tab's next Save silently reverted it.
+    refetch: ['config'],
     after: (st, r, a, effects) => { effects.push({ kind: 'custom', name: 'clearProviderKeys' }); },
   },
   // The modal's result pick (render.js emits data-cmd="search.pick"
