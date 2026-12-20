@@ -101,7 +101,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*rs.Session, error) {
 	if acc, ok := c.positions.TakeAccept(drivePath); ok {
 		a := acc.result
 		session.SetMatch(&a)
-		session.QueueRequest(&rs.QueuedRequest{Match: &a, Season: acc.season, Episode: acc.episode})
+		session.QueueRequest(&rs.QueuedRequest{Match: &a, Season: acc.season, Episode: acc.episode, Count: acc.count})
 	}
 	c.rips[c.ripCount] = session
 	c.mu.Unlock()

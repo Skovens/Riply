@@ -12,9 +12,10 @@ import (
 	"riply/internal/rip"
 )
 
-// tvRipper writes two MKVs of different sizes and completes immediately.
-// Sizes are deliberately close-to-equal so the classifier could go either way;
-// the test forces TV-ness through the accept request metadata.
+// tvRipper writes two MKVs and completes immediately. Both files sit in the
+// size cluster (≥75% of the largest), so both are episodes in title order —
+// the move slice's Episode-estimate semantics (move_n1_test.go does the
+// same). The test forces TV-ness through the accept request metadata.
 type tvRipper struct{}
 
 func (r *tvRipper) GetDiscName(_ context.Context, _ string) (string, error) {
@@ -28,9 +29,8 @@ func (r *tvRipper) Rip(ctx context.Context, _ string, outDir string, _ int64) <-
 	go func() {
 		defer close(ch)
 		_ = os.MkdirAll(outDir, 0o755)
-		// title_t01 is the biggest file → becomes episode 1.
 		_ = os.WriteFile(filepath.Join(outDir, "title_t01.mkv"), make([]byte, 1<<20), 0o644)
-		_ = os.WriteFile(filepath.Join(outDir, "title_t00.mkv"), make([]byte, 512), 0o644)
+		_ = os.WriteFile(filepath.Join(outDir, "title_t00.mkv"), make([]byte, 1<<20), 0o644)
 	}()
 	return ch
 }
@@ -77,8 +77,8 @@ func TestDriveAcceptTVLandsSeasonLayout(t *testing.T) {
 	moviesDir := tc.moviesDir
 	seasonDir := filepath.Join(moviesDir, "KLOVN (2010)", "Season 1")
 
-	ep1 := filepath.Join(seasonDir, "KLOVN - S01E01 - title_t01.mkv") // biggest → first
-	ep2 := filepath.Join(seasonDir, "KLOVN - S01E02 - title_t00.mkv")
+	ep1 := filepath.Join(seasonDir, "KLOVN - S01E01 - title_t00.mkv") // title index order
+	ep2 := filepath.Join(seasonDir, "KLOVN - S01E02 - title_t01.mkv")
 	for _, p := range []string{ep1, ep2} {
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("missing episode file %v: %v", p, err)

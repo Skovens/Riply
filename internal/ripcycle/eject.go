@@ -145,7 +145,10 @@ func (c *Cycle) setName(cmd SetName) (Reply, error) {
 	// A manual rename overwrites the position and every active session
 	// (the match-adoption seam's renameMatch); it displaces a pending
 	// drive accept on the way.
-	c.renameMatch(cmd.DrivePath, match)
+	// The anchor rides the pick: a TV pick's TvSeason/TvEpisode/TvCount
+	// store with the match (a later pick replaces it); a movie pick passes
+	// zeros — no anchor stored.
+	c.renameMatch(cmd.DrivePath, match, cmd.TvSeason, cmd.TvEpisode, cmd.TvCount)
 	c.positions.ClearAccept(cmd.DrivePath)
 
 	c.sse.Publish(sse.Event{
@@ -156,6 +159,30 @@ func (c *Cycle) setName(cmd SetName) (Reply, error) {
 	})
 	logger.Info("Manual name set", "drive", cmd.DrivePath, "name", match.Title)
 	return Accepted{Title: match.Title}, nil
+}
+
+// adoptAnchor fills the request's empty anchor dims from the drive's naming
+// position: a stored pre-rip accept's position first, else the naming
+// match's anchor (the Anchor a pick carried, GLOSSARY.md: Anchor). The
+// empty-body accept the frontend sends after a pick adopts the position's
+// stored values wholesale; an explicit request value wins.
+func (c *Cycle) adoptAnchor(drivePath string, req accept.Request) (season, episode, count int) {
+	season, episode, count = req.TvSeason, req.TvEpisode, req.TvCount
+	if acc, ok := c.positions.PeekAccept(drivePath); ok {
+		if season == 0 {
+			season = acc.season
+		}
+		if episode == 0 {
+			episode = acc.episode
+		}
+		if count == 0 {
+			count = acc.count
+		}
+	}
+	if season == 0 && episode == 0 && count == 0 {
+		return c.positions.Anchor(drivePath)
+	}
+	return season, episode, count
 }
 
 // acceptOutcome is the one home where a coordinator Result becomes a
@@ -206,6 +233,7 @@ func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error)
 			c.mu.Unlock()
 			return nil, ErrNoSuggestion
 		}
+		season, episode, count := c.adoptAnchor(drivePath, req)
 		c.mu.Unlock()
 		ripReq := req
 		ripReq.Provider = res.Provider
@@ -214,6 +242,9 @@ func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error)
 		ripReq.Year = res.Year
 		ripReq.Poster = res.Poster
 		ripReq.IsTV = res.IsTV
+		ripReq.TvSeason = season
+		ripReq.TvEpisode = episode
+		ripReq.TvCount = count
 		logger.Info("Drive accept routed to active rip", "drive", drivePath, "rip", sess.ID, "title", res.Title)
 		return c.acceptRip(sess.ID, ripReq)
 	}
@@ -234,10 +265,12 @@ func (c *Cycle) acceptDrive(drivePath string, req accept.Request) (Reply, error)
 		return nil, ErrNoSuggestion
 	}
 
+	season, episode, count := c.adoptAnchor(drivePath, req)
 	c.positions.Accept(drivePath, driveAccept{
 		result:  res,
-		season:  req.TvSeason,
-		episode: req.TvEpisode,
+		season:  season,
+		episode: episode,
+		count:   count,
 	})
 	c.mu.Unlock()
 

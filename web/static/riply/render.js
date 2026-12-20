@@ -70,6 +70,26 @@ function driveCard(st, d, index) {
       discInfoHtml = `<div class="disc-info">No disc</div>`;
   }
 
+  // The anchor row (GLOSSARY.md: Anchor (first episode)): the server stored
+  // an anchor on the drive's naming position (set by a TV search pick), so
+  // the season + first episode + episode count are editable right here and
+  // submit through the drive.setName PUT — the same match fields the pick
+  // sent, plus tv_season and tv_count. Pre-fill: the server's anchor, else
+  // the card's Suggestion disposition, else season 1 / episode 1; a blank
+  // count sends no tv_count (count unknown).
+  let anchorHtml = '';
+  if (d.anchor) {
+    const season = d.anchor.season || d.suggestion?.season || 1;
+    const episode = d.anchor.episode || d.suggestion?.episode || 1;
+    const count = d.anchor.count || '';
+    anchorHtml = `
+      <div class="anchor-row">
+        <label class="anchor-field">Season <input type="number" min="1" id="drive-anchor-season-${index}" value="${esc(String(season))}"></label>
+        <label class="anchor-field">First episode <input type="number" min="1" id="drive-anchor-episode-${index}" value="${esc(String(episode))}"></label>
+        <label class="anchor-field">Episodes on disc <input type="number" min="0" id="drive-anchor-count-${index}" value="${esc(String(count))}"></label>
+        <button class="btn btn-success btn-small" data-cmd="drive.setName" data-drive-index="${index}" data-season-field="drive-anchor-season-${index}" data-count-field="drive-anchor-count-${index}" ${busy(st, 'drive.setName', { driveIndex: index }) ? 'disabled' : ''}>Save anchor</button>
+      </div>`;
+  }
   // A live activity line for the other card kinds: the placeholder copy
   // above covers the reading card; everywhere else the line joins the
   // thumbnail overlay (e.g. a ripping drive queued behind another disc's
@@ -184,6 +204,7 @@ function driveCard(st, d, index) {
         <span class="state-badge ${stateClass}">${stateLabel}</span>
       </div>
       ${discInfoHtml}
+      ${anchorHtml}
       <div class="card-footer">
       <label class="auto-naming-toggle">
         <input type="checkbox" ${d.auto_naming_enabled ? 'checked' : ''} data-cmd="drive.autoNaming" data-drive-index="${index}">
@@ -315,7 +336,10 @@ function ripRow(st, r) {
       break;
     }
     case 'accept':
-      actions = `<button class="btn btn-success" data-cmd="rip.accept" data-rip="${r.id}" ${busy(st, 'rip.accept', { rip: r.id }) ? 'disabled' : ''}>Accept & Move</button>`;
+      // The Accept submit carries the season/first-episode the inline
+      // anchor inputs hold (read at dispatch time by ui.js): the post-rip
+      // answer re-resolves the placement (GLOSSARY.md: Anchor).
+      actions = `<button class="btn btn-success" data-cmd="rip.accept" data-rip="${r.id}" data-season-field="rip-anchor-season-${r.id}" data-episode-field="rip-anchor-episode-${r.id}" ${busy(st, 'rip.accept', { rip: r.id }) ? 'disabled' : ''}>Accept & Move</button>`;
       break;
     case 'accept_all':
       actions = `<button class="btn btn-success" data-cmd="rip.acceptAllTitles" data-rip="${r.id}">Accept All & Move</button>`;
@@ -325,9 +349,34 @@ function ripRow(st, r) {
       break;
   }
 
-  const autofillHtml = (r.media_type === 'tv' && r.season_number > 0)
-    ? `<div class="next-up">Autofilled from library: starting S${String(r.season_number).padStart(2, '0')}E${String(r.episode_number || 1).padStart(2, '0')}</div>`
+  // The resolved starting position: the Anchor (first episode) when the
+  // server stored one, else the rip's existing season fields; nothing
+  // prints when neither names a position.
+  const startSeason = (r.anchor && r.anchor.season) || r.season_number || 0;
+  const startEpisode = (r.anchor && r.anchor.episode) || r.episode_number || 1;
+  const autofillHtml = (r.media_type === 'tv' && startSeason > 0)
+    ? `<div class="next-up">Autofilled from library: starting S${String(startSeason).padStart(2, '0')}E${String(startEpisode).padStart(2, '0')}</div>`
     : '';
+
+  // The accept-queue confirmation (the Episode estimate cluster + Anchor):
+  // the estimate line names the count only when the server measured one,
+  // and a completed TV rip edits its season + first episode right on the
+  // row — the Accept submit reads those inputs at dispatch time.
+  const estimate = r.episode_estimate || 0;
+  let estimateHtml = '';
+  let ripAnchorHtml = '';
+  if (r.media_type === 'tv' && (r.anchor || estimate > 0 || r.season_number > 0)) {
+    if (estimate > 0) {
+      estimateHtml = `<div class="estimate-line">This disc looks like it holds ${esc(String(estimate))} episodes</div>`;
+    }
+    const season = (r.anchor && r.anchor.season) || r.season_number || 1;
+    const episode = (r.anchor && r.anchor.episode) || r.episode_number || 1;
+    ripAnchorHtml = `
+      <div class="anchor-row">
+        <label class="anchor-field">Season <input type="number" min="1" id="rip-anchor-season-${r.id}" value="${esc(String(season))}"></label>
+        <label class="anchor-field">First episode <input type="number" min="1" id="rip-anchor-episode-${r.id}" value="${esc(String(episode))}"></label>
+      </div>`;
+  }
 
   const mediaBadge = r.media_type === 'tv'
     ? '<span class="media-badge media-tv">TV</span>'
@@ -352,6 +401,8 @@ function ripRow(st, r) {
       </div>
       <div class="actions">${actions}</div>
       ${parkedErrorHtml}
+      ${ripAnchorHtml}
+      ${estimateHtml}
       ${autofillHtml}
       <div class="transfer-slot" data-transfer-slot="${r.id}">${transferSlotHtml(st.transfers[r.id])}</div>
       ${hasTitles ? `<div class="titles-panel">${titlesHtml}</div>` : ''}

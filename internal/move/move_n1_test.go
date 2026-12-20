@@ -1,7 +1,6 @@
 package move
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,8 +17,9 @@ func TestMoveTVSeasonLayout(t *testing.T) {
 	if err := os.MkdirAll(ripDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	// biggest file first in episode order
-	if err := os.WriteFile(filepath.Join(ripDir, "title_t01.mkv"), make([]byte, 512), 0o644); err != nil {
+	// Both files are in the size cluster (≥75% of the largest), so the
+	// sequence follows the title index: t00 → E03, t01 → E04.
+	if err := os.WriteFile(filepath.Join(ripDir, "title_t01.mkv"), make([]byte, 1<<20), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(ripDir, "title_t00.mkv"), make([]byte, 1<<20), 0o644); err != nil {
@@ -56,9 +56,11 @@ func TestMoveTVSeasonLayout(t *testing.T) {
 	}
 }
 
-// N1: re-accepting an overlapping episode range is a collision — the move
-// aborts untouched unless overridden, and the colliding rip's file stays in
-// its rip dir.
+// N1: re-accepting an overlapping episode range is a per-episode collision
+// — the colliding destinations are held back (nothing else is in the plan
+// here, so nothing moves), the original episode is never overwritten, and
+// the colliding rip's file stays in its rip dir for the MovePlanned
+// continuation.
 func TestMoveTVCollisionHolds(t *testing.T) {
 	tmp := t.TempDir()
 	moviesDir := filepath.Join(tmp, "movies")
@@ -81,16 +83,17 @@ func TestMoveTVCollisionHolds(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rip2, "title_t00.mkv"), []byte("second"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// The collision is an arm of the typed sum (ADR-0016), its
-	// CollisionError payload reachable through it.
 	outc2 := Move(rip2, Plan(moviesDir, moviesDir, "Show", 2020, 1, 1), Options{})
-	c, ok := outc2.(Collision)
+	c, ok := outc2.(HeldPartial)
 	if !ok {
-		t.Fatalf("overlapping re-accept outcome = %T, want Collision", outc2)
+		t.Fatalf("overlapping re-accept outcome = %T, want HeldPartial", outc2)
 	}
-	var ce CollisionError
-	if !errors.As(c.Err, &ce) {
-		t.Fatalf("Collision.Err = %v, want CollisionError", c.Err)
+	var ce CollisionError = c.Err
+	if len(ce.Paths) != 1 {
+		t.Errorf("held paths = %v, want the one colliding destination", ce.Paths)
+	}
+	if c.Landing != nil {
+		t.Errorf("HeldPartial.Landing = %+v, want nil (nothing landed)", c.Landing)
 	}
 
 	seasonDir := filepath.Join(moviesDir, "Show (2020)", "Season 1")

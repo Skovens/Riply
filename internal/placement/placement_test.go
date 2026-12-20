@@ -3,6 +3,7 @@ package placement
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -95,38 +96,134 @@ func TestTitleKind(t *testing.T) {
 	}
 }
 
-func TestClassify(t *testing.T) {
-	// Movie: one big file
-	dir1 := t.TempDir()
-	os.WriteFile(filepath.Join(dir1, "main.mkv"), make([]byte, 10*1024*1024), 0644)
-	guess, _ := Classify(dir1)
-	if guess != GuessMovie {
-		t.Errorf("Classify(one file) = %q, want movie", guess)
+// writeMKV sizes a .mkv file in dir at mb megabytes.
+func writeMKV(t *testing.T, dir, name string, mb int64) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), make([]byte, mb*1024*1024), 0644); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+}
+
+// TestEstimate pins the Episode estimate (cluster): sizes within 25% of
+// the largest count as episodes, smaller titles are extras, and an
+// empty/unreadable/MKV-less directory reports not-ok.
+func TestEstimate(t *testing.T) {
+	tests := []struct {
+		name   string
+		setup  func(t *testing.T) string
+		wantN  int
+		wantOK bool
+	}{
+		{"empty dir", func(t *testing.T) string { return t.TempDir() }, 0, false},
+		{"unreadable dir", func(t *testing.T) string {
+			return filepath.Join(t.TempDir(), "missing")
+		}, 0, false},
+		{"no mkv files", func(t *testing.T) string {
+			dir := t.TempDir()
+			writeMKV(t, dir, "note.txt", 1)
+			return dir
+		}, 0, false},
+		{"single episode", func(t *testing.T) string {
+			dir := t.TempDir()
+			writeMKV(t, dir, "main.mkv", 400)
+			return dir
+		}, 1, true},
+		{"two similar + one extra", func(t *testing.T) string {
+			dir := t.TempDir()
+			writeMKV(t, dir, "ep0.mkv", 400)
+			writeMKV(t, dir, "ep1.mkv", 350)  // ≥ 75% of 400 → member
+			writeMKV(t, dir, "extra.mkv", 40) // extra
+			return dir
+		}, 2, true},
+		{"four episodes", func(t *testing.T) string {
+			dir := t.TempDir()
+			for i, mb := range []int64{400, 380, 420, 360} {
+				writeMKV(t, dir, fmt.Sprintf("ep%d.mkv", i), mb)
+			}
+			return dir
+		}, 4, true},
+		{"tiny files only", func(t *testing.T) string {
+			dir := t.TempDir()
+			for i := range 3 {
+				writeMKV(t, dir, fmt.Sprintf("x%d.mkv", i), 2)
+			}
+			return dir
+		}, 3, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n, ok := Estimate(tt.setup(t))
+			if n != tt.wantN || ok != tt.wantOK {
+				t.Errorf("Estimate = %d, %v; want %d, %v", n, ok, tt.wantN, tt.wantOK)
+			}
+		})
+	}
+}
+
+// TestClassifyRebased pins Classify on the cluster: 2+ members → TV, one
+// member (or none) → movie floor / unknown, with the largest title's size
+// as the second return.
+func TestClassifyRebased(t *testing.T) {
+	dir := t.TempDir()
+	writeMKV(t, dir, "main.mkv", 400)
+	if g, mb := Classify(dir); g != GuessMovie || mb != 400 {
+		t.Errorf("Classify(single) = %q, %v; want movie, 400", g, mb)
 	}
 
-	// Movie: two similar files
+	// Two similarly-sized titles are a 2-member cluster → TV (the old
+	// one-or-two-look-like-a-movie rule is gone).
 	dir2 := t.TempDir()
-	os.WriteFile(filepath.Join(dir2, "main.mkv"), make([]byte, 10*1024*1024), 0644)
-	os.WriteFile(filepath.Join(dir2, "extra.mkv"), make([]byte, 10*1024*1024), 0644)
-	guess2, _ := Classify(dir2)
-	if guess2 != GuessMovie {
-		t.Errorf("Classify(two similar files) = %q, want movie", guess2)
+	writeMKV(t, dir2, "ep0.mkv", 400)
+	writeMKV(t, dir2, "ep1.mkv", 350)
+	writeMKV(t, dir2, "extra.mkv", 40)
+	if g, mb := Classify(dir2); g != GuessTV || mb != 400 {
+		t.Errorf("Classify(2+extra) = %q, %v; want tv, 400", g, mb)
 	}
 
-	// TV: three files, one big + two small
+	// One big title with small extras: cluster of 1 → movie.
 	dir3 := t.TempDir()
-	os.WriteFile(filepath.Join(dir3, "main.mkv"), make([]byte, 10*1024*1024), 0644)
-	os.WriteFile(filepath.Join(dir3, "ep1.mkv"), make([]byte, 2*1024*1024), 0644)
-	os.WriteFile(filepath.Join(dir3, "ep2.mkv"), make([]byte, 2*1024*1024), 0644)
-	guess3, _ := Classify(dir3)
-	if guess3 != GuessTV {
-		t.Errorf("Classify(three files) = %q, want tv", guess3)
+	writeMKV(t, dir3, "main.mkv", 400)
+	writeMKV(t, dir3, "e1.mkv", 40)
+	writeMKV(t, dir3, "e2.mkv", 40)
+	if g, _ := Classify(dir3); g != GuessMovie {
+		t.Errorf("Classify(big + extras) = %q, want movie", g)
 	}
 
-	// Empty / unreadable directory
-	guess4, _ := Classify(filepath.Join(t.TempDir(), "missing"))
-	if guess4 != GuessUnknown {
-		t.Errorf("Classify(missing dir) = %q, want unknown", guess4)
+	if g, mb := Classify(filepath.Join(t.TempDir(), "missing")); g != GuessUnknown || mb != 0 {
+		t.Errorf("Classify(missing dir) = %q, %v; want unknown, 0", g, mb)
+	}
+}
+
+// TestDecideCount pins Count threading: kind==TV only; the request's
+// count wins over the stored decision's, and neither invents one.
+func TestDecideCount(t *testing.T) {
+	ctx := context.Background()
+	tvMatch := &naming.Result{Title: "KLOVN", IsTV: true}
+	prev := Decision{Kind: TV, Season: 2, Episode: 5}
+
+	// Request count wins.
+	if got := Decide(ctx, nil, "KLOVN", GuessUnknown, tvMatch, Request{Count: 6}, prev); got.Count != 6 {
+		t.Errorf("Decide(req count) = %+v, want Count 6", got)
+	}
+	// Stored count backs the unspecified request.
+	if got := Decide(ctx, nil, "KLOVN", GuessUnknown, tvMatch, Request{}, Decision{Kind: TV, Count: 3}); got.Count != 3 {
+		t.Errorf("Decide(prev count) = %+v, want Count 3", got)
+	}
+	// Nothing specified anywhere: no invented count.
+	if got := Decide(ctx, nil, "KLOVN", GuessUnknown, tvMatch, Request{}, Decision{}); got.Count != 0 {
+		t.Errorf("Decide(unspecified) = %+v, want Count 0", got)
+	}
+	// Request beats prev when both are set.
+	if got := Decide(ctx, nil, "KLOVN", GuessUnknown, tvMatch, Request{Count: 2}, Decision{Kind: TV, Count: 9}); got.Count != 2 {
+		t.Errorf("Decide(req over prev) = %+v, want Count 2", got)
+	}
+	// A movie decision carries no count.
+	if got := Decide(ctx, nil, "Inception", GuessMovie, nil, Request{Count: 5}, prev); got != (Decision{Kind: Movie}) {
+		t.Errorf("Decide(movie with count) = %+v, want movie, no count", got)
+	}
+	// Count threads through the library-autofill branch too.
+	if got := Decide(ctx, newFakeFiller(), "KLOVN - S02E05 - X", GuessUnknown, tvMatch, Request{Count: 4}, Decision{}); got != (Decision{Kind: TV, Season: 2, Episode: 5, Count: 4}) {
+		t.Errorf("Decide(autofill with count) = %+v, want S02E05 count 4", got)
 	}
 }
 

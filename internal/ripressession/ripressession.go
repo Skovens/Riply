@@ -50,15 +50,35 @@ type QueuedRequest struct {
 	// 0 means "not specified" — the value from autofillTV is used.
 	Season  int `json:"season,omitempty"`
 	Episode int `json:"episode,omitempty"`
+	// Count is the Anchor episode estimate from the accept request
+	// (0 = no cap).
+	Count int `json:"count,omitempty"`
+}
+
+// PlannedFile is one file pair of a partially-held TV move: the rip dir's
+// source base name, the exact library destination it was planned for, and
+// the episode number it was planned under (0 for extras). Built by the
+// accept module from a held move's report — the record stays
+// dependency-free of move.
+type PlannedFile struct {
+	SourceBase string
+	DestPath   string
+	Episode    int
 }
 
 // Hold is a parked Collision hold (GLOSSARY.md): the refused request, the
 // title reference for a per-title hold, and the colliding destination
-// paths that are the Override question. The hold lives in the record's own
-// slot; the question never outlives its request — TakeHold pops both,
-// DeclineHold drops both. Hold refuses while a question is already parked,
-// so at most one Override question per session is a record invariant,
-// enforced atomically under the record's own lock (ADR-0010).
+// paths that are the Override question. For a whole-rip TV move the move
+// may have landed every non-colliding file in the held pass; Planned lists
+// exactly the colliding pairs that did NOT move — the files a targeted
+// override continuation (MovePlanned) still has to place, and the ones a
+// decline leaves in the rip dir while the held pass's landed files stay in
+// the library. The hold
+// lives in the record's own slot; the question never outlives its request
+// — TakeHold pops both, DeclineHold drops both. Hold refuses while a
+// question is already parked, so at most one Override question per session
+// is a record invariant, enforced atomically under the record's own lock
+// (ADR-0010).
 type Hold struct {
 	// Request is the parked request. For a whole-rip hold the match is the
 	// session's (every queued request adopts it); a title hold re-runs
@@ -71,6 +91,11 @@ type Hold struct {
 	// Paths are the colliding destination paths — the Override question
 	// Snapshot serves on the wire.
 	Paths []string
+	// Planned are the colliding file pairs of a partially-held whole-rip TV
+	// move (nil for a plain collision hold and for title holds): the
+	// override continuation moves exactly these; the held pass's landed
+	// files stay in the library either way.
+	Planned []PlannedFile
 }
 
 // Title represents a single title from a rip.
@@ -514,9 +539,10 @@ func (s *Session) TakeHold() (Hold, bool) {
 }
 
 // DeclineHold answers the parked Override question with "don't accept":
-// the hold and the question drop together, nothing ever moved, and a
-// per-title hold's row returns to pending — retriable. Reports whether a
-// hold was parked.
+// the hold and the question drop together, and a per-title hold's row
+// returns to pending — retriable. For a partially-held whole-rip TV move
+// the files the held pass already moved stay in the library (only the
+// colliding pairs were held back). Reports whether a hold was parked.
 func (s *Session) DeclineHold() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

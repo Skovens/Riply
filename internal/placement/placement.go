@@ -18,7 +18,6 @@ package placement
 import (
 	"context"
 	"os"
-	"sort"
 	"strings"
 
 	"riply/internal/library"
@@ -55,15 +54,28 @@ func (g Guess) MediaType() (naming.MediaType, bool) {
 	return naming.MediaTypeOf(string(g))
 }
 
-// Classify runs the file-size heuristic over a rip's output directory:
-// one or two similarly-sized .mkv files look like a movie with extras,
-// several wildly different sizes look like episodes. A single-episode TV
-// disc fools this — it looks exactly like a movie — which is why the guess
-// is only an input to Resolve, never the answer.
-func Classify(outDir string) (Guess, float64) {
+// Estimate is the Episode estimate (cluster) (GLOSSARY.md): the disc's own
+// answer to "how many episodes are on me, and which are extras?". The rip
+// dir's .mkv file sizes are clustered — any title within 25% of the
+// largest title (size ≥ 75% of the largest) counts as an episode,
+// everything smaller is an extra — and the count is the number of cluster
+// members. ok=false when the directory is empty, unreadable, or holds no
+// .mkv files.
+func Estimate(outDir string) (count int, ok bool) {
+	count, _, ok = cluster(outDir)
+	return count, ok
+}
+
+// cluster scans the rip dir once for .mkv sizes and clusters them: every
+// title within 25% of the largest (size ≥ 75% of largest) is an episode,
+// everything smaller an extra. It returns the member count and the
+// cluster's representative size (the largest title's, in MB — Classify's
+// second-return evidence, ripcycle's mkvStats). ok=false when the
+// directory is empty, unreadable, or holds no .mkv files.
+func cluster(outDir string) (count int, largest float64, ok bool) {
 	entries, err := os.ReadDir(outDir)
 	if err != nil {
-		return GuessUnknown, 0
+		return 0, 0, false
 	}
 
 	var sizes []float64
@@ -75,31 +87,41 @@ func Classify(outDir string) (Guess, float64) {
 			}
 		}
 	}
-
 	if len(sizes) == 0 {
+		return 0, 0, false
+	}
+
+	largest = sizes[0]
+	for _, s := range sizes[1:] {
+		if s > largest {
+			largest = s
+		}
+	}
+	for _, s := range sizes {
+		if s >= 0.75*largest {
+			count++
+		}
+	}
+	return count, largest, true
+}
+
+// Classify re-bases the raw file-size guess on the Episode estimate
+// (cluster): a cluster of 2 or more similarly-sized titles means TV, a
+// cluster of 1 (or nothing) falls back to the movie floor — a
+// single-episode disc is indistinguishable from a movie by size, which is
+// why the guess is only an input to Resolve, never the answer. The second
+// return is the cluster's representative size (the largest title's), in
+// MB; 0 when the guess is unknown. Callers hold it as the size evidence
+// (ripcycle's mkvStats), so it stays.
+func Classify(outDir string) (Guess, float64) {
+	count, largest, ok := cluster(outDir)
+	if !ok {
 		return GuessUnknown, 0
 	}
-
-	// Sort and find median.
-	sort.Float64s(sizes)
-	median := sizes[len(sizes)/2]
-
-	// If all files are similar size → movie (single title).
-	// If files vary significantly → TV (multiple episodes).
-	if len(sizes) <= 2 {
-		return GuessMovie, median
+	if count >= 2 {
+		return GuessTV, largest
 	}
-
-	// Multiple files: check if sizes are similar (movie with extras) or
-	// varied (TV episodes).
-	maxSize, minSize := sizes[len(sizes)-1], sizes[0]
-	ratio := float64(minSize) / float64(maxSize)
-
-	if ratio > 0.5 {
-		// Files are similar size — likely extras, not TV.
-		return GuessMovie, median
-	}
-	return GuessTV, median
+	return GuessMovie, largest
 }
 
 // resolve ranks the naming match and the request signal over the file-size
@@ -147,6 +169,10 @@ type Request struct {
 	IsTV    bool
 	Season  int
 	Episode int
+	// Count is how many episodes the user says this disc holds
+	// (GLOSSARY.md: Anchor (first episode) — the count the Episode
+	// estimate pre-fills). 0 = unspecified.
+	Count int
 }
 
 // Decision is the resolved Placement decision: where the content lands and,
@@ -157,6 +183,11 @@ type Decision struct {
 	Kind    Kind
 	Season  int
 	Episode int
+	// Count is the episode count the decision carries for TV: the
+	// request's count wins, else the previous decision's, else 0 —
+	// placement never invents one (the estimate is the UI's pre-fill, not
+	// a decision input). 0 for a movie.
+	Count int
 }
 
 // Decide resolves the Placement decision in one call from all its inputs:
@@ -182,9 +213,15 @@ func Decide(ctx context.Context, lib Filler, discName string, guess Guess, match
 	if episode <= 0 {
 		episode = prev.Episode
 	}
+	// Count threads like the position dimensions: the request's count
+	// wins, else the stored decision's, else 0 — no invented count.
+	count := req.Count
+	if count <= 0 {
+		count = prev.Count
+	}
 	if season <= 0 && episode <= 0 {
 		pos := fill(ctx, lib, discName, match, true)
-		return Decision{Kind: kind, Season: pos.Season, Episode: pos.Episode}
+		return Decision{Kind: kind, Season: pos.Season, Episode: pos.Episode, Count: count}
 	}
 	if season <= 0 {
 		season = 1
@@ -192,7 +229,7 @@ func Decide(ctx context.Context, lib Filler, discName string, guess Guess, match
 	if episode <= 0 {
 		episode = 1
 	}
-	return Decision{Kind: kind, Season: season, Episode: episode}
+	return Decision{Kind: kind, Season: season, Episode: episode, Count: count}
 }
 
 // Position is a resolved TV position.

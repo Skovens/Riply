@@ -21,6 +21,10 @@ type Request struct {
 	IsTV      bool   `json:"is_tv"`
 	TvSeason  int    `json:"tv_season"`
 	TvEpisode int    `json:"tv_episode"`
+	// TvCount is the Anchor episode estimate: how many episodes the user
+	// says this disc holds (0 = no cap, every cluster member is an
+	// episode). Only meaningful for TV accepts.
+	TvCount int `json:"tv_count"`
 	// Override answers the collision question: replace existing destination
 	// files. A collision without it holds the request on the session.
 	Override bool `json:"override"`
@@ -31,12 +35,14 @@ type Request struct {
 // paths and S-1E-3 names.
 const MaxPosition = 10000
 
-// Validate rejects positions outside [0, MaxPosition]. Called by the HTTP
-// shells before any session lookup, matching the previous ordering.
+// Validate rejects positions and the episode count outside [0, MaxPosition].
+// Called by the HTTP shells before any session lookup, matching the
+// previous ordering.
 func (r Request) Validate() error {
 	if r.TvSeason < 0 || r.TvSeason > MaxPosition ||
-		r.TvEpisode < 0 || r.TvEpisode > MaxPosition {
-		return fmt.Errorf("tv_season and tv_episode must be between 0 and %d", MaxPosition)
+		r.TvEpisode < 0 || r.TvEpisode > MaxPosition ||
+		r.TvCount < 0 || r.TvCount > MaxPosition {
+		return fmt.Errorf("tv_season, tv_episode and tv_count must be between 0 and %d", MaxPosition)
 	}
 	return nil
 }
@@ -112,6 +118,9 @@ type Signals struct {
 	IsTV    bool
 	Season  int
 	Episode int
+	// Count is the request's Anchor episode estimate (0 = no cap); the
+	// Placement decision re-resolves it against the stored one.
+	Count int
 	// Override replaces existing destination files (the collision
 	// question's answer); false makes any collision a CollisionError.
 	Override bool

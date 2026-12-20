@@ -27,17 +27,18 @@ func TestRecordLandingOneEntryPerEpisode(t *testing.T) {
 	if err := os.MkdirAll(ripDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Three files of distinct sizes; moveTV orders largest-first, so the
-	// expected episode numbers are ep.mkv→1, mid.mkv→2, small.mkv→3.
+	// Three cluster files (each ≥75% of the largest, so all are episodes);
+	// the anchor orders unindexed names alphabetically, so the expected
+	// episode numbers are ep.mkv→1, mid.mkv→2, small.mkv→3.
 	write := func(name string, size int) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(ripDir, name), make([]byte, size), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write("small.mkv", 10)
-	write("mid.mkv", 100)
 	write("ep.mkv", 1000)
+	write("mid.mkv", 900)
+	write("small.mkv", 850)
 
 	sess := ripressession.New(1, "", "SERIES DISC", ripDir, 0, nil, nil)
 	sess.SetMatch(&naming.Result{Provider: "tmdb", Title: "Solo Series", Year: 2020, IsTV: true})
@@ -73,8 +74,8 @@ func TestRecordLandingOneEntryPerEpisode(t *testing.T) {
 	if len(seen) != 3 {
 		t.Fatalf("episodes recorded = %v, want 1..3", seen)
 	}
-	// moveTV orders largest-first: ep.mkv→1, mid.mkv→2, small.mkv→3, each
-	// named S01E<NN> in the landed path.
+	// The anchor orders the unindexed names alphabetically: ep.mkv→1,
+	// mid.mkv→2, small.mkv→3, each named S01E<NN> in the landed path.
 	for _, ep := range []int{1, 2, 3} {
 		e, ok := seen[ep]
 		if !ok {
