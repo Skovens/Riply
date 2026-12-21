@@ -55,12 +55,24 @@ func (c *Cycle) startRipForPath(drivePath string) (*rs.Session, error) {
 	c.wg.Add(1)
 	c.ripMu.Unlock()
 
+	// Allocate this rip's id up front so the output directory below can
+	// carry it; the session registration further down uses the same id.
+	c.mu.Lock()
+	c.ripCount++
+	ripID := c.ripCount
+	c.mu.Unlock()
+
 	// The scanner owns the transition: the drive card flips to ripping.
 	c.scanner.MarkRipping(drivePath, discName)
 
 	// Build the output directory: canonical_name if set (manual naming),
 	// otherwise the disc name (MakeMKV v2.0.0 refuses to overwrite existing
-	// directories).
+	// directories). The suffix is the rip's own count, not just the
+	// wall-clock second: two drives ripping the same matched title in the
+	// same second (Firefly D1 + D2 autorips) must not share a directory —
+	// a shared dir makes each tracker's output scan count the other rip's
+	// files (percent races to 99) and the second Rip()'s RemoveAll wipes
+	// the first rip's partial output.
 	timestamp := time.Now().Unix()
 	dirName := discName
 	// Snapshot TempDir before taking the cycle lock: the config accessor
@@ -70,7 +82,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*rs.Session, error) {
 	if match, ok := c.positions.Match(drivePath); ok && match.Title != "" {
 		dirName = match.Title
 	}
-	outDir := filepath.Join(tempDir, fmt.Sprintf("%s_%d", move.SanitizeName(dirName), timestamp))
+	outDir := filepath.Join(tempDir, fmt.Sprintf("%s_%d_%d", move.SanitizeName(dirName), timestamp, ripID))
 
 	// L7: best-effort preflight on the temp volume. A full temp dir fails the
 	// rip midway (ripped titles, partial state); an early warning is better.
@@ -93,8 +105,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*rs.Session, error) {
 
 	// Create rip session
 	c.mu.Lock()
-	c.ripCount++
-	session := rs.New(c.ripCount, drivePath, discName, outDir, discSize, ripCancel, done)
+	session := rs.New(ripID, drivePath, discName, outDir, discSize, ripCancel, done)
 	c.adoptPosition(session, drivePath)
 	// Consume pre-accept if present (wins over auto-match). N1: carry the
 	// explicit TV position through PendingAccept so the move lands Season N/.
@@ -103,7 +114,7 @@ func (c *Cycle) startRipForPath(drivePath string) (*rs.Session, error) {
 		session.SetMatch(&a)
 		session.QueueRequest(&rs.QueuedRequest{Match: &a, Season: acc.season, Episode: acc.episode, Count: acc.count})
 	}
-	c.rips[c.ripCount] = session
+	c.rips[ripID] = session
 	c.mu.Unlock()
 
 	ripCounter := c.metrics.RipStarted()
