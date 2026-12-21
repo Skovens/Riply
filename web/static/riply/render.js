@@ -538,9 +538,12 @@ function searchAnchorHtml(st) {
   const name = st.search.picked === 'manual'
     ? (st.search.title || '').trim()
     : (st.search.results || [])[st.search.picked]?.title || '';
+  const label = st.search.picked === 'manual'
+    ? `Anchor "${name}" (your manual name)`
+    : (name ? `Anchor ${name}` : '');
   return `
     <div class="anchor-row search-anchor">
-      <div class="anchor-title">${name ? `Anchor ${esc(name)}` : 'Set the anchor'}</div>
+      <div class="anchor-title">${label || 'Set the anchor'}</div>
       <label class="anchor-field">Season <input type="number" min="1" id="search-anchor-season" value="${esc(String(season))}"></label>
       <label class="anchor-field">First episode <input type="number" min="1" id="search-anchor-episode" value="${esc(String(episode))}"></label>
       <label class="anchor-field">Episodes on disc <input type="number" min="0" id="search-anchor-count" value="${count > 0 ? esc(String(count)) : ''}"${count > 0 ? '' : ' placeholder="Estimating…"'}>
