@@ -39,7 +39,7 @@ func newLibServer(t *testing.T) (*Server, *library.Store) {
 	cfg.MoviesDir = t.TempDir()
 	cfg.TempDir = filepath.Join(t.TempDir(), "riply")
 	sseMgr := sse.New()
-	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), nil, nil, nil, sseMgr, &metrics.Metrics{}, st, scanEngineFor(st, sseMgr), nil)
+	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), nil, nil, nil, nil, sseMgr, &metrics.Metrics{}, st, scanEngineFor(st, sseMgr), nil)
 	return s, st
 }
 
@@ -84,7 +84,7 @@ func newServerWithEngine(t *testing.T, lib *library.Store, moviesDir string, eng
 	cfg := config.Default()
 	cfg.MoviesDir = moviesDir
 	cfg.TempDir = filepath.Join(t.TempDir(), "riply")
-	return New(cfg, filepath.Join(t.TempDir(), "config.toml"), nil, nil, nil, sse.New(), &metrics.Metrics{}, lib, eng, nil)
+	return New(cfg, filepath.Join(t.TempDir(), "config.toml"), nil, nil, nil, nil, sse.New(), &metrics.Metrics{}, lib, eng, nil)
 }
 
 func post(t *testing.T, s *Server, path string) *httptest.ResponseRecorder {
@@ -201,7 +201,7 @@ func newSeqServer(t *testing.T) (*Server, *library.Store, *drive.Scanner, *sse.M
 	scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DiscInserted, Path: "/dev/sr9"})
 	scanner.CommitReady("/dev/sr9", "KLOVN", scanner.InsertGeneration("/dev/sr9"))
 	sseMgr := sse.New()
-	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), scanner, nil, nil, sseMgr, &metrics.Metrics{}, st, scanEngineFor(st, sseMgr), nil)
+	s := New(cfg, filepath.Join(t.TempDir(), "config.toml"), scanner, nil, nil, nil, sseMgr, &metrics.Metrics{}, st, scanEngineFor(st, sseMgr), nil)
 	return s, st, scanner, sseMgr
 }
 

@@ -89,7 +89,7 @@ type Server struct {
 // New creates a new Server and the ripcycle module behind it. The Cycle is
 // constructed here because its config accessor reads the store's snapshot
 // at decision time — ripcycle never caches config.
-func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.Ripper, namer *naming.Chain, sseMgr *sse.Manager, m *metrics.Metrics, lib *library.Store, scanEng *scan.Engine, activity rip.ActivityTracker) *Server {
+func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.Ripper, resolver rip.DiscResolver, namer *naming.Chain, sseMgr *sse.Manager, m *metrics.Metrics, lib *library.Store, scanEng *scan.Engine, activity rip.ActivityTracker) *Server {
 	s := &Server{
 		store:   config.NewStore(cfg, cfgPath, realCheckDirWritable),
 		scanner: scanner,
@@ -110,6 +110,7 @@ func New(cfg *config.Config, cfgPath string, scanner *drive.Scanner, ripper rip.
 		Cfg:      s.ripSnapshot,
 		Scanner:  scanner,
 		Ripper:   ripper,
+		Resolver: resolver,
 		Namer:    namer,
 		Lib:      lib,
 		SSE:      sseMgr,
@@ -181,6 +182,10 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("PUT /api/drives/{index}/"+route, s.handleToggleDrive(field))
 	}
 	mux.HandleFunc("PUT /api/drives/{index}/name", s.handleSetName)
+	// The pre-rip Episode-estimate scan: no body — resolveDrive, Apply,
+	// respond. The command answers immediately (the scan runs in a
+	// background goroutine).
+	mux.HandleFunc("POST /api/drives/{index}/estimate", s.handleDriveEstimate)
 	mux.HandleFunc("POST /api/drives/{index}/accept", s.handleDriveAccept)
 	mux.HandleFunc("POST /api/drives/{index}/undo-accept", s.handleDriveUndoAccept)
 	mux.HandleFunc("GET /api/rips", s.handleListRips)
@@ -373,6 +378,19 @@ func (s *Server) handleDriveAccept(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cmd := ripcycle.AcceptDrive{DrivePath: drivePath, Req: req}
+	rep, err := s.cycle.Apply(r.Context(), cmd)
+	respond(w, cmd, rep, err)
+}
+
+// handleDriveEstimate starts the pre-rip Episode-estimate title scan: no
+// body — resolveDrive, Apply, respond.
+func (s *Server) handleDriveEstimate(w http.ResponseWriter, r *http.Request) {
+	drivePath, ok := s.resolveDrive(w, r)
+	if !ok {
+		return
+	}
+
+	cmd := ripcycle.EstimateDrive{DrivePath: drivePath}
 	rep, err := s.cycle.Apply(r.Context(), cmd)
 	respond(w, cmd, rep, err)
 }

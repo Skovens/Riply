@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore } from '../store.js';
 import { POLICY, REFRESH_ON_OPEN } from '../policy.js';
-import { renderDrives } from '../render.js';
+import { renderDrives, renderSearchResults } from '../render.js';
 
 // helpers -------------------------------------------------------------------
 
@@ -118,7 +118,10 @@ test('rip-mode search pick still sends POST to the rip accept endpoint', () => {
 
 // The manual-name escape (ADR-0024's reserved one): drive mode PUTs
 // manual: true + the modal's Movie/TV toggle; rip mode POSTs title + is_tv.
-test('drive-mode search.manual sends PUT with manual flag and toggle media type', () => {
+// The TV two-step: the manual escape with the TV toggle reveals the
+// anchor fields instead of sending; the confirm PUT carries the manual
+// body (manual: true + the typed query) plus the anchor fields.
+test('drive-mode search.manual with the TV toggle reveals; confirm PUTs the manual body', () => {
   const { store, effects, state } = setup();
   openSearch(store, effects, mainView([{
     ...driveRipping, state: 'ready', disc_name: 'Unknown disc',
@@ -127,11 +130,18 @@ test('drive-mode search.manual sends PUT with manual flag and toggle media type'
   store.dispatch('search.setType', { type: 'tv', query: 'Yakari' });
 
   store.dispatch('search.manual', {});
+  assert.ok(state().search.open, 'the reveal keeps the modal open');
+  assert.equal(state().search.picked, 'manual', 'the reveal marks the manual pick');
+  assert.ok(!lastSend(effects), 'the reveal sends nothing');
+  const html = renderSearchResults(state());
+  assert.ok(html.includes('data-cmd="search.confirm"'), 'the anchor fields render');
+
+  store.dispatch('search.confirm', { season: 2, episode: 3, count: 0 });
   const send = lastSend(effects);
-  assert.ok(send, 'search.manual produced a send');
+  assert.ok(send, 'search.confirm produced a send');
   assert.equal(send.method, 'PUT');
   assert.ok(send.url.includes('/api/drives/0/name'), send.url);
-  assert.deepEqual(send.body, { manual: true, canonical_name: 'Yakari', is_tv: true });
+  assert.deepEqual(send.body, { manual: true, title: 'Yakari', is_tv: true, tv_season: 2, tv_episode: 3 });
   store.commandResult(send.key, true, {});
   assert.ok(!state().search.open, 'modal closed on success');
 });

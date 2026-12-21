@@ -30,6 +30,10 @@ export const POLICY = {
   rip_started:         {},
   accept_collision:    { toast: 'info' },
   accept_queued:       {},
+  // The pre-rip episode estimate landed: an empty row is a declared
+  // decision — the event's Views refetch main, and the drive row's
+  // episode_estimate is the fact the card/confirm step renders from.
+  episode_estimate:    {},
   accept_undone:       {},
   library_scanned:     { toast: 'success', librarySettle: true },
   library_scan_failed: { toast: 'error',   librarySettle: true },

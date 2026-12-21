@@ -49,13 +49,14 @@ type Deps struct {
 	// Cfg returns a fresh snapshot of the config fields ripcycle reads.
 	// The implementation takes the caller's config lock; callers must not
 	// hold that lock across Apply/Disc.
-	Cfg     func() Snapshot
-	Scanner *drive.Scanner // drive state machine; owned by drive
-	Ripper  rip.Ripper
-	Namer   *naming.Chain
-	Lib     *library.Store
-	SSE     *sse.Manager
-	Metrics *metrics.Metrics
+	Cfg      func() Snapshot
+	Scanner  *drive.Scanner // drive state machine; owned by drive
+	Ripper   rip.Ripper
+	Resolver rip.DiscResolver
+	Namer    *naming.Chain
+	Lib      *library.Store
+	SSE      *sse.Manager
+	Metrics  *metrics.Metrics
 	// Activity is the MakeMKV activity source (ADR-0026): the View seeds
 	// each drive card's activity line from it. Nil-guarded — a nil tracker
 	// just leaves every card's line empty.
@@ -76,6 +77,7 @@ type Cycle struct {
 	cfg      func() Snapshot
 	scanner  *drive.Scanner
 	ripper   rip.Ripper
+	resolver rip.DiscResolver
 	namer    *naming.Chain
 	sse      *sse.Manager
 	metrics  *metrics.Metrics
@@ -109,6 +111,7 @@ type Cycle struct {
 	rips                map[int]*rs.Session
 	ripCount            int
 	positions           positions         // drivePath → naming position (match + pre-rip accept)
+	estimating          map[string]bool   // drivePath → title-scan in flight (under mu)
 	lastAutoEjectedDisc map[string]string // drivePath → re-rip guard
 
 	// diskUsageFn/dirSizeFn are the fill-limit test seams; tests override
@@ -133,6 +136,7 @@ func New(deps Deps) *Cycle {
 		cfg:                 deps.Cfg,
 		scanner:             deps.Scanner,
 		ripper:              deps.Ripper,
+		resolver:            deps.Resolver,
 		namer:               deps.Namer,
 		sse:                 deps.SSE,
 		metrics:             deps.Metrics,
@@ -140,6 +144,7 @@ func New(deps Deps) *Cycle {
 		activity:            deps.Activity,
 		rips:                make(map[int]*rs.Session),
 		positions:           newPositions(),
+		estimating:          make(map[string]bool),
 		lastAutoEjectedDisc: make(map[string]string),
 		armed:               make(map[string]bool),
 		baseCtx:             ctx,
@@ -261,6 +266,13 @@ type (
 	}
 	// CancelTransfer cancels the session's in-flight Transfer.
 	CancelTransfer struct{ Rip int }
+	// EstimateDrive starts the pre-rip Episode-estimate title scan
+	// (GLOSSARY.md: Episode estimate (cluster)) for a drive: a background
+	// MakeMKV scan that clusters the titles' sizes into an episode count.
+	// The command answers immediately (Done); the scan's result lands as an
+	// episode_estimate event. It is a silent no-op when the drive has no
+	// disc, no TV naming match, or an estimate already stored/underway.
+	EstimateDrive struct{ DrivePath string }
 	// ToggleDrivePlan toggles a drive's plan fields (ADR-0002: every
 	// state-touching verb is one command). A nil field leaves the drive's
 	// current value unchanged; the scanner's SetDrivePlan applies it.
@@ -285,6 +297,7 @@ func (AcceptTitle) isCommand()      {}
 func (UndoAccept) isCommand()       {}
 func (ResolveCollision) isCommand() {}
 func (CancelTransfer) isCommand()   {}
+func (EstimateDrive) isCommand()    {}
 func (ToggleDrivePlan) isCommand()  {}
 
 // Validate carries each command's request rules. The accept commands (the
@@ -317,6 +330,7 @@ func (c AcceptTitle) Validate() error    { return c.Req.Validate() }
 func (UndoAccept) Validate() error       { return nil }
 func (ResolveCollision) Validate() error { return nil }
 func (CancelTransfer) Validate() error   { return nil }
+func (EstimateDrive) Validate() error    { return nil }
 func (ToggleDrivePlan) Validate() error  { return nil }
 
 // Reply is a closed union — exactly one variant per command outcome class.
@@ -408,6 +422,8 @@ func (c *Cycle) apply(ctx context.Context, cmd Command) (Reply, error) {
 		return c.resolveCollision(cmd.Rip, cmd.Override)
 	case CancelTransfer:
 		return c.cancelTransfer(cmd.Rip)
+	case EstimateDrive:
+		return c.estimateDrive(cmd.DrivePath)
 	case ToggleDrivePlan:
 		return c.toggleDrivePlan(cmd)
 	}

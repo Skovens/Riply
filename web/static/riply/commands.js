@@ -85,37 +85,12 @@ export const COMMANDS = {
     },
     success: () => 'Name accepted - files will move after the rip',
   },
-  // The drive card's anchor row submit: the same match fields the search
-  // pick sent (the drive's stored canonical match), plus tv_season and —
-  // when the count input holds one — tv_count. Same endpoint the pick
-  // PUTs, so the naming position keeps one home.
-  'drive.setName': {
-    method: 'PUT', url: (st, a) => driveURL(st, a, 'name'),
-    body: (st, a) => {
-      const d = st.drives[a.driveIndex];
-      if (!d || !d.canonical_name) return null;
-      const body = matchBody({
-        provider: d.canonical_provider || '', ext_id: d.canonical_ext_id || '',
-        title: d.canonical_name, year: d.canonical_year,
-        poster: d.disc_info?.poster || '', is_tv: d.media_type === 'tv',
-      });
-      // A manual-named disc stores Provider "manual" with no ext_id; the
-      // PUT must ride the manual escape flag or the command seam's
-      // full-match validation refuses the anchor save.
-      if (d.canonical_provider === 'manual') body.manual = true;
-      body.tv_season = Math.max(1, Math.round(a.season) || 1);
-      const episode = Math.round(a.episode) || 0;
-      if (episode > 0) body.tv_episode = episode; // first episode input; the anchor's episode half
-      const count = Math.round(a.count) || 0;
-      if (count > 0) body.tv_count = count;
-      return body;
-    },
-    success: (r, st, a) => {
-      const season = Math.max(1, Math.round(a.season) || 1);
-      const episode = Math.max(1, Math.round(a.episode) || 1);
-      return `Anchor set: starting S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
-    },
-    refetch: ['main'],
+  // The pre-rip episode scan: the search modal's opener on a TV drive
+  // fires it; 2xx means accepted, the episode_estimate event (and the
+  // following main refetch it names) carries the count back. No toast —
+  // the event's display policy owns the user-visible half.
+  'drive.estimate': {
+    method: 'POST', url: (st, a) => driveURL(st, a, 'estimate'),
   },
   'drive.undoAccept': {
     method: 'POST', url: (st, a) => driveURL(st, a, 'undo-accept'),
@@ -204,11 +179,14 @@ export const COMMANDS = {
     refetch: ['config'],
     after: (st, r, a, effects) => { effects.push({ kind: 'custom', name: 'clearProviderKeys' }); },
   },
-  // The modal's result pick (render.js emits data-cmd="search.pick"
-  // data-idx): one command, two modes, two verbs — a drive naming pick
-  // PUTs the match onto the drive's naming position
-  // (PUT /api/drives/{index}/name); a rip pick POSTs the accept.
-  'search.pick': {
+  // The modal's immediate send for a MOVIE result pick (render.js emits
+  // data-cmd="search.pick" data-idx): one command, two modes, two verbs —
+  // a drive naming pick PUTs the match onto the drive's naming position
+  // (PUT /api/drives/{index}/name); a rip pick POSTs the accept. The
+  // search.pick INTENT routes here only for movies; a TV pick reveals the
+  // anchor fields instead (two-step), so this row carries the exact wire
+  // behavior the single-step pick always had.
+  'search.sendPick': {
     method: (st) => (st.search.mode === 'drive' ? 'PUT' : 'POST'),
     url: searchSelectURL,
     body: (st, a) => {
@@ -218,13 +196,14 @@ export const COMMANDS = {
     success: (r, st, a) => `Selected: ${(st.search.results || [])[a.idx]?.title ?? 'match'}`,
     after: closeSearchAfter,
   },
-  // The modal's explicit manual-name escape (ADR-0024's reserved one): no
-  // provider answered ("Yakari"), the user takes the typed query as the
-  // name. A drive naming PUT stores it with manual: true (Provider
-  // "manual") and the modal's Movie/TV toggle as is_tv; a rip accept POSTs
-  // title + is_tv only — the accept layer already treats a title-only
-  // request as the match.
-  'search.manual': {
+  // The manual-name escape's immediate send for the non-TV path
+  // (ADR-0024's reserved one): no provider answered ("Yakari"), the user
+  // takes the typed query as the name. A drive naming PUT stores it with
+  // manual: true (Provider "manual") and the modal's Movie/TV toggle as
+  // is_tv; a rip accept POSTs title + is_tv only — the accept layer
+  // already treats a title-only request as the match. The TV toggle
+  // routes to the anchor reveal instead (search.manual INTENT).
+  'search.sendManual': {
     method: (st) => (st.search.mode === 'drive' ? 'PUT' : 'POST'),
     url: searchSelectURL,
     body: (st) => {
@@ -238,7 +217,72 @@ export const COMMANDS = {
     success: (r, st) => `Named: ${(st.search.title || '').trim()}`,
     after: closeSearchAfter,
   },
+  // The modal's Confirm button (render.js renders it with
+  // data-season-field/data-episode-field/data-count-field; ui.js reads the
+  // inputs at dispatch time into args.season/episode/count): the second
+  // step of the TV two-step. Drive mode PUTs the picked match (or the
+  // manual body) onto the naming position with the anchor fields; rip
+  // mode POSTs the accept with override: false — a fresh modal decision
+  // never overrides a library collision.
+  'search.confirm': {
+    method: (st) => (st.search.mode === 'drive' ? 'PUT' : 'POST'),
+    url: searchSelectURL,
+    body: (st, a) => {
+      if (st.search.mode === 'drive') {
+        const d = st.drives[st.search.driveIndex];
+        const base = confirmMatchBody(st);
+        if (!base || !d) return null;
+        return { ...base, ...anchorFields(a, true) };
+      }
+      const rip = st.rips.find(x => x.id === st.search.ripId);
+      const base = confirmMatchBody(st, 'rip');
+      if (!base || !rip) return null;
+      return { ...base, override: false, ...anchorFields(a, false) };
+    },
+    success: (r, st, a) => st.search.mode === 'drive' ? anchorToast(a) : 'Accepted - moving to library',
+    after: closeSearchAfter,
+  },
 };
+
+// The Confirm body's match half: the picked result as a canonical match,
+// or the manual body (the typed query as the name) for the reveal the
+// TV toggle opened. The drive PUT rides the manual escape flag; the rip
+// accept stays title-only.
+function confirmMatchBody(st, mode) {
+  const picked = st.search.picked;
+  if (picked === 'manual') {
+    const name = (st.search.title || '').trim();
+    if (!name) return null;
+    // The drive naming PUT rides the manual escape flag (its seam's
+    // full-match validation refuses a manual name without it); the rip
+    // accept already treats a title-only request as the match.
+    return mode === 'rip'
+      ? { title: name, is_tv: st.search.mediaType === 'tv' }
+      : { manual: true, title: name, is_tv: st.search.mediaType === 'tv' };
+  }
+  const r = (st.search.results || [])[picked];
+  return r ? matchBody(r) : null; // result gone after a refetch → silent no-op
+}
+
+// The Confirm body's anchor half: tv_season (≥1), tv_episode (>0) and
+// tv_count (>0) from the dispatch-time input read. A blank field omits
+// its key; rip mode lets the accept layer re-resolve a zero season
+// through the match's own facts.
+function anchorFields(a, driveMode) {
+  const season = Math.round(a.season) || (driveMode ? 1 : 0);
+  const body = { tv_season: season };
+  const episode = Math.round(a.episode) || 0;
+  if (episode > 0) body.tv_episode = episode;
+  const count = Math.round(a.count) || 0;
+  if (count > 0) body.tv_count = count;
+  return body;
+}
+
+function anchorToast(a) {
+  const season = Math.max(1, Math.round(a.season) || 1);
+  const episode = Math.max(1, Math.round(a.episode) || 1);
+  return `Anchor set: starting S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
+}
 
 // --- intents -----------------------------------------------------------------
 //
@@ -253,19 +297,59 @@ export const COMMANDS = {
 // neither home is a bug the store surfaces by throwing (tests) or toasting
 // (UI).
 export const INTENTS = {
-  'search.open': (s, args, effects) => {
+  // Opening the modal on a TV drive also fires the pre-rip episode
+  // estimate (COMMANDS drive.estimate): the count seeds the confirm
+  // step's Episodes-on-disc field once the episode_estimate event's main
+  // refetch lands. The await happens after this intent's synchronous
+  // commit; a rejected estimate toasts through the dispatch's own path.
+  'search.open': async (s, args, effects, dispatch) => {
     const seed = seedSearch(s, args);
     if (!seed) return;
-    s.search = { open: true, mode: seed.mode, ripId: seed.ripId ?? null, driveIndex: seed.driveIndex ?? null, title: seed.title, mediaType: 'movie', results: seed.results || [], busy: false };
+    s.search = { open: true, mode: seed.mode, ripId: seed.ripId ?? null, driveIndex: seed.driveIndex ?? null, title: seed.title, mediaType: 'movie', picked: null, results: seed.results || [], busy: false };
     s.rev.search++;
+    // The result fetch lands in the caller's effects list; everything
+    // after the first await does NOT (the list was delivered on the
+    // synchronous notify — rip.acceptAllTitles's precedent), so the
+    // estimate dispatch is the last, awaited step.
     if (!seed.results && seed.title && seed.title.length >= 2) {
       effects.push(fetchEffectOf(s, 'search', { q: seed.title, type: 'movie' }));
     }
+    if (seed.mode === 'drive' && s.drives[seed.driveIndex]?.media_type === 'tv') {
+      await dispatch('drive.estimate', { driveIndex: seed.driveIndex });
+    }
   },
   'search.close': (s, _args, effects) => {
-    s.search = { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: s.search.mediaType, results: [], busy: false };
+    s.search = { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: s.search.mediaType, picked: null, results: [], busy: false };
     s.rev.search++;
     void effects;
+  },
+  // The TV two-step, step one (the same data-cmd="search.pick" click):
+  // a TV result reveals the anchor fields (s.search.picked = idx) and
+  // sends nothing; a movie result routes straight to the wire row the
+  // single-step pick always used. Stale index → no-op, modal stays open.
+  'search.pick': (s, args, effects, dispatch) => {
+    const r = (s.search.results || [])[args.idx];
+    if (!r) { s.rev.search++; void effects; return null; }
+    if (r.is_tv) {
+      s.search.picked = args.idx;
+      s.rev.search++;
+      void effects;
+      return null;
+    }
+    return dispatch('search.sendPick', { idx: args.idx });
+  },
+  // The manual escape, two-step in the TV direction too: the TV toggle's
+  // reveal (picked = 'manual') edits nothing on the wire; the non-TV path
+  // keeps the immediate send. (Intent and command names never collide —
+  // an intent dispatching its own name would recurse forever.)
+  'search.manual': (s, _args, effects, dispatch) => {
+    if (s.search.mediaType === 'tv') {
+      s.search.picked = 'manual';
+      s.rev.search++;
+      void effects;
+      return null;
+    }
+    return dispatch('search.sendManual', {});
   },
   'search.setType': (s, args, effects) => {
     if (s.search.mediaType !== args.type) {
@@ -372,7 +456,7 @@ function searchSelectURL(st, a) {
 }
 
 function closeSearchAfter(st) {
-  st.search = { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: st.search.mediaType, results: [], busy: false };
+  st.search = { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: st.search.mediaType, picked: null, results: [], busy: false };
   st.rev.search++;
 }
 

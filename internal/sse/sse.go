@@ -45,6 +45,19 @@ func DriveEjected(path string) Event {
 	}
 }
 
+// EpisodeEstimate is the one constructor for the episode_estimate event:
+// the pre-rip title-size scan landed (GLOSSARY.md: Episode estimate
+// (cluster)) and the Store must refetch the drive's row to pick the
+// estimate up.
+func EpisodeEstimate(path string) Event {
+	return Event{
+		Type:  "episode_estimate",
+		Drive: path,
+		Views: []string{"main"},
+	}
+}
+
+// AllTypes returns every event type Riply publishes. The frontend wire
 // AllTypes returns every event type Riply publishes. The frontend wire
 // contract pins this list: a new event type cannot ship without a frontend
 // Display policy decision (see web/static/riply/policy.js). Update this list
@@ -57,7 +70,7 @@ func AllTypes() []string {
 		"drive_accepted", "library_scanned", "library_scan_failed",
 		"library_reset", "shutdown", "transfer_progress", "transfer_canceled",
 		"accept_collision", "accept_queued", "accept_undone",
-		"makemkv_activity",
+		"makemkv_activity", "episode_estimate",
 	}
 }
 

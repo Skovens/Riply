@@ -160,6 +160,33 @@ func TestEstimate(t *testing.T) {
 	}
 }
 
+// TestEstimateSizes pins the exported size-array face of the cluster rule
+// (one source of truth, shared with the title-scan path): empty input is
+// not-ok, similar sizes cluster, small extras and tiny-only inputs behave
+// exactly as Estimate's dir fixtures do.
+func TestEstimateSizes(t *testing.T) {
+	tests := []struct {
+		name   string
+		sizes  []int64
+		wantN  int
+		wantOK bool
+	}{
+		{"empty", nil, 0, false},
+		{"single title", []int64{400 << 20}, 1, true},
+		{"two similar + one extra", []int64{400 << 20, 350 << 20, 40 << 20}, 2, true},
+		{"four similar", []int64{400, 380, 420, 360}, 4, true},
+		{"tiny only", []int64{2, 2, 2}, 3, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n, ok := EstimateSizes(tt.sizes)
+			if n != tt.wantN || ok != tt.wantOK {
+				t.Errorf("EstimateSizes = %d, %v; want %d, %v", n, ok, tt.wantN, tt.wantOK)
+			}
+		})
+	}
+}
+
 // TestClassifyRebased pins Classify on the cluster: 2+ members → TV, one
 // member (or none) → movie floor / unknown, with the largest title's size
 // as the second return.

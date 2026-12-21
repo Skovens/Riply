@@ -260,6 +260,7 @@ type DriveRow struct {
 	Transfers         []*TransferLine `json:"transfers,omitempty"`          // the drive's in-flight Transfers (GLOSSARY.md: Transfer)
 	Anchor            *Anchor         `json:"anchor,omitempty"`             // the naming position's Anchor (GLOSSARY.md: Anchor), when one is stored
 	MediaType         string          `json:"media_type,omitempty"`         // "movie" or "tv" from the naming match
+	EpisodeEstimate   int             `json:"episode_estimate,omitempty"`   // pre-rip Episode estimate (cluster), 0 = none
 	DiscInfo          *DiscInfo       `json:"disc_info,omitempty"`          // the card's title line, decided here
 	ShowNeedsInput    bool            `json:"show_needs_input,omitempty"`   // naming tried, nothing derivable, no input affordance
 	AutoripArmed      bool            `json:"autorip_armed,omitempty"`      // the auto-rip gate set by a manual rip (GLOSSARY.md: Armed (auto-rip))
@@ -361,7 +362,7 @@ func (c *Cycle) View(ctx context.Context) View {
 	canon := make([]naming.Result, len(drives))      // per-drive naming match
 	accepts := make([]naming.Result, len(drives))    // per-drive drive-level accept
 	anchors := make(map[string]*Anchor, len(drives)) // per-drive stored anchor
-	matches, storedAccepts, pendings := c.positions.Rows()
+	matches, storedAccepts, pendings, estimates := c.positions.Rows()
 	for i := range drives {
 		if nm, ok := matches[drives[i].Path]; ok {
 			canon[i] = nm.result
@@ -540,6 +541,15 @@ func (c *Cycle) View(ctx context.Context) View {
 				}
 				resp.Suggestion = &SuggestionInfo{Kind: kind, Season: sug.Position.Season, Episode: sug.Position.Episode}
 			}
+		}
+		// The Episode estimate's View gate: only a TV naming match with a
+		// cluster of 2 or more serves the count — a cluster of 1 is
+		// indistinguishable from a movie (GLOSSARY.md), and the store
+		// clears the count with every disc notice. The estimate is the
+		// drive card's pre-rip fact (the rip row's own estimate rides the
+		// completed rip's dir, below).
+		if est, ok := estimates[d.Path]; ok && est >= 2 && canon[i].IsTV {
+			resp.EpisodeEstimate = est
 		}
 		// Needs your input: the naming position was attempted and landed
 		// without a match (pending cleared, state ready), Riply could
