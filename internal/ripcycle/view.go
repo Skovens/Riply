@@ -358,6 +358,87 @@ func ripSearchSeed(row rs.Snapshot, lastSeed string) *SearchSeed {
 	return seed
 }
 
+// buildDiscInfo decides one drive card's title line (kind, display
+// strings, action) from facts View already holds — one home per fact.
+func buildDiscInfo(d drive.Drive, canon naming.Result, a *ActiveRip, acceptedName string) *DiscInfo {
+	title, year, poster := canon.Title, canon.Year, canon.Poster
+	if a != nil && title == "" {
+		title, year, poster = a.Title, a.Year, a.Poster
+	}
+	raw := strings.TrimSpace(d.DiscName)
+	kind := "plain"
+	switch {
+	case !d.HasDisc:
+		kind = "empty"
+	case d.State == drive.StateLoading:
+		kind = "reading"
+	case title != "":
+		kind = "named"
+	case raw != "":
+		kind = "ask_name"
+	}
+	info := &DiscInfo{Kind: kind, Title: title, Year: year, Raw: raw}
+	if kind == "named" {
+		info.Poster = poster
+		switch {
+		case a != nil && a.State == string(rs.StateQueued):
+			info.Action = "undo_rip"
+		case acceptedName != "":
+			info.Action = "undo_accept"
+		default:
+			info.Action = "accept"
+		}
+	}
+	return info
+}
+
+// applySuggestion stamps the Suggestion disposition (marker > library
+// continuation) when the Auto-Sequence gates allow it; no basis, no line.
+func (c *Cycle) applySuggestion(ctx context.Context, snap Snapshot, resp *DriveRow, d drive.Drive, matchPtr *naming.Result) {
+	if !snap.AutoSequence || !resp.AutoSequenceEnabled || !d.HasDisc {
+		return
+	}
+	if sug, ok := placement.Suggest(ctx, placement.LibraryFiller(c.lib), d.DiscName, matchPtr); ok {
+		kind := "up_next"
+		if sug.Basis == placement.BasisMarker {
+			kind = "suggested"
+		}
+		resp.Suggestion = &SuggestionInfo{Kind: kind, Season: sug.Position.Season, Episode: sug.Position.Episode}
+	}
+}
+
+// applyEstimate stamps the Episode estimate's kind authority: a cluster
+// of 2+ (placement.IsTVCluster) reads tv whatever the match said; 0/1
+// keeps the match's kind and serves no count.
+func applyEstimate(resp *DriveRow, est int, ok bool, currentMediaType, drivePath string) {
+	if !ok || !placement.IsTVCluster(est) {
+		return
+	}
+	if currentMediaType != "tv" {
+		logger.Info("Episode estimate decides the kind", "drive", drivePath, "count", est)
+	}
+	resp.MediaType = "tv"
+	resp.EpisodeEstimate = est
+}
+
+// buildActiveRip projects one occupying session into its display facts.
+func buildActiveRip(sess *rs.Session) *ActiveRip {
+	snap := sess.Snapshot()
+	st := sess.Status()
+	a := &ActiveRip{ID: snap.ID, State: string(st)}
+	if snap.Match != nil {
+		a.Title = snap.Match.Title
+		a.Year = snap.Match.Year
+		a.Poster = snap.Match.Poster
+		a.Provider = snap.Match.Provider
+		a.ExtID = snap.Match.MatchID()
+	}
+	if st == rs.StateRipping {
+		a.Progress = snap.Progress
+	}
+	return a
+}
+
 // View renders everything the UI draws from ripcycle-owned state. The whole
 // enrichment the /api/drives handler does today lives here: canonical match
 // fields, accepted name, media-type preview, the Suggestion disposition
@@ -431,24 +512,9 @@ func (c *Cycle) View(ctx context.Context) View {
 	// session, oldest when two compete — no inline predicate, no map-order
 	// coin flip.
 	for _, d := range drives {
-		sess, ok := c.activeSession(d.Path)
-		if !ok {
-			continue
+		if sess, ok := c.activeSession(d.Path); ok {
+			active[d.Path] = buildActiveRip(sess)
 		}
-		snap := sess.Snapshot()
-		st := sess.Status()
-		a := &ActiveRip{ID: snap.ID, State: string(st)}
-		if snap.Match != nil {
-			a.Title = snap.Match.Title
-			a.Year = snap.Match.Year
-			a.Poster = snap.Match.Poster
-			a.Provider = snap.Match.Provider
-			a.ExtID = snap.Match.MatchID()
-		}
-		if st == rs.StateRipping {
-			a.Progress = snap.Progress
-		}
-		active[d.Path] = a
 	}
 	// Transfers are collected separately: every in-flight copy shows on its
 	// drive's card, even when a second session occupies the drive.
@@ -501,38 +567,7 @@ func (c *Cycle) View(ctx context.Context) View {
 			Primary:           driveAction(active[d.Path], armed && d.AutoRipEnabled, d.State),
 		}
 
-		// The card's title line, decided once: kind, display strings, action.
-		// The display title prefers the naming match and falls back to the
-		// Active (rip)'s match — the fallback the renderer used to re-derive.
-		title, year, poster := canon[i].Title, canon[i].Year, canon[i].Poster
-		if a := active[d.Path]; a != nil && title == "" {
-			title, year, poster = a.Title, a.Year, a.Poster
-		}
-		raw := strings.TrimSpace(d.DiscName)
-		kind := "plain"
-		switch {
-		case !d.HasDisc:
-			kind = "empty"
-		case d.State == drive.StateLoading:
-			kind = "reading"
-		case title != "":
-			kind = "named"
-		case raw != "":
-			kind = "ask_name"
-		}
-		info := &DiscInfo{Kind: kind, Title: title, Year: year, Raw: raw}
-		if kind == "named" {
-			info.Poster = poster
-			switch {
-			case active[d.Path] != nil && active[d.Path].State == string(rs.StateQueued):
-				info.Action = "undo_rip"
-			case resp.AcceptedName != "":
-				info.Action = "undo_accept"
-			default:
-				info.Action = "accept"
-			}
-		}
-		resp.DiscInfo = info
+		resp.DiscInfo = buildDiscInfo(d, canon[i], active[d.Path], resp.AcceptedName)
 		if outMediaTypes[i] != "" {
 			resp.MediaType = outMediaTypes[i]
 		}
@@ -543,19 +578,7 @@ func (c *Cycle) View(ctx context.Context) View {
 			r := nm.result
 			matchPtr = &r
 		}
-		// The Suggestion disposition: one line, under the Auto-Sequence
-		// toggles like every suggestion (marker > library continuation —
-		// the Placement trust order's explicit signal first). No basis
-		// means no line, never floored.
-		if snap.AutoSequence && resp.AutoSequenceEnabled && d.HasDisc {
-			if sug, ok := placement.Suggest(ctx, placement.LibraryFiller(c.lib), d.DiscName, matchPtr); ok {
-				kind := "up_next"
-				if sug.Basis == placement.BasisMarker {
-					kind = "suggested"
-				}
-				resp.Suggestion = &SuggestionInfo{Kind: kind, Season: sug.Position.Season, Episode: sug.Position.Episode}
-			}
-		}
+		c.applySuggestion(ctx, snap, &resp, d, matchPtr)
 		// The Episode estimate (cluster) is the KIND's authority when it
 		// measured 2 or more (GLOSSARY.md trust order: the layout outranks
 		// the naming match for kind — a movie-named Firefly disc reads tv
@@ -565,20 +588,15 @@ func (c *Cycle) View(ctx context.Context) View {
 		// serves no count. The gate is the count alone: a movie-named disc
 		// with 3 episodes must show the estimate so the user can see the
 		// contradiction.
-		if est, ok := estimates[d.Path]; ok && est >= 2 {
-			if outMediaTypes[i] != "tv" {
-				logger.Info("Episode estimate decides the kind", "drive", d.Path, "count", est)
-			}
-			resp.MediaType = "tv"
-			resp.EpisodeEstimate = est
-		}
+		est, hasEst := estimates[d.Path]
+		applyEstimate(&resp, est, hasEst, outMediaTypes[i], d.Path)
 		// Needs your input: the naming position was attempted and landed
 		// without a match (pending cleared, state ready), Riply could
 		// produce neither a match-derived suggestion nor next-up, and the
 		// card offers no input affordance either (ask_name already asks).
 		// A drive still resolving its name or mid-search never asks.
 		resp.ShowNeedsInput = d.HasDisc && d.State == drive.StateReady &&
-			!pendings[d.Path] && kind != "ask_name" &&
+			!pendings[d.Path] && resp.DiscInfo.Kind != "ask_name" &&
 			resp.MediaType == "" && resp.Suggestion == nil
 		// The search seed: what the search box says for this card, decided
 		// once with the same facts the projection already holds.
