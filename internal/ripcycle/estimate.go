@@ -1,9 +1,12 @@
 package ripcycle
 
 import (
+	"time"
+
 	"riply/internal/logger"
 	"riply/internal/naming"
 	"riply/internal/placement"
+	rs "riply/internal/ripressession"
 	"riply/internal/sse"
 )
 
@@ -83,6 +86,21 @@ func (c *Cycle) estimateDrive(drivePath string) (Reply, error) {
 				return
 			}
 		}
+		// MakeMKV is a single-instance resource: an `info` scan while
+		// another drive rips fails and, unretried, left the modal on
+		// "estimating…" for the rip's whole duration. Defer the scan
+		// until no other rip is running; the disc staying in place is
+		// the only condition for waiting.
+		for c.otherRipRunning(drivePath) {
+			if d, ok := c.scanner.Snapshot(drivePath); !ok || !d.HasDisc {
+				return
+			}
+			select {
+			case <-c.baseCtx.Done():
+				return
+			case <-time.After(15 * time.Second):
+			}
+		}
 		// The scan runs under ripcycle's base context, not the HTTP call's:
 		// the caller's context dies when the reply is written, and a
 		// minutes-class scan must survive it (and die with Shutdown).
@@ -114,4 +132,17 @@ func (c *Cycle) estimateDrive(drivePath string) (Reply, error) {
 		c.sse.Publish(sse.EpisodeEstimate(drivePath))
 	}()
 	return Done{}, nil
+}
+
+// otherRipRunning reports whether a rip on a different drive is in
+// progress — the condition under which an estimate scan must defer.
+func (c *Cycle) otherRipRunning(except string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range c.rips {
+		if s.DrivePath != except && s.Status() == rs.StateRipping {
+			return true
+		}
+	}
+	return false
 }

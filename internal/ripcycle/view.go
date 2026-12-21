@@ -552,7 +552,18 @@ func (c *Cycle) View(ctx context.Context) View {
 	// In-flight reservations (GLOSSARY.md: Suggestion disposition): every
 	// TV rip's stored Plan and every other drive's stored Anchor claims a
 	// position for its series, so a second disc inserted while the first
-	// still rips suggests the first unclaimed episode, not S1E1.
+	// still rips suggests the first unclaimed episode, not S1E1. A rip
+	// still running has no Plan yet (the decision lands at completion),
+	// so it reserves provisionally: its match, its stored Anchor when
+	// one was set, its Episode estimate, and the landed continuation
+	// as its start — resolved after the lock below.
+	type provisional struct {
+		path, discName string
+		match          naming.Result
+		anchor         *Anchor
+		estimate       int
+	}
+	var provisionals []provisional
 	reservations := make([]placement.Reservation, 0, len(c.rips)+len(drives))
 	for _, s := range c.rips {
 		if st := s.Status(); st != rs.StateRipping && st != rs.StateQueued && st != rs.StateComplete {
@@ -566,6 +577,12 @@ func (c *Cycle) View(ctx context.Context) View {
 					Position: placement.Position{Season: plan.Season, Episode: plan.Episode}, Count: plan.Count,
 				})
 			}
+			continue
+		}
+		if st := s.Status(); st == rs.StateRipping || st == rs.StateQueued {
+			if m := s.Snapshot().Match; m != nil && (m.IsTV || estimates[s.DrivePath] >= 2) {
+				provisionals = append(provisionals, provisional{path: s.DrivePath, discName: s.DiscName, match: *m, anchor: anchors[s.DrivePath], estimate: estimates[s.DrivePath]})
+			}
 		}
 	}
 	for path, a := range anchors {
@@ -578,6 +595,22 @@ func (c *Cycle) View(ctx context.Context) View {
 		}
 	}
 	c.mu.Unlock()
+	for _, p := range provisionals {
+		start := placement.Position{Season: 1, Episode: 1}
+		count := p.estimate
+		if p.anchor != nil && p.anchor.Episode > 0 {
+			start = placement.Position{Season: p.anchor.Season, Episode: p.anchor.Episode}
+			if p.anchor.Count > 0 {
+				count = p.anchor.Count
+			}
+		} else if sug, ok := placement.SuggestReserved(ctx, placement.LibraryFiller(c.lib), p.discName, &p.match, nil); ok {
+			start = sug.Position
+		}
+		reservations = append(reservations, placement.Reservation{
+			Source: p.path, Provider: p.match.Provider, ExtID: p.match.MatchID(),
+			Title: p.match.Title, Year: p.match.Year, Position: start, Count: count,
+		})
+	}
 
 	out := make([]DriveRow, len(drives))
 	for i, d := range drives {
