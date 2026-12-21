@@ -63,6 +63,27 @@ test('drive card with an anchor renders the editable anchor row', () => {
   assert.ok(html.includes('id="drive-anchor-count-0" value="4"'), 'count pre-filled from the anchor');
   assert.ok(html.includes('data-season-field="drive-anchor-season-0"'), 'button names the season input');
   assert.ok(html.includes('data-count-field="drive-anchor-count-0"'), 'button names the count input');
+  assert.ok(html.includes('data-episode-field="drive-anchor-episode-0"'), 'button names the episode input');
+});
+
+test('a TV match without a stored anchor still offers the anchor row', () => {
+  // The moment the question must appear: the pick landed, no anchor stored
+  // yet (the View omits the field). The Media-type preview's TV fact gates.
+  const html = renderDrives({
+    ...base,
+    drives: [drive({
+      media_type: 'tv',
+      canonical_name: 'Firefly', canonical_year: 2002, canonical_provider: 'tmdb', canonical_ext_id: '7',
+      disc_info: { kind: 'named', title: 'Firefly', year: 2002, raw: 'FIREFLYUS_D1', action: 'accept' },
+    })],
+  });
+  assert.ok(html.includes('drive.setName'), 'fresh TV pick shows the anchor row');
+  assert.ok(html.includes('id="drive-anchor-season-0" value="1"'), 'no suggestion yet → season 1');
+  assert.ok(html.includes('id="drive-anchor-episode-0" value="1"'), 'no suggestion yet → episode 1');
+
+  // A movie/unnamed card carries none.
+  const none = renderDrives({ ...base, drives: [drive()] });
+  assert.ok(!none.includes('drive.setName'), 'no anchor row without a TV match');
 });
 
 test('anchor pre-fill falls back to the suggestion, then to season 1 / episode 1', () => {
@@ -87,10 +108,6 @@ test('anchor pre-fill falls back to the suggestion, then to season 1 / episode 1
   html = card({ season: 0, episode: 0 }, null);
   assert.ok(html.includes('id="drive-anchor-season-0" value="1"'));
   assert.ok(html.includes('id="drive-anchor-episode-0" value="1"'));
-
-  // No anchor on the wire: no anchor row at all.
-  const none = renderDrives({ ...base, drives: [drive()] });
-  assert.ok(!none.includes('drive.setName'), 'no anchor row without a stored anchor');
 });
 
 test('rip row shows the estimate line and resolved start; movie rows stay clean', () => {
@@ -159,6 +176,27 @@ test('drive.setName PUTs the drive match plus tv_season and tv_count', () => {
   store.dispatch('drive.setName', { driveIndex: 0, season: 1, episode: 0 });
   send = lastSend(effects, 'drive.setName');
   assert.ok(!('tv_episode' in send.body), 'no tv_episode without a first episode');
+});
+
+test('drive.setName rides the manual escape for a manual-named disc', () => {
+  const { store, effects } = setup();
+  seedMain(store, effects, {
+    drives: [drive({
+      media_type: 'tv',
+      canonical_name: 'Yakari', canonical_provider: 'manual',
+      disc_info: { kind: 'named', title: 'Yakari', action: 'accept' },
+      anchor: { season: 1, episode: 1 },
+    })],
+    rips: [],
+    status: { makemkv_available: true },
+  });
+
+  store.dispatch('drive.setName', { driveIndex: 0, season: 2, episode: 3, count: 1 });
+  const send = lastSend(effects, 'drive.setName');
+  assert.ok(send, 'drive.setName sends');
+  assert.equal(send.body.manual, true, 'manual flag present so the seam accepts it');
+  assert.equal(send.body.provider, 'manual');
+  assert.equal(send.body.tv_season, 2);
 });
 
 test('drive.setName omits tv_count when the count is unknown', () => {

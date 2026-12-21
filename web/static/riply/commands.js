@@ -99,6 +99,10 @@ export const COMMANDS = {
         title: d.canonical_name, year: d.canonical_year,
         poster: d.disc_info?.poster || '', is_tv: d.media_type === 'tv',
       });
+      // A manual-named disc stores Provider "manual" with no ext_id; the
+      // PUT must ride the manual escape flag or the command seam's
+      // full-match validation refuses the anchor save.
+      if (d.canonical_provider === 'manual') body.manual = true;
       body.tv_season = Math.max(1, Math.round(a.season) || 1);
       const episode = Math.round(a.episode) || 0;
       if (episode > 0) body.tv_episode = episode; // first episode input; the anchor's episode half

@@ -78,16 +78,16 @@ function driveCard(st, d, index) {
   // the card's Suggestion disposition, else season 1 / episode 1; a blank
   // count sends no tv_count (count unknown).
   let anchorHtml = '';
-  if (d.anchor) {
-    const season = d.anchor.season || d.suggestion?.season || 1;
-    const episode = d.anchor.episode || d.suggestion?.episode || 1;
-    const count = d.anchor.count || '';
+  if (d.anchor || d.media_type === 'tv') {
+    const season = d.anchor?.season || d.suggestion?.season || 1;
+    const episode = d.anchor?.episode || d.suggestion?.episode || 1;
+    const count = d.anchor?.count || '';
     anchorHtml = `
       <div class="anchor-row">
         <label class="anchor-field">Season <input type="number" min="1" id="drive-anchor-season-${index}" value="${esc(String(season))}"></label>
         <label class="anchor-field">First episode <input type="number" min="1" id="drive-anchor-episode-${index}" value="${esc(String(episode))}"></label>
         <label class="anchor-field">Episodes on disc <input type="number" min="0" id="drive-anchor-count-${index}" value="${esc(String(count))}"></label>
-        <button class="btn btn-success btn-small" data-cmd="drive.setName" data-drive-index="${index}" data-season-field="drive-anchor-season-${index}" data-count-field="drive-anchor-count-${index}" ${busy(st, 'drive.setName', { driveIndex: index }) ? 'disabled' : ''}>Save anchor</button>
+        <button class="btn btn-success btn-small" data-cmd="drive.setName" data-drive-index="${index}" data-season-field="drive-anchor-season-${index}" data-episode-field="drive-anchor-episode-${index}" data-count-field="drive-anchor-count-${index}" ${busy(st, 'drive.setName', { driveIndex: index }) ? 'disabled' : ''}>Save anchor</button>
       </div>`;
   }
   // A live activity line for the other card kinds: the placeholder copy
