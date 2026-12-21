@@ -480,22 +480,37 @@ func (r *discResolver) GetTitleSizes(ctx context.Context, devPath string) ([]int
 	return parseTitleSizes(out), nil
 }
 
-// tinfoRegex matches MakeMKV's per-title info line:
-// TINFO:<index>,<attr>,<attrcode>,"<name>","<value>"
-var tinfoRegex = regexp.MustCompile(`^TINFO:(\d+),\d+,\d+,"([^"]*)","([^"]*)"`)
+// tinfoRegex matches MakeMKV's per-title info line, captured shape
+// (RIPLY_MAKEMKV_LOG, Firefly disc 1, 2026-12-21):
+//
+//	TINFO:<index>,<attr>,<flags>,"<value>"
+//
+// Attribute tinfoSizeAttr is the title's size in bytes; there is no
+// attribute-name field.
+var tinfoRegex = regexp.MustCompile(`^TINFO:(\d+),(\d+),[^,]*,"([^"]*)"`)
 
-// parseTitleSizes extracts one size per title from the scan's TINFO lines:
-// lines whose attr name is the title's size ("size", case-insensitive),
-// with commas/thousands separators stripped from the value. One size per
-// title index — later lines win — and unrelated TINFO attributes are
-// ignored. Sizes land in the order the titles appeared; order is
-// irrelevant to the cluster rule.
+// tinfoSizeAttr is the attribute id MakeMKV assigns the title's size in
+// bytes on the captured output.
+const tinfoSizeAttr = 11
+
+// parseTitleSizes extracts one size per title from the scan's TINFO lines
+// carrying attribute tinfoSizeAttr — commas/thousands separators stripped
+// from the value. One size per title index — later lines win — and
+// unrelated TINFO attributes are ignored. Sizes land in the order the
+// titles appeared; order is irrelevant to the cluster rule.
 func parseTitleSizes(out string) []int64 {
 	byIdx := map[int]int64{}
 	var idxs []int
 	for _, line := range strings.Split(out, "\n") {
 		matches := tinfoRegex.FindStringSubmatch(line)
-		if matches == nil || !strings.EqualFold(strings.TrimSpace(matches[2]), "size") {
+		if matches == nil {
+			continue
+		}
+		attr, err := strconv.Atoi(matches[2])
+		if err != nil {
+			continue
+		}
+		if attr != tinfoSizeAttr {
 			continue
 		}
 		idx, err := strconv.Atoi(matches[1])

@@ -56,11 +56,10 @@ func (g Guess) MediaType() (naming.MediaType, bool) {
 
 // Estimate is the Episode estimate (cluster) (GLOSSARY.md): the disc's own
 // answer to "how many episodes are on me, and which are extras?". The rip
-// dir's .mkv file sizes are clustered — any title within 25% of the
-// largest title (size ≥ 75% of the largest) counts as an episode,
-// everything smaller is an extra — and the count is the number of cluster
-// members. ok=false when the directory is empty, unreadable, or holds no
-// .mkv files.
+// dir's .mkv file sizes are clustered — the byte-dominant group of
+// similar-sized titles counts as the episodes, everything else is an
+// extra — and the count is the group's membership. ok=false when the
+// directory is empty, unreadable, or holds no .mkv files.
 func Estimate(outDir string) (count int, ok bool) {
 	sizes, ok := dirSizes(outDir)
 	if !ok {
@@ -70,28 +69,43 @@ func Estimate(outDir string) (count int, ok bool) {
 }
 
 // EstimateSizes is the Episode estimate (cluster) over already-read title
-// sizes: the SAME 25%-of-largest rule one source of truth serves. Sizes may
-// carry any unit as long as every entry uses the same one — the rule is
-// relative. ok=false with no sizes (an empty dir or a scan that found no
-// titles), the same answer cluster's dir read failure produces.
+// sizes: the SAME byte-dominant-cluster rule one source of truth serves.
+// Sizes may carry any unit as long as every entry uses the same one — the
+// rule is relative. ok=false with no sizes (an empty dir or a scan that
+// found no titles), the same answer cluster's dir read failure produces.
+//
+// The rule (GLOSSARY.md: Episode estimate (cluster)): group the titles
+// around each candidate reference — every title within ±25% of the
+// reference is a member — and pick the group with the largest TOTAL size.
+// Byte-dominance is the fix for the whole-disc trap: MakeMKV lists an
+// "everything" title larger than any single episode (captured: Firefly
+// disc 1 — episodes 8.3/8.4/8.7 GB plus an 18.2 GB whole-disc title), so
+// "within 25% of the largest" would take the joined title as the reference
+// and see one member. The episode group wins on bytes (3×8.4 GB > 18.2 GB)
+// while a movie-with-extras disc still picks the feature (one 8 GB title
+// outweighs three 100 MB extras), and a lone joined title over equal
+// episodes keeps counting the episodes.
 func EstimateSizes(sizes []int64) (count int, ok bool) {
 	if len(sizes) == 0 {
 		return 0, false
 	}
-	var largest int64
-	for _, s := range sizes {
-		if s > largest {
-			largest = s
+	// ±25% of the reference both ways: 4s ≥ 3·ref and 4·ref ≥ 3s in
+	// integers, so an int64 disc size never truncates through a float and
+	// the rule stays exact.
+	best, bestTotal := 0, int64(0)
+	for _, ref := range sizes {
+		members, total := 0, int64(0)
+		for _, s := range sizes {
+			if 4*s >= 3*ref && 4*ref >= 3*s {
+				members++
+				total += s
+			}
+		}
+		if total > bestTotal {
+			best, bestTotal = members, total
 		}
 	}
-	// 75% of the largest: 4s ≥ 3·largest in integers, so an int64 disc
-	// size never truncates through a float and the rule stays exact.
-	for _, s := range sizes {
-		if 4*s >= 3*largest {
-			count++
-		}
-	}
-	return count, true
+	return best, true
 }
 
 // dirSizes reads the rip dir's .mkv sizes in bytes, one entry per file;
