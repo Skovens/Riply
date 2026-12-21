@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -65,12 +67,24 @@ type Failed struct{ Err error }
 // MovedTitle: the per-title move landed exactly the selected file.
 type MovedTitle struct{ Result *MoveTitlesResult }
 
-func (Moved) isMoveOutcome()      {}
-func (Partial) isMoveOutcome()    {}
-func (Canceled) isMoveOutcome()   {}
-func (Collision) isMoveOutcome()  {}
-func (Failed) isMoveOutcome()     {}
-func (MovedTitle) isMoveOutcome() {}
+// HeldPartial: a per-episode collision held part of a TV move back. Every
+// non-colliding episode/extras file WAS moved in this pass (Landing
+// reports what landed; nil when nothing did); the colliding destinations
+// were not touched and are reported in Err.Paths. The rip dir is kept —
+// the colliding files still live there — and the caller continues with
+// MovePlanned once the user decides (override). Err is the CollisionError.
+type HeldPartial struct {
+	Landing *MoveResult
+	Err     CollisionError
+}
+
+func (Moved) isMoveOutcome()       {}
+func (Partial) isMoveOutcome()     {}
+func (Canceled) isMoveOutcome()    {}
+func (Collision) isMoveOutcome()   {}
+func (Failed) isMoveOutcome()      {}
+func (MovedTitle) isMoveOutcome()  {}
+func (HeldPartial) isMoveOutcome() {}
 
 // Move moves a ripped folder to the library with Jellyfin-compliant naming.
 // Target.Season > 0 selects the TV layout (see moveTV) rooted at Target.Root;
@@ -202,6 +216,10 @@ type Target struct {
 	Year    int
 	Season  int
 	Episode int
+	// Count caps the episode sequence: the first Count cluster members
+	// (title order) become episodes, the rest land under Extras/.
+	// 0 = no cap: every cluster member is an episode.
+	Count int
 }
 
 // Plan builds the Target for a move from the caller's two library roots
@@ -223,17 +241,40 @@ func Plan(moviesDir, tvDir, title string, year, season, episode int) Target {
 	}
 }
 
-// moveTV lands every ripped MKV as a numbered episode in the TV layout:
+// PlanTV builds the Target for a TV move anchored by the first episode
+// and capped by the episode estimate's cluster count. It is Plan plus
+// Count; use it whenever the caller knows how many episodes the disc
+// holds (Anchor + Episode estimate).
+func PlanTV(moviesDir, tvDir, title string, year, season, episode, count int) Target {
+	t := Plan(moviesDir, tvDir, title, year, season, episode)
+	t.Count = count
+	return t
+}
+
+// moveTV lands the disc's episode files as a numbered sequence in the TV
+// layout, extras under Extras/:
 //
-//	{Series} ({Year})/Season {N}/{Series} - S{NN}E{NN} - {base}.mkv
+//	{Show} ({Year})/Season {N}/{Show} - S{NN}E{NN} - {base}.mkv
+//	{Show} ({Year})/Extras/{base}.mkv
 //
-// Files are ordered largest-first (mirrors the movie main-file rule) so the
-// biggest file becomes the first episode. The show folder merges with an
-// existing one (unlike movies, a second copy of the same show folder would
-// split the series across "(Copy N)" dirs); per-file collisions go through
-// uniqueDest. Episode numbers count up from `episode` (<=0 → 1).
-// An episode that fails to move keeps the rip dir and reports partial
-// failure through the result, mirroring the movie extras contract.
+// The sequence follows the Anchor: files are ordered by their MakeMKV
+// title index (the `_t<digits>.mkv` name suffix, ascending; unmarked
+// files after, stable by name) and numbered from `episode` (<=0 → 1) —
+// the first title gets the anchor episode, the next episode+1, … The
+// Episode estimate picks which files are episodes: the "cluster" is every
+// file whose size is ≥ 75% of the largest file's size, and the first
+// `Count` cluster members in title order are the episodes (Count <= 0 →
+// all of them); everything else — below-cluster files and cluster members
+// beyond the cap — is an extra.
+//
+// The show folder merges with an existing one (unlike movies, a second
+// copy of the same show folder would split the series across "(Copy N)"
+// dirs). Per-episode collisions do not abort the pass: with Override off,
+// every non-colliding episode/extras file still lands in this pass and
+// the colliding destinations are held back and reported through
+// HeldPartial (the caller continues with MovePlanned). A file that fails
+// to move keeps the rip dir and reports partial failure through the
+// result, mirroring the movie extras contract.
 func moveTV(ripDir string, target Target, opt Options) Outcome {
 	moviesDir, title, year, season, episode := target.Root, target.Title, target.Year, target.Season, target.Episode
 	logger.Info("Moving to library as TV", "title", title, "year", year, "season", season, "episode", episode, "rip_dir", ripDir)
@@ -242,7 +283,8 @@ func moveTV(ripDir string, target Target, opt Options) Outcome {
 		episode = 1
 	}
 
-	seasonDir := filepath.Join(titleDir(moviesDir, title, year), fmt.Sprintf("Season %d", season))
+	showDir := titleDir(moviesDir, title, year)
+	seasonDir := filepath.Join(showDir, fmt.Sprintf("Season %d", season))
 
 	files, err := findMKVs(ripDir)
 	if err != nil {
@@ -252,59 +294,87 @@ func moveTV(ripDir string, target Target, opt Options) Outcome {
 		return Failed{fmt.Errorf("no MKV files found in %s", ripDir)}
 	}
 
-	// Largest first: same ordering rule as the movie layout's biggest-file
-	// pick, so a disc's main feature leads the episode sequence.
-	biggest, err := biggestFile(files)
-	if err != nil {
-		return Failed{err}
+	// Anchor ordering: ascending MakeMKV title index maps first episode,
+	// first+1, …
+	ordered := sortByTitleIndex(files)
+
+	// Episode estimate: the cluster (≥75% of the largest) splits into the
+	// first Count episode files and the extras (beyond the cap + below
+	// the cluster).
+	episodeFiles, extras := splitCluster(ordered, target.Count)
+
+	type pair struct {
+		src, dst string
 	}
-	ordered := []string{biggest}
-	for _, f := range files {
-		if f != biggest {
-			ordered = append(ordered, f)
-		}
+	epPairs := make([]pair, 0, len(episodeFiles))
+	for i, f := range episodeFiles {
+		epPairs = append(epPairs, pair{f, episodeFile(moviesDir, title, year, season, episode+i, strings.TrimSuffix(filepath.Base(f), ".mkv"))})
+	}
+	exPairs := make([]pair, 0, len(extras))
+	for _, f := range extras {
+		exPairs = append(exPairs, pair{f, extraFile(moviesDir, title, year, filepath.Base(f))})
 	}
 
 	t := newTransfer(opt, moviesDir)
 
-	// Stage the whole episode sequence first: the show folder merges with
-	// an existing one, but an occupied episode file aborts the move
-	// untouched (the caller asks or holds), with every collision listed.
+	// Stage the whole plan: the show folder merges with an existing one,
+	// but an occupied destination file is held back — not an abort. The
+	// non-colliding files still move in this pass; the colliding
+	// destinations are listed in the HeldPartial error.
+	collided := make(map[string]bool)
 	var collision []string
-	for i, f := range ordered {
-		epNum := episode + i
-		dest := episodeFile(moviesDir, title, year, season, epNum, strings.TrimSuffix(filepath.Base(f), ".mkv"))
-		col, err := t.stageOne(f, dest)
-		if err != nil {
-			return Failed{err}
-		}
-		if col {
-			collision = append(collision, dest)
-		}
-	}
-	if len(collision) > 0 {
-		return Collision{CollisionError{Paths: collision}}
-	}
-
-	if err := os.MkdirAll(seasonDir, 0755); err != nil {
-		return Failed{fmt.Errorf("mkdir %s: %w", seasonDir, err)}
-	}
-
-	var landed []MovedEpisode
-	var failed []string
-	for i, f := range ordered {
-		epNum := episode + i
-		dest := episodeFile(moviesDir, title, year, season, epNum, strings.TrimSuffix(filepath.Base(f), ".mkv"))
-		if err := t.safeMove(f, dest); err != nil {
-			if errors.Is(err, ErrCanceled) {
-				t.rollback()
-				return Canceled{}
+	for _, pairs := range [][]pair{epPairs, exPairs} {
+		for _, p := range pairs {
+			col, err := t.stageOne(p.src, p.dst)
+			if err != nil {
+				return Failed{err}
 			}
-			logger.Warn("Could not move episode", "file", f, "error", err)
-			failed = append(failed, filepath.Base(f))
+			if col {
+				collided[p.dst] = true
+				collision = append(collision, p.dst)
+			}
+		}
+	}
+
+	var failed []string
+	for _, pairs := range [][]pair{epPairs, exPairs} {
+		for _, p := range pairs {
+			if collided[p.dst] {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(p.dst), 0755); err != nil {
+				logger.Warn("Could not move episode", "file", p.src, "error", err)
+				failed = append(failed, filepath.Base(p.src))
+				continue
+			}
+			if err := t.safeMove(p.src, p.dst); err != nil {
+				if errors.Is(err, ErrCanceled) {
+					t.rollback()
+					return Canceled{}
+				}
+				logger.Warn("Could not move episode", "file", p.src, "error", err)
+				failed = append(failed, filepath.Base(p.src))
+				continue
+			}
+		}
+	}
+
+	// Landed episode files, numbered in plan order (anchor + index).
+	var landed []MovedEpisode
+	for i, p := range epPairs {
+		if collided[p.dst] {
 			continue
 		}
-		landed = append(landed, MovedEpisode{Path: dest, Episode: epNum})
+		landed = append(landed, MovedEpisode{Path: p.dst, Episode: episode + i})
+	}
+
+	if len(collision) > 0 {
+		var landing *MoveResult
+		if len(landed) > 0 {
+			landing = &MoveResult{Source: ripDir, Destination: seasonDir, MainFile: firstPath(landed), Episodes: landed}
+		}
+		logger.Warn("Held colliding episode destinations", "title", target.Title, "paths", collision)
+		return HeldPartial{Landing: landing, Err: CollisionError{Paths: collision}}
 	}
 
 	if len(failed) > 0 {
@@ -335,6 +405,194 @@ func firstPath(l []MovedEpisode) string {
 		return l[0].Path
 	}
 	return ""
+}
+
+// titleIndex parses the MakeMKV title index from a file name's
+// `_t<digits>` suffix (`title_t01.mkv` → 1). Files without the marker are
+// unindexed.
+func titleIndex(path string) (int, bool) {
+	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	i := strings.LastIndex(base, "_t")
+	if i < 0 {
+		return 0, false
+	}
+	digits := base[i+2:]
+	if digits == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// sortByTitleIndex orders files ascending by their MakeMKV title index
+// (the `_t<digits>` name suffix); files without the marker sort after the
+// indexed ones, stable by name. This is the Anchor ordering: the first
+// title in this order gets the anchor episode number.
+func sortByTitleIndex(files []string) []string {
+	out := append([]string(nil), files...)
+	sort.SliceStable(out, func(i, j int) bool {
+		ti, iok := titleIndex(out[i])
+		tj, jok := titleIndex(out[j])
+		switch {
+		case iok && jok:
+			if ti != tj {
+				return ti < tj
+			}
+		case iok:
+			return true
+		case jok:
+			return false
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
+// titleRank maps each file to its zero-based rank in title-index order —
+// the same order sortByTitleIndex produces — so previews number episodes
+// exactly like the move does without reordering their output.
+func titleRank(files []string) map[string]int {
+	rank := make(map[string]int, len(files))
+	for i, f := range sortByTitleIndex(files) {
+		rank[f] = i
+	}
+	return rank
+}
+
+// splitCluster splits title-ordered files by the Episode estimate: the
+// cluster is every file whose size is ≥ 75% of the largest file's size;
+// the first count cluster members (count <= 0 → all) are the episodes,
+// everything else — below-cluster files and cluster members beyond the
+// cap — is an extra.
+func splitCluster(ordered []string, count int) (episodes, extras []string) {
+	var max int64
+	sizes := make([]int64, len(ordered))
+	for i, f := range ordered {
+		if info, err := os.Stat(f); err == nil {
+			sizes[i] = info.Size()
+			if sizes[i] > max {
+				max = sizes[i]
+			}
+		}
+	}
+	for i, f := range ordered {
+		if sizes[i]*100 >= max*75 {
+			episodes = append(episodes, f)
+		} else {
+			extras = append(extras, f)
+		}
+	}
+	if count > 0 && count < len(episodes) {
+		extras = append(append([]string{}, episodes[count:]...), extras...)
+		episodes = episodes[:count]
+	}
+	return episodes, extras
+}
+
+// Planned is one pre-planned file pair for MovePlanned: the rip dir's
+// source base name and the exact library destination, with the episode
+// number the file was planned under (0 for extras). The pair is built by
+// the caller from a held move's plan — MovePlanned derives nothing.
+type Planned struct {
+	SourceBase string
+	DestPath   string
+	Episode    int
+}
+
+// MovePlanned executes the override continuation of a held TV move: it
+// moves exactly the named source files to exactly the planned
+// destinations — destinations exist by definition (they collided), so
+// with Override set they are replaced. It never re-derives numbering or
+// re-scans the rip dir for other files: leftovers of the held pass stay
+// put, and the rip dir is only removed once no MKVs remain in it.
+// Returns Moved{Landing} on success; Partial (per-file failure, rip dir
+// kept), Canceled (rolled back), or Failed per the existing semantics.
+func MovePlanned(ripDir string, pairs []Planned, opt Options) Outcome {
+	logger.Info("Moving planned files to library", "count", len(pairs), "rip_dir", ripDir)
+	if len(pairs) == 0 {
+		return Failed{fmt.Errorf("no planned files to move")}
+	}
+
+	// Rollback prunes emptied directories only down to these: each pair's
+	// destination's grandparent (the show folder for both episodes and
+	// extras).
+	var bases []string
+	for _, p := range pairs {
+		base := filepath.Dir(filepath.Dir(p.DestPath))
+		if !dirContains(bases, base) {
+			bases = append(bases, base)
+		}
+	}
+	t := newTransfer(opt, bases...)
+
+	var landed []MovedEpisode
+	var failed []string
+	var dest0 string
+	for _, p := range pairs {
+		src := filepath.Join(ripDir, p.SourceBase)
+		col, err := t.stageOne(src, p.DestPath)
+		if err != nil {
+			logger.Warn("Planned move failed to stage", "src", src, "error", err)
+			failed = append(failed, p.SourceBase)
+			continue
+		}
+		if col {
+			// MovePlanned is only called with Override set; without it an
+			// occupied destination counts as a failed file, not a crash.
+			logger.Warn("Planned move hit a collision without Override", "dest", p.DestPath)
+			failed = append(failed, p.SourceBase)
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(p.DestPath), 0755); err != nil {
+			logger.Warn("Planned move failed to create destination dir", "dir", filepath.Dir(p.DestPath), "error", err)
+			failed = append(failed, p.SourceBase)
+			continue
+		}
+		if err := t.safeMove(src, p.DestPath); err != nil {
+			if errors.Is(err, ErrCanceled) {
+				t.rollback()
+				return Canceled{}
+			}
+			logger.Warn("Planned move failed", "src", src, "dest", p.DestPath, "error", err)
+			failed = append(failed, p.SourceBase)
+			continue
+		}
+		landed = append(landed, MovedEpisode{Path: p.DestPath, Episode: p.Episode})
+		if dest0 == "" {
+			dest0 = filepath.Dir(p.DestPath)
+		}
+	}
+
+	if dest0 == "" {
+		dest0 = filepath.Dir(pairs[0].DestPath)
+	}
+
+	if len(failed) > 0 {
+		msg := fmt.Sprintf("%d file(s) failed to move; rip dir kept at %s", len(failed), ripDir)
+		logger.Error(msg, "rip_dir", ripDir)
+		return Partial{
+			Landing: &MoveResult{Source: ripDir, Destination: dest0, MainFile: firstPath(landed), Episodes: landed},
+			Err:     fmt.Errorf("%s", msg),
+		}
+	}
+
+	// Remove the rip dir only once nothing is left in it — the held pass
+	// may have left failed or un-planned files there.
+	if left, err := findMKVs(ripDir); err != nil || len(left) == 0 {
+		if err := os.RemoveAll(ripDir); err != nil {
+			logger.Warn("Failed to remove rip dir after move", "path", ripDir, "error", err)
+		}
+	}
+
+	return Moved{&MoveResult{
+		Source:      ripDir,
+		Destination: dest0,
+		MainFile:    firstPath(landed),
+		Episodes:    landed,
+	}}
 }
 
 // MoveTitlesResult is the landing payload of a per-title move: the moved
@@ -431,8 +689,11 @@ func PreviewTitles(ripDir string, target Target) ([]PreviewTitlesResult, error) 
 		biggest, _ = biggestFile(files)
 	}
 
+	// TV numbering follows the Anchor: rank in title-index order, not
+	// list order, so the preview matches what the move lands.
+	rank := titleRank(files)
 	var results []PreviewTitlesResult
-	for idx, f := range files {
+	for _, f := range files {
 		info, err := os.Stat(f)
 		if err != nil {
 			continue
@@ -443,7 +704,7 @@ func PreviewTitles(ripDir string, target Target) ([]PreviewTitlesResult, error) 
 
 		ep := target.Episode
 		if target.Season > 0 {
-			ep = target.Episode + idx
+			ep = target.Episode + rank[f]
 		}
 
 		var dest string
@@ -512,8 +773,9 @@ func Titles(ripDir, moviesDir, tvDir string, mediaType, title string, year, seas
 	if err != nil {
 		biggest = files[0]
 	}
+	rank := titleRank(files)
 	var out []TitlePreview
-	for i, f := range files {
+	for _, f := range files {
 		info, err := os.Stat(f)
 		if err != nil {
 			continue
@@ -521,7 +783,7 @@ func Titles(ripDir, moviesDir, tvDir string, mediaType, title string, year, seas
 		tvSeason, tvEpisode := 0, 0
 		if season > 0 {
 			tvSeason = season
-			tvEpisode = episode + i
+			tvEpisode = episode + rank[f]
 		}
 		out = append(out, TitlePreview{
 			SourceFile: filepath.Base(f),

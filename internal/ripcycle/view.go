@@ -19,6 +19,15 @@ import (
 // does not carry (the last-rip fallback is a View fact). The rs alias is
 // deliberate: under the local dev jail the bare package name fails to
 // bind in rewritten files (PR #151 notes).
+// Anchor is the first-episode position a TV pick pinned (GLOSSARY.md:
+// Anchor (first episode)): where the disc's first episode lands and how
+// many episodes the user says the disc holds.
+type Anchor struct {
+	Season  int `json:"season"`
+	Episode int `json:"episode"`
+	Count   int `json:"count"`
+}
+
 type RipRow struct {
 	rs.Snapshot
 	// Action is the rip row's disposition: what the row's one affordance
@@ -26,6 +35,14 @@ type RipRow struct {
 	// never re-derives it.
 	Action     string      `json:"action"`
 	SearchSeed *SearchSeed `json:"search_seed,omitempty"`
+	// Anchor is the session's stored TV decision's Anchor, nil for a
+	// movie decision or no decision yet.
+	Anchor *Anchor `json:"anchor,omitempty"`
+	// EpisodeEstimate is the Episode estimate (cluster) for a completed,
+	// not-yet-accepted TV-decision session: how many episodes the rip
+	// dir's similar-size MKVs cluster into. 0 = unknown (not complete,
+	// not TV, or nothing clusterable).
+	EpisodeEstimate int `json:"episode_estimate,omitempty"`
 }
 
 // ripAction decides one rip row's disposition: the transcription of the
@@ -241,6 +258,7 @@ type DriveRow struct {
 	SearchSeed        *SearchSeed     `json:"search_seed,omitempty"`        // what the search box says for this card
 	Activity          *sse.Activity   `json:"activity,omitempty"`           // MakeMKV activity (ADR-0026), seeded from the tracker's snapshot
 	Transfers         []*TransferLine `json:"transfers,omitempty"`          // the drive's in-flight Transfers (GLOSSARY.md: Transfer)
+	Anchor            *Anchor         `json:"anchor,omitempty"`             // the naming position's Anchor (GLOSSARY.md: Anchor), when one is stored
 	MediaType         string          `json:"media_type,omitempty"`         // "movie" or "tv" from the naming match
 	DiscInfo          *DiscInfo       `json:"disc_info,omitempty"`          // the card's title line, decided here
 	ShowNeedsInput    bool            `json:"show_needs_input,omitempty"`   // naming tried, nothing derivable, no input affordance
@@ -340,16 +358,20 @@ func (c *Cycle) View(ctx context.Context) View {
 	// naming-position store in one read, so the merge and the media-type
 	// decision below run without holding any cycle lock.
 	outMediaTypes := make([]string, len(drives))
-	canon := make([]naming.Result, len(drives))   // per-drive naming match
-	accepts := make([]naming.Result, len(drives)) // per-drive drive-level accept
+	canon := make([]naming.Result, len(drives))      // per-drive naming match
+	accepts := make([]naming.Result, len(drives))    // per-drive drive-level accept
+	anchors := make(map[string]*Anchor, len(drives)) // per-drive stored anchor
 	matches, storedAccepts, pendings := c.positions.Rows()
 	for i := range drives {
-		if match, ok := matches[drives[i].Path]; ok {
-			canon[i] = match
+		if nm, ok := matches[drives[i].Path]; ok {
+			canon[i] = nm.result
 			// Media-type preview: the one-question seam, not a full
 			// Placement decision — the trust order is irrelevant for a
 			// known match.
-			outMediaTypes[i] = string(placement.KindFor(&match))
+			outMediaTypes[i] = string(placement.KindFor(&nm.result))
+			if nm.season != 0 || nm.episode != 0 || nm.count != 0 {
+				anchors[drives[i].Path] = &Anchor{Season: nm.season, Episode: nm.episode, Count: nm.count}
+			}
 		}
 		if acc, ok := storedAccepts[drives[i].Path]; ok {
 			accepts[i] = acc.result
@@ -499,11 +521,12 @@ func (c *Cycle) View(ctx context.Context) View {
 		if outMediaTypes[i] != "" {
 			resp.MediaType = outMediaTypes[i]
 		}
-		match, haveMatch := matches[d.Path]
+		resp.Anchor = anchors[d.Path]
+		nm, haveMatch := matches[d.Path]
 		var matchPtr *naming.Result
 		if haveMatch {
-			m := match
-			matchPtr = &m
+			r := nm.result
+			matchPtr = &r
 		}
 		// The Suggestion disposition: one line, under the Auto-Sequence
 		// toggles like every suggestion (marker > library continuation —
@@ -555,7 +578,21 @@ func (c *Cycle) View(ctx context.Context) View {
 			t.Action = titleAction(row, t)
 			t.Accepting = accepting
 		}
-		rips = append(rips, RipRow{Snapshot: row, Action: ripAction(row), SearchSeed: ripSearchSeed(row, lastSeed)})
+		ripRow := RipRow{Snapshot: row, Action: ripAction(row), SearchSeed: ripSearchSeed(row, lastSeed)}
+		// The Anchor projection: the session's stored TV decision carries
+		// it; a movie decision or no decision yet shows none. The Episode
+		// estimate pre-fills the accept form only on a completed,
+		// not-yet-accepted TV row — the rip dir holds the clustered MKVs
+		// exactly then.
+		if plan := rip.Plan(); plan.Kind == placement.TV {
+			ripRow.Anchor = &Anchor{Season: plan.Season, Episode: plan.Episode, Count: plan.Count}
+			if ripRow.State == rs.StateComplete {
+				if n, ok := placement.Estimate(rip.OutputDir); ok {
+					ripRow.EpisodeEstimate = n
+				}
+			}
+		}
+		rips = append(rips, ripRow)
 	}
 	c.mu.Unlock()
 	sort.Slice(rips, func(i, j int) bool { return rips[i].ID > rips[j].ID })

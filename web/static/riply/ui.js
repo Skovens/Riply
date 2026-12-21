@@ -274,11 +274,21 @@ export function mountUI(root, store) {
 
   const NUMERIC = new Set(['driveIndex', 'ripId', 'rip', 'titleIndex', 'index']);
   const BOOL = new Set(['override', 'enabled']);
+  // Anchor editing is pure command dispatch: the button names the season /
+  // episode / count INPUT by id (data-*-field), and the value is read here,
+  // at dispatch time — the store never holds edit state and the renderer
+  // never re-derives it.
+  const FIELDS = { seasonField: 'season', episodeField: 'episode', countField: 'count' };
 
   function extractArgs(el) {
     const args = {};
     for (const [k, v] of Object.entries(el.dataset)) {
       if (k === 'cmd') continue;
+      if (FIELDS[k]) {
+        const input = document.getElementById(v);
+        args[FIELDS[k]] = input ? Math.max(0, Math.round(Number(input.value)) || 0) : 0;
+        continue;
+      }
       args[k] = NUMERIC.has(k) ? Number(v) : BOOL.has(k) ? v === 'true' : v;
     }
     return args;

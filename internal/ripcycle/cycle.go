@@ -26,6 +26,7 @@ package ripcycle
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -122,6 +123,7 @@ type driveAccept struct {
 	result  naming.Result
 	season  int
 	episode int
+	count   int
 }
 
 // New builds the Cycle with its own base context, WaitGroup and registry.
@@ -225,6 +227,12 @@ type (
 		Poster        string `json:"poster"`
 		IsTV          bool   `json:"is_tv"`
 		Manual        bool   `json:"manual"`
+		// TvSeason/TvEpisode/TvCount carry the Anchor (GLOSSARY.md) a TV
+		// pick pins: the first episode's position and the disc's episode
+		// count. Zero values mean unset; a movie pick never carries one.
+		TvSeason  int `json:"tv_season"`
+		TvEpisode int `json:"tv_episode"`
+		TvCount   int `json:"tv_count"`
 	}
 	// AcceptDrive accepts a naming suggestion for a drive before/without a rip.
 	AcceptDrive struct {
@@ -294,6 +302,11 @@ func (c SetName) Validate() error {
 	}
 	if !c.Manual && (c.Provider == "" || c.ExtID == "") {
 		return errors.New("provider and ext_id are required: matches must come from the search")
+	}
+	if c.TvSeason < 0 || c.TvSeason > accept.MaxPosition ||
+		c.TvEpisode < 0 || c.TvEpisode > accept.MaxPosition ||
+		c.TvCount < 0 || c.TvCount > accept.MaxPosition {
+		return fmt.Errorf("tv_season, tv_episode and tv_count must be between 0 and %d", accept.MaxPosition)
 	}
 	return nil
 }

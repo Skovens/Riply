@@ -31,9 +31,11 @@ import (
 // keep their own events, and the completion arm runs silent.
 
 // renameMatch applies a manual rename: the position and every active
-// session on the drive overwrite their match.
-func (c *Cycle) renameMatch(drivePath string, m naming.Result) {
-	c.positions.SetMatch(drivePath, m)
+// session on the drive overwrite their match. The anchor (GLOSSARY.md:
+// Anchor) rides along: a TV pick's anchor replaces the position's, zeros
+// (a movie pick) leave none stored.
+func (c *Cycle) renameMatch(drivePath string, m naming.Result, season, episode, count int) {
+	c.positions.SetMatchWithAnchor(drivePath, m, season, episode, count)
 
 	c.mu.Lock()
 	for _, sess := range c.rips {
@@ -46,6 +48,7 @@ func (c *Cycle) renameMatch(drivePath string, m naming.Result) {
 				Match:   &m,
 				Season:  snap.SeasonNumber,
 				Episode: snap.EpisodeNumber,
+				Count:   count,
 			})
 		}
 	}

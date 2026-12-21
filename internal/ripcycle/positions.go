@@ -15,14 +15,24 @@ import (
 // the cycle mutex to touch it, and it never calls back into the cycle.
 type positions struct {
 	mu      sync.Mutex
-	match   map[string]naming.Result // drivePath → best naming match
-	accept  map[string]driveAccept   // drivePath → pre-rip accept
-	pending map[string]bool          // drivePath → naming search in flight
+	match   map[string]namedMatch  // drivePath → best naming match
+	accept  map[string]driveAccept // drivePath → pre-rip accept
+	pending map[string]bool        // drivePath → naming search in flight
+}
+
+// namedMatch is one stored naming match with its optional Anchor
+// (GLOSSARY.md: Anchor): the first-episode position a TV pick carries.
+// A plain auto-naming or record-back match stores no anchor (all zero).
+type namedMatch struct {
+	result  naming.Result
+	season  int
+	episode int
+	count   int
 }
 
 func newPositions() positions {
 	return positions{
-		match:   make(map[string]naming.Result),
+		match:   make(map[string]namedMatch),
 		accept:  make(map[string]driveAccept),
 		pending: make(map[string]bool),
 	}
@@ -44,12 +54,29 @@ func (p *positions) ClearPending(drivePath string) {
 	delete(p.pending, drivePath)
 }
 
-// SetMatch stores the drive's naming match, overwriting any previous one
-// (manual rename wins over auto-naming by overwriting).
+// SetMatch stores the drive's naming match without an anchor, overwriting
+// any previous one (manual rename wins over auto-naming by overwriting).
 func (p *positions) SetMatch(drivePath string, m naming.Result) {
+	p.SetMatchWithAnchor(drivePath, m, 0, 0, 0)
+}
+
+// SetMatchWithAnchor stores the drive's naming match with the anchor a TV
+// pick carried; zero values mean unset (a movie pick leaves none).
+func (p *positions) SetMatchWithAnchor(drivePath string, m naming.Result, season, episode, count int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.match[drivePath] = m
+	p.match[drivePath] = namedMatch{result: m, season: season, episode: episode, count: count}
+}
+
+// Anchor returns the naming match's stored anchor; all-zero means unset.
+func (p *positions) Anchor(drivePath string) (season, episode, count int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m, ok := p.match[drivePath]
+	if !ok {
+		return 0, 0, 0
+	}
+	return m.season, m.episode, m.count
 }
 
 // Match returns the drive's stored naming match, if any.
@@ -57,7 +84,7 @@ func (p *positions) Match(drivePath string) (naming.Result, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	m, ok := p.match[drivePath]
-	return m, ok
+	return m.result, ok
 }
 
 // Accept records a pre-rip drive-level accept (with its explicit TV
@@ -66,6 +93,15 @@ func (p *positions) Accept(drivePath string, a driveAccept) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.accept[drivePath] = a
+}
+
+// PeekAccept reads the drive's stored pre-rip accept without consuming it
+// (the anchor-adoption source; TakeAccept stays the one-time consume).
+func (p *positions) PeekAccept(drivePath string) (driveAccept, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	a, ok := p.accept[drivePath]
+	return a, ok
 }
 
 // TakeAccept consumes the drive's pre-rip accept: it is returned once and
@@ -102,10 +138,10 @@ func (p *positions) Clear(drivePath string) {
 // Rows snapshots the store as fresh copies (matches, accepts, pendings), so
 // the View renders the whole
 // naming-position state from one read without holding the store's lock.
-func (p *positions) Rows() (matches map[string]naming.Result, accepts map[string]driveAccept, pendings map[string]bool) {
+func (p *positions) Rows() (matches map[string]namedMatch, accepts map[string]driveAccept, pendings map[string]bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	matches = make(map[string]naming.Result, len(p.match))
+	matches = make(map[string]namedMatch, len(p.match))
 	for path, m := range p.match {
 		matches[path] = m
 	}

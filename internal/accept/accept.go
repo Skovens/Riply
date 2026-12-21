@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"riply/internal/library"
@@ -102,6 +103,7 @@ func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) Result {
 				Match:   sess.CurrentMatch(),
 				Season:  req.TvSeason,
 				Episode: req.TvEpisode,
+				Count:   req.TvCount,
 			})
 			// The queued request's match is a UI-visible fact (ADR-0021).
 			c.publish(sse.Event{
@@ -118,6 +120,7 @@ func (c *Coordinator) Handle(sess *rs.Session, req Request, dirs Dirs) Result {
 			Match:   sess.CurrentMatch(),
 			Season:  req.TvSeason,
 			Episode: req.TvEpisode,
+			Count:   req.TvCount,
 		})
 		// Queue-time is otherwise silent: the row's "queued" badge appears
 		// only through this event (ADR-0021).
@@ -199,7 +202,7 @@ type transferFailure struct {
 // pending).
 func (c *Coordinator) runTransfer(sess *rs.Session, destRoot string, label string,
 	moveCall func(tr *move.Transfer) move.Outcome,
-	holdFor func(ce move.CollisionError) rs.Hold) (*transferFailure, move.Outcome) {
+	holdFor func(ce move.CollisionError, planned []rs.PlannedFile) rs.Hold) (*transferFailure, move.Outcome) {
 	if err := c.fillLimit(sess.DrivePath, destRoot, sess.OutputDir); err != nil {
 		return &transferFailure{kind: fillLimited, err: FillLimitError{err}}, nil
 	}
@@ -220,7 +223,18 @@ func (c *Coordinator) runTransfer(sess *rs.Session, destRoot string, label strin
 		c.triageCanceled(sess, move.ErrCanceled)
 		return &transferFailure{kind: transferCanceled, err: move.ErrCanceled}, nil
 	case move.Collision:
-		if herr := c.holdCollision(sess, holdFor(o.Err)); herr != nil {
+		if herr := c.holdCollision(sess, holdFor(o.Err, nil)); herr != nil {
+			return &transferFailure{kind: transferCollision, err: herr}, nil
+		}
+		return &transferFailure{kind: transferCollision, err: o.Err}, nil
+	case move.HeldPartial:
+		// H2 at the accept seam, per-episode: every non-colliding file WAS
+		// moved in this pass (the Landing is not recorded yet and the
+		// session stays unaccepted), the colliding destinations are held
+		// back. The planned pairs (derived from the held move's report)
+		// travel with the hold so the override continuation moves exactly
+		// them, never re-deriving the numbering.
+		if herr := c.holdCollision(sess, holdFor(o.Err, plannedPairs(sess.OutputDir, o.Err.Paths))); herr != nil {
 			return &transferFailure{kind: transferCollision, err: herr}, nil
 		}
 		return &transferFailure{kind: transferCollision, err: o.Err}, nil
@@ -273,7 +287,7 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 	// unspecified, the match wins over the size guess.
 	d := placement.Decide(c.ctx, placement.LibraryFiller(c.lib), sess.DiscName,
 		placement.Guess(sess.Classification()), match,
-		placement.Request{IsTV: in.IsTV, Season: in.Season, Episode: in.Episode},
+		placement.Request{IsTV: in.IsTV, Season: in.Season, Episode: in.Episode, Count: in.Count},
 		sess.Plan())
 	tvSeason, tvEpisode := d.Season, d.Episode
 	if d.Kind == placement.TV {
@@ -289,19 +303,27 @@ func (c *Coordinator) executeLocked(sess *rs.Session, in Signals, dirs Dirs) (*m
 	// and its state — a failed whole-rip accept leaves the session
 	// untouched. The Target is the planned landing: the fill limit and
 	// the move read the same root, built once from the Placement decision.
+	// A TV decision is anchored by the first episode and capped by the
+	// decision's episode count (the Anchor estimate; 0 = no cap).
 	target := move.Plan(dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode)
+	if d.Kind == placement.TV && tvSeason > 0 {
+		target = move.PlanTV(dirs.MoviesDir, dirs.TVDir, match.Title, match.Year, tvSeason, tvEpisode, d.Count)
+	}
 	fail, outc := c.runTransfer(sess, target.Root, match.Title, func(tr *move.Transfer) move.Outcome {
 		return move.Move(sess.OutputDir, target, move.Options{
 			Override: in.Override,
 			Transfer: tr,
 		})
-	}, func(ce move.CollisionError) rs.Hold {
+	}, func(ce move.CollisionError, planned []rs.PlannedFile) rs.Hold {
 		logger.Info("Transfer blocked by existing destination", "id", sess.ID, "title", match.Title, "paths", ce.Paths)
 		// The record's match is the match every queued request adopted,
-		// and the request signals arrived as Signals.
+		// and the request signals arrived as Signals. For a partially-held
+		// TV move the planned pairs name the files the override
+		// continuation still has to place.
 		return rs.Hold{
-			Request: rs.QueuedRequest{Match: match, Season: in.Season, Episode: in.Episode},
+			Request: rs.QueuedRequest{Match: match, Season: in.Season, Episode: in.Episode, Count: in.Count},
 			Paths:   ce.Paths,
+			Planned: planned,
 		}
 	})
 	if fail != nil {
@@ -395,7 +417,7 @@ func (c *Coordinator) ExecuteQueued(sess *rs.Session, dirs Dirs) Result {
 	// The queued request's explicit position is the request signal; its
 	// match is the session's (the pop adopted it), so Execute reads it off
 	// the record.
-	result, err := c.Execute(sess, Signals{Season: pa.Season, Episode: pa.Episode}, dirs)
+	result, err := c.Execute(sess, Signals{Season: pa.Season, Episode: pa.Episode, Count: pa.Count}, dirs)
 	var ce move.CollisionError
 	if errors.As(err, &ce) {
 		// Hold, never stall: Execute parked the hold (the popped request is
@@ -480,11 +502,12 @@ func (c *Coordinator) ExecuteTitle(sess *rs.Session, req TitleRequest, dirs Dirs
 				Override: req.Override,
 				Transfer: tr,
 			})
-		}, func(ce move.CollisionError) rs.Hold {
+		}, func(ce move.CollisionError, planned []rs.PlannedFile) rs.Hold {
 			// The question renders on this title's row and survives a
 			// refresh; ResolveCollision answers it with the title reference
 			// the hold carries. The title's own match may be unset — the
-			// hold moves with whatever the title has.
+			// hold moves with whatever the title has. A single-file move
+			// cannot be partially held, so planned is always nil here.
 			return rs.Hold{
 				Request: rs.QueuedRequest{
 					Match:   title.Match,
@@ -736,7 +759,10 @@ func (c *Coordinator) ResolveCollision(sess *rs.Session, override bool, dirs Dir
 	}
 	if !override {
 		sess.DeclineHold()
-		logger.Info("Collision declined", "id", sess.ID, "message", "accept dropped, files untouched")
+		// For a partially-held whole-rip TV move the held pass already
+		// moved the non-colliding files into the library; only the
+		// colliding pairs stay in the rip dir.
+		logger.Info("Collision declined", "id", sess.ID, "message", "accept dropped; files the held pass moved stay in the library")
 		return nil, nil
 	}
 	h, ok := sess.TakeHold()
@@ -760,9 +786,101 @@ func (c *Coordinator) ResolveCollision(sess *rs.Session, override bool, dirs Dir
 		}
 		return &move.MoveResult{Destination: mt.Result.Dest}, nil
 	}
-	result, err := c.Execute(sess, Signals{Season: h.Request.Season, Episode: h.Request.Episode, Override: true}, dirs)
+	if len(h.Planned) > 0 {
+		// A partially-held whole-rip TV move: a full re-run would re-scan
+		// and renumber, so the continuation moves exactly the planned
+		// pairs with Override (the destinations collided, they exist).
+		return c.continuePlanned(sess, h, dirs)
+	}
+	result, err := c.Execute(sess, Signals{Season: h.Request.Season, Episode: h.Request.Episode, Count: h.Request.Count, Override: true}, dirs)
 	if err != nil {
 		return nil, err
 	}
+	return result, nil
+}
+
+// continuePlanned executes the override continuation of a held TV move:
+// move.MovePlanned moves exactly the hold's planned pairs (the colliding
+// destinations of the held pass) with their original episode numbers, then
+// the accept completes as executeLocked does — the session is marked
+// accepted, the landed files are recorded as entries and rip_accepted is
+// published. The held pass's Landing stays unrecorded: only the pairs the
+// continuation placed become entries. On failure the hold stays dropped
+// (the question never outlives its request) and the session stays
+// unaccepted — a fresh accept re-asks cleanly. Serialised against
+// concurrent accepts like every other verb (see Execute).
+func (c *Coordinator) continuePlanned(sess *rs.Session, h rs.Hold, dirs Dirs) (*move.MoveResult, error) {
+	var result *move.MoveResult
+	var err error
+	// Serialise against concurrent accepts on this session (see Execute):
+	// the continuation's move and the state commit below need the same
+	// discipline every other accept verb takes.
+	sess.WithAcceptLock(func() {
+		result, err = c.continuePlannedLocked(sess, h, dirs)
+	})
+	return result, err
+}
+
+func (c *Coordinator) continuePlannedLocked(sess *rs.Session, h rs.Hold, dirs Dirs) (*move.MoveResult, error) {
+	match := h.Request.Match
+	if match == nil {
+		match = sess.CurrentMatch()
+	}
+	pairs := make([]move.Planned, len(h.Planned))
+	for i, pf := range h.Planned {
+		pairs[i] = move.Planned{SourceBase: pf.SourceBase, DestPath: pf.DestPath, Episode: pf.Episode}
+	}
+	// The continuation is a TV move into the show's season dir; the fill
+	// limit reads the root the planned destinations live under.
+	destRoot := dirs.MoviesDir
+	if len(dirs.TVDir) > 0 && strings.HasPrefix(h.Planned[0].DestPath, dirs.TVDir) {
+		destRoot = dirs.TVDir
+	}
+	fail, outc := c.runTransfer(sess, destRoot, match.Title, func(tr *move.Transfer) move.Outcome {
+		return move.MovePlanned(sess.OutputDir, pairs, move.Options{Override: true, Transfer: tr})
+	}, func(move.CollisionError, []rs.PlannedFile) rs.Hold {
+		// MovePlanned with Override replaces destinations by contract;
+		// a collision here would be a move-module bug, not a question.
+		return rs.Hold{}
+	})
+	if fail != nil {
+		if fail.kind == moveFailed {
+			logger.Error("Move failed", "title", match.Title, "error", fail.err)
+		}
+		return nil, fail.err
+	}
+	landed, ok := outc.(move.Moved)
+	if !ok {
+		return nil, fmt.Errorf("accept: planned continuation answered %T, want a move.Moved", outc)
+	}
+	result := landed.Landing
+
+	sess.MarkAccepted(result.Destination)
+
+	base := library.Entry{
+		Title:      match.Title,
+		Year:       match.Year,
+		Provider:   match.Provider,
+		ProviderID: match.MatchID(),
+		TMDBID:     match.ID,
+		MediaType:  string(placement.TV),
+		Season:     h.Request.Season,
+	}
+	files := make([]entryFile, 0, len(h.Planned))
+	for _, pf := range h.Planned {
+		files = append(files, entryFile{Path: pf.DestPath, Episode: pf.Episode})
+	}
+	c.recordLanding(sess, base, files)
+
+	logger.Info("Moved to", "destination", result.Destination, "media_type", string(placement.TV), "season", h.Request.Season)
+
+	c.publish(sse.Event{
+		Type:    "rip_accepted",
+		RipID:   sess.ID,
+		Drive:   sess.DrivePath,
+		Message: fmt.Sprintf("Moved to %s", result.Destination),
+		Views:   []string{"main", "library"},
+	})
+
 	return result, nil
 }

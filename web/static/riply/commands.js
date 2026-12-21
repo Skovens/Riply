@@ -72,7 +72,46 @@ export const COMMANDS = {
   },
   'drive.accept': {
     method: 'POST', url: (st, a) => driveURL(st, a, 'accept'),
+    // The anchor rides the accept when the drive's naming position stores
+    // one (GLOSSARY.md: Anchor (first episode)); no anchor → the empty
+    // POST the command always was.
+    body: (st, a) => {
+      const an = st.drives[a.driveIndex]?.anchor;
+      if (!an) return undefined;
+      return {
+        tv_season: an.season || 0, tv_episode: an.episode || 0,
+        ...(an.count ? { tv_count: an.count } : {}),
+      };
+    },
     success: () => 'Name accepted - files will move after the rip',
+  },
+  // The drive card's anchor row submit: the same match fields the search
+  // pick sent (the drive's stored canonical match), plus tv_season and —
+  // when the count input holds one — tv_count. Same endpoint the pick
+  // PUTs, so the naming position keeps one home.
+  'drive.setName': {
+    method: 'PUT', url: (st, a) => driveURL(st, a, 'name'),
+    body: (st, a) => {
+      const d = st.drives[a.driveIndex];
+      if (!d || !d.canonical_name) return null;
+      const body = matchBody({
+        provider: d.canonical_provider || '', ext_id: d.canonical_ext_id || '',
+        title: d.canonical_name, year: d.canonical_year,
+        poster: d.disc_info?.poster || '', is_tv: d.media_type === 'tv',
+      });
+      body.tv_season = Math.max(1, Math.round(a.season) || 1);
+      const episode = Math.round(a.episode) || 0;
+      if (episode > 0) body.tv_episode = episode; // first episode input; the anchor's episode half
+      const count = Math.round(a.count) || 0;
+      if (count > 0) body.tv_count = count;
+      return body;
+    },
+    success: (r, st, a) => {
+      const season = Math.max(1, Math.round(a.season) || 1);
+      const episode = Math.max(1, Math.round(a.episode) || 1);
+      return `Anchor set: starting S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
+    },
+    refetch: ['main'],
   },
   'drive.undoAccept': {
     method: 'POST', url: (st, a) => driveURL(st, a, 'undo-accept'),
@@ -85,7 +124,23 @@ export const COMMANDS = {
   },
   'rip.accept': {
     method: 'POST', url: (st, a) => ripURL(a, 'accept'),
-    body: (st, a) => (a.match ? matchBody(a.match) : undefined),
+    // A completed TV rip (anchor or episode estimate present) carries the
+    // season/first-episode the row's inline inputs held at dispatch time —
+    // the explicit request signal the placement re-resolves through — and
+    // the episode count from the server's estimate. A movie rip keeps the
+    // old body (empty POST when no match).
+    body: (st, a) => {
+      const r = st.rips.find(x => x.id === (a.ripId ?? a.rip));
+      const base = a.match ? matchBody(a.match) : undefined;
+      const estimate = r?.episode_estimate || 0;
+      if (!r || !(r.anchor || estimate > 0)) return base;
+      const tv = {
+        tv_season: Math.max(0, Math.round(a.season) || (r.anchor?.season || r.season_number || 0)),
+        tv_episode: Math.max(0, Math.round(a.episode) || (r.anchor?.episode || r.episode_number || 0)),
+      };
+      if (estimate > 0) tv.tv_count = estimate;
+      return base ? { ...base, ...tv } : tv;
+    },
     success: (result) => result && result.status === 'queued'
       ? 'Accept queued - will execute when rip completes'
       : 'Accepted - moving to library',
@@ -302,6 +357,9 @@ function matchBody(r) {
   };
 }
 
+// The dispatch-time input read lives in ui.js (data-*-field → args.season /
+// args.episode / args.count); the catalog only turns those args into the
+// wire body, never re-reading a DOM value.
 // searchSelectURL routes on the modal's mode: a drive naming pick PUTs the
 // match onto the drive; a rip pick POSTs it onto the rip's accept.
 function searchSelectURL(st, a) {
