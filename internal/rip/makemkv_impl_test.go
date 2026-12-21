@@ -939,12 +939,18 @@ func TestProbeFailureLogLevelAfterVersionSeen(t *testing.T) {
 // through the DRV enumeration (the fake's disc:9999 preamble answers the
 // enumeration; the test body runs only for the real `info disc:0`).
 func TestGetTitleSizesParsesTINFO(t *testing.T) {
+	// The captured shape (RIPLY_MAKEMKV_LOG, Firefly disc 1): attribute 11
+	// is the byte size, no name field; attr 2 is the title name; the human
+	// size (attr 10) must not be picked up.
 	script := writeFakeMakemkv(t, `if [ "$3" = "disc:0" ]; then
-  echo 'TINFO:0,28,0,"Duration","00:12:34"'
-  echo 'TINFO:0,27,0,"Size","4,812,532,736"'
-  echo 'TINFO:1,27,0,"Size","5,812,532,736"'
-  echo 'TINFO:1,28,0,"Duration","00:44:56"'
-  echo 'TINFO:2,27,0,"Size","512,000,000"'
+  echo 'TINFO:0,2,0,"FIREFLY: DISC 1"'
+  echo 'TINFO:0,9,0,"0:02:29"'
+  echo 'TINFO:0,10,0,"319.5 MB"'
+  echo 'TINFO:0,11,0,"335032320"'
+  echo 'TINFO:1,2,0,"EPISODE"'
+  echo 'TINFO:1,10,0,"320.0 MB"'
+  echo 'TINFO:1,11,0,"335544320"'
+  echo 'TINFO:2,11,0,"512000000"'
   exit 0
 fi
 exit 1`)
@@ -953,7 +959,7 @@ exit 1`)
 	if err != nil {
 		t.Fatalf("GetTitleSizes: %v", err)
 	}
-	want := []int64{4812532736, 5812532736, 512000000}
+	want := []int64{335032320, 335544320, 512000000}
 	if len(sizes) != len(want) {
 		t.Fatalf("sizes = %v, want %v", sizes, want)
 	}
@@ -977,10 +983,12 @@ func TestGetTitleSizesScanFailure(t *testing.T) {
 // unrelated or unparsable value is ignored.
 func TestParseTitleSizes(t *testing.T) {
 	out := strings.Join([]string{
-		`TINFO:0,27,0,"Size","1,000"`,
-		`TINFO:0,28,0,"Duration","00:01:00"`,
-		`TINFO:0,27,0,"Size","2,000"`,
-		`TINFO:1,27,0,"Size","not a number"`,
+		`TINFO:0,11,0,"1000"`,
+		`TINFO:0,10,0,"1.0 MB"`,
+		`TINFO:0,2,0,"TITLE NAME"`,
+		`TINFO:0,11,0,"2000"`,
+		`TINFO:1,11,0,"not a number"`,
+		`TINFO:1,11,0,"0"`,
 		`MSG:5032,0,0,"not a TINFO line"`,
 	}, "\n")
 	got := parseTitleSizes(out)

@@ -187,6 +187,26 @@ func TestEstimateSizes(t *testing.T) {
 	}
 }
 
+// TestEstimateSizesWholeDiscTrap pins the captured Firefly disc 1 shape
+// (RIPLY_MAKEMKV_LOG, 2026-12-21): MakeMKV lists an "everything" title
+// (18.2 GB) larger than any single episode (8.3/8.4/8.7 GB), plus small
+// extras. "Within 25% of the largest" would take the joined title as the
+// reference and see one member; the byte-dominant episode group counts 3.
+func TestEstimateSizesWholeDiscTrap(t *testing.T) {
+	sizes := []int64{8_340_000_000, 18_200_875_008, 8_430_000_000, 8_711_602_176, 335_032_320, 2_089_033_728}
+	n, ok := EstimateSizes(sizes)
+	if !ok || n != 3 {
+		t.Errorf("EstimateSizes(whole-disc trap) = %d, %v; want 3, true", n, ok)
+	}
+
+	// The mirror image: a movie feature plus small extras keeps counting
+	// the feature alone — three 100 MB extras never outweigh 8 GB.
+	n, ok = EstimateSizes([]int64{8 << 30, 100 << 20, 100 << 20, 100 << 20})
+	if !ok || n != 1 {
+		t.Errorf("EstimateSizes(movie+extras) = %d, %v; want 1, true", n, ok)
+	}
+}
+
 // TestClassifyRebased pins Classify on the cluster: 2+ members → TV, one
 // member (or none) → movie floor / unknown, with the largest title's size
 // as the second return.
