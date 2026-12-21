@@ -934,3 +934,58 @@ func TestProbeFailureLogLevelAfterVersionSeen(t *testing.T) {
 		t.Errorf("transient failure should not WARN, output:\n%s", data)
 	}
 }
+
+// GetTitleSizes parses TINFO size lines from a full title scan, resolved
+// through the DRV enumeration (the fake's disc:9999 preamble answers the
+// enumeration; the test body runs only for the real `info disc:0`).
+func TestGetTitleSizesParsesTINFO(t *testing.T) {
+	script := writeFakeMakemkv(t, `if [ "$3" = "disc:0" ]; then
+  echo 'TINFO:0,28,0,"Duration","00:12:34"'
+  echo 'TINFO:0,27,0,"Size","4,812,532,736"'
+  echo 'TINFO:1,27,0,"Size","5,812,532,736"'
+  echo 'TINFO:1,28,0,"Duration","00:44:56"'
+  echo 'TINFO:2,27,0,"Size","512,000,000"'
+  exit 0
+fi
+exit 1`)
+	_, res, _ := NewMakeMKV([]string{script})
+	sizes, err := res.GetTitleSizes(context.Background(), "/dev/sr0")
+	if err != nil {
+		t.Fatalf("GetTitleSizes: %v", err)
+	}
+	want := []int64{4812532736, 5812532736, 512000000}
+	if len(sizes) != len(want) {
+		t.Fatalf("sizes = %v, want %v", sizes, want)
+	}
+	for i := range want {
+		if sizes[i] != want[i] {
+			t.Errorf("sizes[%d] = %d, want %d", i, sizes[i], want[i])
+		}
+	}
+}
+
+// A failed scan invocation is an error, never a silent empty answer.
+func TestGetTitleSizesScanFailure(t *testing.T) {
+	script := writeFakeMakemkv(t, `exit 1`)
+	_, res, _ := NewMakeMKV([]string{script})
+	if _, err := res.GetTitleSizes(context.Background(), "/dev/sr0"); err == nil {
+		t.Fatal("failed title scan must error")
+	}
+}
+
+// parseTitleSizes: one size per title index, last size line wins, and an
+// unrelated or unparsable value is ignored.
+func TestParseTitleSizes(t *testing.T) {
+	out := strings.Join([]string{
+		`TINFO:0,27,0,"Size","1,000"`,
+		`TINFO:0,28,0,"Duration","00:01:00"`,
+		`TINFO:0,27,0,"Size","2,000"`,
+		`TINFO:1,27,0,"Size","not a number"`,
+		`MSG:5032,0,0,"not a TINFO line"`,
+	}, "\n")
+	got := parseTitleSizes(out)
+	want := []int64{2000}
+	if len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("parseTitleSizes = %v, want %v", got, want)
+	}
+}

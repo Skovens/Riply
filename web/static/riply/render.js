@@ -70,25 +70,15 @@ function driveCard(st, d, index) {
       discInfoHtml = `<div class="disc-info">No disc</div>`;
   }
 
-  // The anchor row (GLOSSARY.md: Anchor (first episode)): the server stored
-  // an anchor on the drive's naming position (set by a TV search pick), so
-  // the season + first episode + episode count are editable right here and
-  // submit through the drive.setName PUT — the same match fields the pick
-  // sent, plus tv_season and tv_count. Pre-fill: the server's anchor, else
-  // the card's Suggestion disposition, else season 1 / episode 1; a blank
-  // count sends no tv_count (count unknown).
+  // The stored anchor (GLOSSARY.md: Anchor (first episode)) is display-only
+  // on the card: the position plus the episode count when the estimate
+  // measured one. Editing happens inside the search modal now; the card
+  // carries no anchor inputs.
   let anchorHtml = '';
-  if (d.anchor || d.media_type === 'tv') {
-    const season = d.anchor?.season || d.suggestion?.season || 1;
-    const episode = d.anchor?.episode || d.suggestion?.episode || 1;
-    const count = d.anchor?.count || '';
-    anchorHtml = `
-      <div class="anchor-row">
-        <label class="anchor-field">Season <input type="number" min="1" id="drive-anchor-season-${index}" value="${esc(String(season))}"></label>
-        <label class="anchor-field">First episode <input type="number" min="1" id="drive-anchor-episode-${index}" value="${esc(String(episode))}"></label>
-        <label class="anchor-field">Episodes on disc <input type="number" min="0" id="drive-anchor-count-${index}" value="${esc(String(count))}"></label>
-        <button class="btn btn-success btn-small" data-cmd="drive.setName" data-drive-index="${index}" data-season-field="drive-anchor-season-${index}" data-episode-field="drive-anchor-episode-${index}" data-count-field="drive-anchor-count-${index}" ${busy(st, 'drive.setName', { driveIndex: index }) ? 'disabled' : ''}>Save anchor</button>
-      </div>`;
+  if (d.anchor) {
+    const pos = `S${String(d.anchor.season).padStart(2, '0')}E${String(d.anchor.episode).padStart(2, '0')}`;
+    const countPart = d.anchor.count > 0 ? ` · ${d.anchor.count} episodes` : '';
+    anchorHtml = `<div class="next-up anchor-line">Anchored: ${esc(pos)}${esc(countPart)}</div>`;
   }
   // A live activity line for the other card kinds: the placeholder copy
   // above covers the reading card; everywhere else the line joins the
@@ -143,6 +133,7 @@ function driveCard(st, d, index) {
   const overlayRows = [
     activityHtml,
     suggestionHtml,
+    anchorHtml,
     needsInputHtml,
     progressHtml,
     outboundHtml,
@@ -530,9 +521,38 @@ export function formatEpisodes(eps) {
 
 // --- search modal + dir browser -----------------------------------------------
 
+// The two-step TV pick, step two: the anchor fields the confirm step
+// edits, rendered whenever a TV pick / the TV manual toggle revealed them
+// (s.search.picked). Pure from state — the seeding order is the row's
+// stored anchor, then the Suggestion disposition, then S1E1; the count
+// comes from the row's episode_estimate (blank while it is 0, with the
+// pending placeholder naming the wait).
+function searchAnchorHtml(st) {
+  if (st.search.picked == null) return '';
+  const row = st.search.mode === 'drive'
+    ? st.drives[st.search.driveIndex]
+    : (st.rips || []).find(r => r.id === st.search.ripId);
+  const season = row?.anchor?.season || row?.suggestion?.season || 1;
+  const episode = row?.anchor?.episode || row?.suggestion?.episode || 1;
+  const count = row?.episode_estimate || 0;
+  const name = st.search.picked === 'manual'
+    ? (st.search.title || '').trim()
+    : (st.search.results || [])[st.search.picked]?.title || '';
+  return `
+    <div class="anchor-row search-anchor">
+      <div class="anchor-title">${name ? `Anchor ${esc(name)}` : 'Set the anchor'}</div>
+      <label class="anchor-field">Season <input type="number" min="1" id="search-anchor-season" value="${esc(String(season))}"></label>
+      <label class="anchor-field">First episode <input type="number" min="1" id="search-anchor-episode" value="${esc(String(episode))}"></label>
+      <label class="anchor-field">Episodes on disc <input type="number" min="0" id="search-anchor-count" value="${count > 0 ? esc(String(count)) : ''}"${count > 0 ? '' : ' placeholder="Estimating…"'}>
+      </label>
+      <button type="button" class="btn btn-success" data-cmd="search.confirm" data-season-field="search-anchor-season" data-episode-field="search-anchor-episode" data-count-field="search-anchor-count">Confirm</button>
+    </div>`;
+}
+
 export function renderSearchResults(st) {
+  const reveal = searchAnchorHtml(st);
+  if (st.search.busy) return `${reveal}<p style="color: var(--text-secondary); text-align: center;">Searching…</p>`;
   const results = st.search.results || [];
-  if (st.search.busy) return '<p style="color: var(--text-secondary); text-align: center;">Searching…</p>';
   // The manual-name escape (ADR-0024's reserved one, re-added inside the
   // modal): when no provider answered, the typed query itself can become
   // the name, with the modal's Movie/TV toggle as its media type. Always
@@ -543,9 +563,9 @@ export function renderSearchResults(st) {
     : '';
   if (!results.length) {
     const hint = st.search.mode === 'drive' ? ' — set the name below, or leave the disc as-is' : '';
-    return `<p style="color: var(--text-secondary); text-align: center;">No results found${hint}</p>${manual}`;
+    return `${reveal}<p style="color: var(--text-secondary); text-align: center;">No results found${hint}</p>${manual}`;
   }
-  return results.map((r, i) => `
+  return reveal + results.map((r, i) => `
     <div class="search-result" data-idx="${i}" data-cmd="search.pick" role="button">
       ${r.poster ? `<img src="${esc(r.poster)}" class="poster" alt="">` : '<div class="poster"></div>'}
       <div class="info">

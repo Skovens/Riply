@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -459,8 +460,73 @@ func (r *discResolver) GetDiscName(ctx context.Context, devPath string) (string,
 	return "", nil
 }
 
+// GetTitleSizes runs the full title scan (`info disc:<mkIndex>`, minutes on
+// a slow disc) and returns one size per title, in bytes. The drive index is
+// resolved through entryForDevice — never the /dev/srN suffix (L4) — and the
+// activity tracker covers the run like every other info-class read: the
+// ADR-0018 mutex via collectInfo is what serialises it against other
+// info-class invocations.
+func (r *discResolver) GetTitleSizes(ctx context.Context, devPath string) ([]int64, error) {
+	run := r.act.Start(devPath, DetailAskingMakeMKV)
+	defer r.act.End(run)
+	entry, err := r.entryForDevice(ctx, devPath, run)
+	if err != nil {
+		return nil, err
+	}
+	out, derr := r.collectInfo(ctx, titleScanTimeout, []string{"-r", "info", "disc:" + strconv.Itoa(entry.Index)}, run)
+	if derr != nil {
+		return nil, fmt.Errorf("title scan failed (%v)", derr)
+	}
+	return parseTitleSizes(out), nil
+}
+
+// tinfoRegex matches MakeMKV's per-title info line:
+// TINFO:<index>,<attr>,<attrcode>,"<name>","<value>"
+var tinfoRegex = regexp.MustCompile(`^TINFO:(\d+),\d+,\d+,"([^"]*)","([^"]*)"`)
+
+// parseTitleSizes extracts one size per title from the scan's TINFO lines:
+// lines whose attr name is the title's size ("size", case-insensitive),
+// with commas/thousands separators stripped from the value. One size per
+// title index — later lines win — and unrelated TINFO attributes are
+// ignored. Sizes land in the order the titles appeared; order is
+// irrelevant to the cluster rule.
+func parseTitleSizes(out string) []int64 {
+	byIdx := map[int]int64{}
+	var idxs []int
+	for _, line := range strings.Split(out, "\n") {
+		matches := tinfoRegex.FindStringSubmatch(line)
+		if matches == nil || !strings.EqualFold(strings.TrimSpace(matches[2]), "size") {
+			continue
+		}
+		idx, err := strconv.Atoi(matches[1])
+		if err != nil {
+			continue
+		}
+		v, err := strconv.ParseInt(strings.ReplaceAll(strings.ReplaceAll(matches[3], ",", ""), " ", ""), 10, 64)
+		if err != nil || v <= 0 {
+			continue
+		}
+		if _, seen := byIdx[idx]; !seen {
+			idxs = append(idxs, idx)
+		}
+		byIdx[idx] = v
+	}
+	sizes := make([]int64, 0, len(idxs))
+	sort.Slice(idxs, func(i, j int) bool { return idxs[i] < idxs[j] })
+	for _, idx := range idxs {
+		sizes = append(sizes, byIdx[idx])
+	}
+	return sizes
+}
+
 // enumerateTimeout bounds one `info disc:9999` drive enumeration.
 const enumerateTimeout = 10 * time.Second
+
+// titleScanTimeout bounds one full `info disc:N` title scan. The scan takes
+// minutes on a slow disc (the enumeration's own comment), so the bound is
+// minutes-class; a wedged makemkvcon is killed visibly at the bound instead
+// of hanging the estimate forever.
+const titleScanTimeout = 5 * time.Minute
 
 func (m *makeMKV) Rip(ctx context.Context, devPath string, outDir string, totalBytes int64) <-chan Event {
 	ch := make(chan Event, 16)

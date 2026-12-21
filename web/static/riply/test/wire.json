@@ -56,7 +56,8 @@
     "accept_collision",
     "accept_queued",
     "accept_undone",
-    "makemkv_activity"
+    "makemkv_activity",
+    "episode_estimate"
   ],
   "view": {
     "drives": [

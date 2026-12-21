@@ -259,3 +259,16 @@ func TestPutConfigProvidersValidationAllOrNothing(t *testing.T) {
 		t.Errorf("tv order = %v, want omdb,tmdb", tv)
 	}
 }
+
+// POST /api/drives/{index}/estimate answers 2xx on any resolvable drive
+// (the scan runs in the background; guards are silent no-ops) and 404 for
+// an unknown index, like every drive route.
+func TestEstimateRoute(t *testing.T) {
+	s, _ := newRipServer(t, &instantRipper{})
+	if rec := doJSON(t, s, http.MethodPost, "/api/drives/0/estimate", nil); rec.Code != http.StatusOK {
+		t.Fatalf("estimate = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(t, s, http.MethodPost, "/api/drives/9/estimate", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown drive estimate = %d, want 404", rec.Code)
+	}
+}

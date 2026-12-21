@@ -14,10 +14,11 @@ import (
 // View reads both per drive row. The store locks itself; callers never hold
 // the cycle mutex to touch it, and it never calls back into the cycle.
 type positions struct {
-	mu      sync.Mutex
-	match   map[string]namedMatch  // drivePath → best naming match
-	accept  map[string]driveAccept // drivePath → pre-rip accept
-	pending map[string]bool        // drivePath → naming search in flight
+	mu       sync.Mutex
+	match    map[string]namedMatch  // drivePath → best naming match
+	accept   map[string]driveAccept // drivePath → pre-rip accept
+	pending  map[string]bool        // drivePath → naming search in flight
+	estimate map[string]int         // drivePath → Episode estimate (cluster) count
 }
 
 // namedMatch is one stored naming match with its optional Anchor
@@ -32,9 +33,10 @@ type namedMatch struct {
 
 func newPositions() positions {
 	return positions{
-		match:   make(map[string]namedMatch),
-		accept:  make(map[string]driveAccept),
-		pending: make(map[string]bool),
+		match:    make(map[string]namedMatch),
+		accept:   make(map[string]driveAccept),
+		pending:  make(map[string]bool),
+		estimate: make(map[string]int),
 	}
 }
 
@@ -125,20 +127,42 @@ func (p *positions) ClearAccept(drivePath string) {
 	delete(p.accept, drivePath)
 }
 
-// Clear drops the drive's whole naming position — match and accept. One
-// clearing rule: disc notices (discovered/inserted/gone) land here.
+// SetEstimate stores the drive's Episode estimate (cluster) count. It is a
+// DISC fact, not a match fact — the count dies with the disc, never with a
+// rename — but it lives beside the position so the store's one-clearing
+// rule covers it: every disc notice clears the estimate too, so a new disc
+// never sees the old count.
+func (p *positions) SetEstimate(drivePath string, count int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.estimate[drivePath] = count
+}
+
+// Estimate returns the drive's stored estimate count; ok=false when none
+// is stored (no scan yet, or the disc changed since).
+func (p *positions) Estimate(drivePath string) (int, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n, ok := p.estimate[drivePath]
+	return n, ok
+}
+
+// Clear drops the drive's whole naming position — match and accept — plus
+// the disc-bound estimate. One clearing rule: disc notices
+// (discovered/inserted/gone) land here.
 func (p *positions) Clear(drivePath string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.match, drivePath)
 	delete(p.accept, drivePath)
 	delete(p.pending, drivePath)
+	delete(p.estimate, drivePath)
 }
 
-// Rows snapshots the store as fresh copies (matches, accepts, pendings), so
-// the View renders the whole
+// Rows snapshots the store as fresh copies (matches, accepts, pendings,
+// estimates), so the View renders the whole
 // naming-position state from one read without holding the store's lock.
-func (p *positions) Rows() (matches map[string]namedMatch, accepts map[string]driveAccept, pendings map[string]bool) {
+func (p *positions) Rows() (matches map[string]namedMatch, accepts map[string]driveAccept, pendings map[string]bool, estimates map[string]int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	matches = make(map[string]namedMatch, len(p.match))
@@ -153,5 +177,9 @@ func (p *positions) Rows() (matches map[string]namedMatch, accepts map[string]dr
 	for path := range p.pending {
 		pendings[path] = true
 	}
-	return matches, accepts, pendings
+	estimates = make(map[string]int, len(p.estimate))
+	for path, n := range p.estimate {
+		estimates[path] = n
+	}
+	return matches, accepts, pendings, estimates
 }

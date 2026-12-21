@@ -120,7 +120,7 @@ func main() {
 	defer cancelScan()
 	scanEngine := scan.New(scanCtx, lib, sseMgr, nil)
 
-	server := api.New(cfg, cfgPath, scanner, ripper, namer, sseMgr, m, lib, scanEngine, activity)
+	server := api.New(cfg, cfgPath, scanner, ripper, resolver, namer, sseMgr, m, lib, scanEngine, activity)
 
 	// Setup routes
 	mux := http.NewServeMux()

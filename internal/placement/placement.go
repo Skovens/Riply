@@ -62,8 +62,55 @@ func (g Guess) MediaType() (naming.MediaType, bool) {
 // members. ok=false when the directory is empty, unreadable, or holds no
 // .mkv files.
 func Estimate(outDir string) (count int, ok bool) {
-	count, _, ok = cluster(outDir)
-	return count, ok
+	sizes, ok := dirSizes(outDir)
+	if !ok {
+		return 0, false
+	}
+	return EstimateSizes(sizes)
+}
+
+// EstimateSizes is the Episode estimate (cluster) over already-read title
+// sizes: the SAME 25%-of-largest rule one source of truth serves. Sizes may
+// carry any unit as long as every entry uses the same one — the rule is
+// relative. ok=false with no sizes (an empty dir or a scan that found no
+// titles), the same answer cluster's dir read failure produces.
+func EstimateSizes(sizes []int64) (count int, ok bool) {
+	if len(sizes) == 0 {
+		return 0, false
+	}
+	var largest int64
+	for _, s := range sizes {
+		if s > largest {
+			largest = s
+		}
+	}
+	// 75% of the largest: 4s ≥ 3·largest in integers, so an int64 disc
+	// size never truncates through a float and the rule stays exact.
+	for _, s := range sizes {
+		if 4*s >= 3*largest {
+			count++
+		}
+	}
+	return count, true
+}
+
+// dirSizes reads the rip dir's .mkv sizes in bytes, one entry per file;
+// ok=false when the directory is unreadable or holds no .mkv files.
+func dirSizes(outDir string) ([]int64, bool) {
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		return nil, false
+	}
+	var sizes []int64
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".mkv") {
+			info, err := e.Info()
+			if err == nil {
+				sizes = append(sizes, info.Size())
+			}
+		}
+	}
+	return sizes, len(sizes) > 0
 }
 
 // cluster scans the rip dir once for .mkv sizes and clusters them: every
@@ -73,33 +120,17 @@ func Estimate(outDir string) (count int, ok bool) {
 // second-return evidence, ripcycle's mkvStats). ok=false when the
 // directory is empty, unreadable, or holds no .mkv files.
 func cluster(outDir string) (count int, largest float64, ok bool) {
-	entries, err := os.ReadDir(outDir)
-	if err != nil {
+	byteSizes, ok := dirSizes(outDir)
+	if !ok {
 		return 0, 0, false
 	}
-
-	var sizes []float64
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".mkv") {
-			info, err := e.Info()
-			if err == nil {
-				sizes = append(sizes, float64(info.Size())/1024/1024)
-			}
-		}
-	}
-	if len(sizes) == 0 {
+	count, ok = EstimateSizes(byteSizes)
+	if !ok {
 		return 0, 0, false
 	}
-
-	largest = sizes[0]
-	for _, s := range sizes[1:] {
-		if s > largest {
-			largest = s
-		}
-	}
-	for _, s := range sizes {
-		if s >= 0.75*largest {
-			count++
+	for _, s := range byteSizes {
+		if mb := float64(s) / 1024 / 1024; mb > largest {
+			largest = mb
 		}
 	}
 	return count, largest, true

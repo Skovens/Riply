@@ -99,6 +99,12 @@ type DiscResolver interface {
 	// one drive enumeration (~1.6s, no title scan). Empty when the drive
 	// holds no media or MakeMKV printed no disc name.
 	GetDiscName(ctx context.Context, devPath string) (string, error)
+
+	// GetTitleSizes runs the full title scan for the drive at devPath and
+	// returns one size per title, in bytes (order irrelevant — callers
+	// cluster them). A failed or empty scan errors; the caller decides how
+	// a failure presents.
+	GetTitleSizes(ctx context.Context, devPath string) ([]int64, error)
 }
 
 // MinLengthSetter is implemented by rippers that can change the minimum

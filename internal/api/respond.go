@@ -139,6 +139,10 @@ func respondReply(w http.ResponseWriter, cmd ripcycle.Command, rep ripcycle.Repl
 	case ripcycle.DisarmRip:
 		writeJSON(w, map[string]string{"status": "ok", "message": "Auto-rip aborted"})
 
+	case ripcycle.EstimateDrive:
+		// The scan runs in a background goroutine; the command answers
+		// immediately, so the reply is a plain ok (contract: any 2xx).
+		writeJSON(w, map[string]string{"status": "ok", "message": "Episode estimate started"})
 	case ripcycle.CancelTransfer:
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, map[string]string{"status": "canceling", "message": "Transfer cancel requested"})
