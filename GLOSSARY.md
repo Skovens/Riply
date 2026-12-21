@@ -76,7 +76,7 @@ The search modal's initial state for one row: the display title and, when a matc
 
 ## Suggestion disposition
 
-The drive card's one suggestion line, decided once in the View's read projection beside the Disc-info disposition: an explicit episode marker on the disc wins, otherwise library continuation for the disc's series, and nothing prints when neither basis exists. The whole block belongs to Auto-Sequence: with the toggles off, no suggestion line prints. The last rip seeds the search modal for the next unnamed disc but never prints a line — the card shows where the disc's series continues, not where the library's pointer happens to stand. Contrast the **Search seed** (what the modal pre-fills — where the last rip lives on) and the **Placement decision** (where a rip lands, per rip).
+The drive card's one suggestion line, decided once in the View's read projection beside the Disc-info disposition: an explicit episode marker on the disc wins, otherwise library continuation for the disc's series offset by in-flight reservations — other drives' Anchors and in-flight TV rip Plans already claim their episodes, so the first unclaimed position is suggested, never one an in-flight rip already holds — and nothing prints when neither basis exists. The whole block belongs to Auto-Sequence: with the toggles off, no suggestion line prints. The last rip seeds the search modal for the next unnamed disc but never prints a line — the card shows where the disc's series continues, not where the library's pointer happens to stand. Contrast the **Search seed** (what the modal pre-fills — where the last rip lives on) and the **Placement decision** (where a rip lands, per rip).
 
 ## Disc-info disposition
 

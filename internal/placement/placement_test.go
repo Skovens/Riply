@@ -455,3 +455,28 @@ func TestLibraryFillerNilStore(t *testing.T) {
 		t.Fatalf("LibraryFiller(nil) = %#v, want nil", got)
 	}
 }
+
+func TestSuggestReserved(t *testing.T) {
+	ctx := context.Background()
+	match := &naming.Result{Title: "Firefly", Year: 2002, Provider: "tmdb", ExtID: "1435", IsTV: true}
+	res := []Reservation{{Source: "/dev/sr0", Provider: "tmdb", ExtID: "1435", Title: "Firefly", Year: 2002, Position: Position{1, 1}, Count: 3}}
+	// In-flight disc 1 (3 episodes) with no landed history: next is S1E4.
+	if sug, ok := SuggestReserved(ctx, nil, "FIREFLY_D1", match, res); !ok || sug.Position != (Position{1, 4}) {
+		t.Errorf("reservation-only = %+v, %v; want S1E4", sug, ok)
+	}
+	// Different series / manual identity never offsets.
+	other := []Reservation{{Source: "/dev/sr0", Provider: "tmdb", ExtID: "999", Title: "Other", Year: 2002, Position: Position{1, 1}, Count: 3}}
+	if _, ok := SuggestReserved(ctx, nil, "FIREFLY_D1", match, other); ok {
+		t.Error("different-series reservation suggested, want not-ok")
+	}
+	// Landed history (fake: S02E05) is not pushed by a S1 reservation.
+	klovn := &naming.Result{Title: "KLOVN", IsTV: true}
+	if sug, ok := SuggestReserved(ctx, newFakeFiller(), "KLOVN", klovn, res); !ok || sug.Position != (Position{2, 5}) {
+		t.Errorf("landed beats other-season reservation = %+v, %v; want S02E05", sug, ok)
+	}
+	// Count 0 reserves exactly one episode.
+	one := []Reservation{{Source: "/dev/sr0", Provider: "tmdb", ExtID: "1435", Title: "Firefly", Year: 2002, Position: Position{1, 4}, Count: 0}}
+	if sug, ok := SuggestReserved(ctx, nil, "FIREFLY_D1", match, one); !ok || sug.Position != (Position{1, 5}) {
+		t.Errorf("count-0 reservation = %+v, %v; want S1E5", sug, ok)
+	}
+}
