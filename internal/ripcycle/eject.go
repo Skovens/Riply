@@ -149,7 +149,26 @@ func (c *Cycle) setName(cmd SetName) (Reply, error) {
 	// store with the match (a later pick replaces it); a movie pick passes
 	// zeros — no anchor stored.
 	c.renameMatch(cmd.DrivePath, match, cmd.TvSeason, cmd.TvEpisode, cmd.TvCount)
-	c.positions.ClearAccept(cmd.DrivePath)
+	// An anchor save must not displace a pending drive accept that names
+	// the same match: the anchor row sits beside the Accept button, so the
+	// save often lands after the user accepted. The pending accept's TV
+	// position follows the anchor dims the save provided (>0 wins, zeros
+	// keep what the accept held). A rename to a different match still
+	// displaces it — the old accept named another show.
+	if acc, ok := c.positions.PeekAccept(cmd.DrivePath); ok && sameMatch(acc.result, match) {
+		if cmd.TvSeason > 0 {
+			acc.season = cmd.TvSeason
+		}
+		if cmd.TvEpisode > 0 {
+			acc.episode = cmd.TvEpisode
+		}
+		if cmd.TvCount > 0 {
+			acc.count = cmd.TvCount
+		}
+		c.positions.Accept(cmd.DrivePath, acc)
+	} else {
+		c.positions.ClearAccept(cmd.DrivePath)
+	}
 
 	c.sse.Publish(sse.Event{
 		Type:    "naming_match",

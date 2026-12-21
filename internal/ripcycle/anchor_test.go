@@ -239,3 +239,46 @@ func TestViewAnchorAndEpisodeEstimate(t *testing.T) {
 		t.Fatalf("ripping row anchor/estimate = %+v/%d, want none/0", row.Anchor, row.EpisodeEstimate)
 	}
 }
+
+// TestAnchorSaveKeepsPendingAccept pins the card's real flow: the user
+// accepts first, then edits the anchor row — the save must not displace a
+// pending drive accept that names the same match; the accept's TV position
+// follows the anchor dims the save provided. A save naming a different
+// match still displaces the pending accept.
+func TestAnchorSaveKeepsPendingAccept(t *testing.T) {
+	tc := newTestCycle(t, &anchorRipper{})
+	ctx := context.Background()
+
+	if _, err := tc.cycle.Apply(ctx, AcceptDrive{DrivePath: "/dev/sr0", Req: accept.Request{
+		Title: "KLOVN", Provider: "tmdb", ExtID: "42", IsTV: true,
+		TvSeason: 2, TvEpisode: 5,
+	}}); err != nil {
+		t.Fatalf("drive accept: %v", err)
+	}
+
+	// Anchor save on the same match: the pending accept survives and its
+	// position moves to the anchor.
+	if _, err := tc.cycle.Apply(ctx, SetName{
+		DrivePath: "/dev/sr0", Title: "KLOVN", Provider: "tmdb", ExtID: "42",
+		IsTV: true, TvSeason: 1, TvEpisode: 7, TvCount: 3,
+	}); err != nil {
+		t.Fatalf("anchor save: %v", err)
+	}
+	row := driveRow(tc.cycle, "/dev/sr0")
+	if row.DiscInfo == nil || row.DiscInfo.Action != "undo_accept" {
+		t.Fatalf("drive action after anchor save = %+v, want undo_accept (pending accept kept)", row.DiscInfo)
+	}
+	if row.Anchor == nil || row.Anchor.Season != 1 || row.Anchor.Episode != 7 || row.Anchor.Count != 3 {
+		t.Fatalf("drive anchor = %+v, want {1 7 3}", row.Anchor)
+	}
+
+	// A rename to a different show displaces the pending accept.
+	if _, err := tc.cycle.Apply(ctx, SetName{
+		DrivePath: "/dev/sr0", Title: "Other Show", Provider: "tmdb", ExtID: "99",
+	}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if row := driveRow(tc.cycle, "/dev/sr0"); row.DiscInfo != nil && row.DiscInfo.Action == "undo_accept" {
+		t.Error("pending accept survived a rename to a different match")
+	}
+}

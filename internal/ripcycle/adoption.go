@@ -30,6 +30,17 @@ import (
 // State only: the seam publishes nothing (ADR-0021) — the mutation sites
 // keep their own events, and the completion arm runs silent.
 
+// sameMatch reports whether two matches name the same show: the identity
+// the library lookups key on (provider + id), falling back to name + year
+// for the identity-light manual match. The anchor-save path uses it to
+// keep a pending accept that names the same show.
+func sameMatch(a, b naming.Result) bool {
+	if a.Provider == b.Provider && a.ExtID != "" && a.ExtID == b.ExtID {
+		return true
+	}
+	return a.Title == b.Title && a.Year == b.Year && a.IsTV == b.IsTV
+}
+
 // renameMatch applies a manual rename: the position and every active
 // session on the drive overwrite their match. The anchor (GLOSSARY.md:
 // Anchor) rides along: a TV pick's anchor replaces the position's, zeros
