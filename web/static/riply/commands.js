@@ -311,7 +311,9 @@ export const INTENTS = {
     // movie-named TV disc lands you on TV, the estimate in sight);
     // otherwise the movie tab, as before.
     const opened = seed.mode === 'drive' ? s.drives[seed.driveIndex] : null;
-    const mediaType = (opened?.episode_estimate || 0) >= 2 || opened?.media_type === 'tv' ? 'tv' : 'movie';
+    // media_type already carries the cluster>=2 TV decision (server-side,
+    // placement.IsTVCluster) — the frontend reads it, never re-derives it.
+    const mediaType = opened?.media_type === 'tv' ? 'tv' : 'movie';
     s.search = { open: true, mode: seed.mode, ripId: seed.ripId ?? null, driveIndex: seed.driveIndex ?? null, title: seed.title, mediaType, picked: null, results: seed.results || [], busy: false };
     s.rev.search++;
     // The result fetch lands in the caller's effects list; everything

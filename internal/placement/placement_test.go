@@ -210,6 +210,17 @@ func TestEstimateSizesWholeDiscTrap(t *testing.T) {
 // TestClassifyRebased pins Classify on the cluster: 2+ members → TV, one
 // member (or none) → movie floor / unknown, with the largest title's size
 // as the second return.
+func TestIsTVCluster(t *testing.T) {
+	for _, tc := range []struct {
+		count int
+		want  bool
+	}{{0, false}, {1, false}, {2, true}, {3, true}} {
+		if got := IsTVCluster(tc.count); got != tc.want {
+			t.Errorf("IsTVCluster(%d) = %v, want %v", tc.count, got, tc.want)
+		}
+	}
+}
+
 func TestClassifyRebased(t *testing.T) {
 	dir := t.TempDir()
 	writeMKV(t, dir, "main.mkv", 400)

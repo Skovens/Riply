@@ -179,6 +179,12 @@ func cluster(outDir string) (count int, largest float64, ok bool) {
 	return count, largest, true
 }
 
+// IsTVCluster is THE "cluster >= 2 means TV" rule: a cluster of 2 or
+// more similarly-sized titles means TV; 0/1 is indistinguishable from
+// a movie. Every kind-from-cluster decision goes through here —
+// Classify, the View's estimate gate — so the threshold lives once.
+func IsTVCluster(count int) bool { return count >= 2 }
+
 // Classify re-bases the raw file-size guess on the Episode estimate
 // (cluster): a cluster of 2 or more similarly-sized titles means TV, a
 // cluster of 1 (or nothing) falls back to the movie floor — a
@@ -192,7 +198,7 @@ func Classify(outDir string) (Guess, float64) {
 	if !ok {
 		return GuessUnknown, 0
 	}
-	if count >= 2 {
+	if IsTVCluster(count) {
 		return GuessTV, largest
 	}
 	return GuessMovie, largest
