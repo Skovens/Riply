@@ -67,6 +67,13 @@ export function mountUI(root, store) {
       $('dir-modal')?.classList.toggle('active', lastDirOpen);
     }
 
+    // Step two hides the search chrome (toggle + input): only the anchor
+    // screen remains.
+    const anchorStep = state.search.open && state.search.picked != null;
+    if ($('search-type-movie')) $('search-type-movie').style.display = anchorStep ? 'none' : '';
+    if ($('search-type-tv')) $('search-type-tv').style.display = anchorStep ? 'none' : '';
+    if ($('search-input')) $('search-input').style.display = anchorStep ? 'none' : '';
+
     // media-type toggle styling
     if (state.search.open && $('search-type-movie')) {
       $('search-type-movie').className = 'btn btn-small ' + (state.search.mediaType === 'movie' ? 'btn-primary' : 'btn-secondary');
@@ -272,7 +279,7 @@ export function mountUI(root, store) {
 
   // --- delegated commands ----------------------------------------------------
 
-  const NUMERIC = new Set(['driveIndex', 'ripId', 'rip', 'titleIndex', 'index']);
+  const NUMERIC = new Set(['driveIndex', 'ripId', 'rip', 'titleIndex', 'index', 'season', 'episode', 'count']);
   const BOOL = new Set(['override', 'enabled']);
   // Anchor editing is pure command dispatch: the button names the season /
   // episode / count INPUT by id (data-*-field), and the value is read here,

@@ -521,40 +521,58 @@ export function formatEpisodes(eps) {
 
 // --- search modal + dir browser -----------------------------------------------
 
-// The two-step TV pick, step two: the anchor fields the confirm step
-// edits, rendered whenever a TV pick / the TV manual toggle revealed them
-// (s.search.picked). Pure from state — the seeding order is the row's
-// stored anchor, then the Suggestion disposition, then S1E1; the count
-// comes from the row's episode_estimate (blank while it is 0, with the
-// pending placeholder naming the wait).
+// Step two of the TV two-step: a dedicated anchor screen for the picked
+// title (provider pick or manual name). Pure from state — seeding order
+// is a preserved draft, then the row's stored anchor, then the Suggestion
+// disposition, then S1E1; the count comes from the row's episode_estimate
+// (0 while pending, named as such rather than claimed). The summary is
+// the default view; Adjust reveals the three stacked fields.
 function searchAnchorHtml(st) {
   if (st.search.picked == null) return '';
   const row = st.search.mode === 'drive'
     ? st.drives[st.search.driveIndex]
     : (st.rips || []).find(r => r.id === st.search.ripId);
-  const season = row?.anchor?.season || row?.suggestion?.season || 1;
-  const episode = row?.anchor?.episode || row?.suggestion?.episode || 1;
-  const count = row?.episode_estimate || 0;
+  const draft = st.search.draft;
+  const season = draft?.season || row?.anchor?.season || row?.suggestion?.season || 1;
+  const episode = draft?.episode || row?.anchor?.episode || row?.suggestion?.episode || 1;
+  const count = draft?.count || row?.episode_estimate || 0;
+  const picked = (st.search.results || [])[st.search.picked];
   const name = st.search.picked === 'manual'
     ? (st.search.title || '').trim()
-    : (st.search.results || [])[st.search.picked]?.title || '';
-  const label = st.search.picked === 'manual'
-    ? `Anchor "${name}" (your manual name)`
-    : (name ? `Anchor ${name}` : '');
+    : picked?.title || '';
+  const heading = st.search.picked === 'manual'
+    ? `“${name}” (your manual name)`
+    : (name || 'Set the anchor');
+  const meta = st.search.picked === 'manual' ? '' : (picked?.year ? `<div class="anchor-meta">${esc(String(picked.year))} · TV</div>` : '<div class="anchor-meta">TV</div>');
+  const countText = count > 0 ? String(count) : 'estimating…';
+  const confirm = st.search.adjusting
+    ? `<button type="button" class="btn btn-success" data-cmd="search.confirm" data-season-field="search-anchor-season" data-episode-field="search-anchor-episode" data-count-field="search-anchor-count">Confirm</button>`
+    : `<button type="button" class="btn btn-success" data-cmd="search.confirm" data-season="${season}" data-episode="${episode}" data-count="${count}"${count > 0 ? '' : ' disabled'}>Confirm</button>`;
+  const fields = st.search.adjusting ? `
+    <div class="anchor-fields">
+      <label class="anchor-field"><span>Season</span><input type="number" min="1" id="search-anchor-season" value="${esc(String(season))}"></label>
+      <label class="anchor-field"><span>First episode</span><input type="number" min="1" id="search-anchor-episode" value="${esc(String(episode))}"></label>
+      <label class="anchor-field"><span>Episodes on this disc</span><input type="number" min="0" id="search-anchor-count" value="${count > 0 ? esc(String(count)) : ''}"${count > 0 ? '' : ' placeholder="Estimating…"'}></label>
+    </div>` : '';
   return `
-    <div class="anchor-row search-anchor">
-      <div class="anchor-title">${label || 'Set the anchor'}</div>
-      <label class="anchor-field">Season <input type="number" min="1" id="search-anchor-season" value="${esc(String(season))}"></label>
-      <label class="anchor-field">First episode <input type="number" min="1" id="search-anchor-episode" value="${esc(String(episode))}"></label>
-      <label class="anchor-field">Episodes on disc <input type="number" min="0" id="search-anchor-count" value="${count > 0 ? esc(String(count)) : ''}"${count > 0 ? '' : ' placeholder="Estimating…"'}>
-      </label>
-      <button type="button" class="btn btn-success" data-cmd="search.confirm" data-season-field="search-anchor-season" data-episode-field="search-anchor-episode" data-count-field="search-anchor-count">Confirm</button>
+    <div class="anchor-screen">
+      <h4 class="anchor-heading">${esc(heading)}</h4>
+      ${meta}
+      <p class="anchor-summary">Season ${season} · starts at episode ${episode} · Episodes on this disc: ${countText}</p>
+      ${fields}
+      <div class="anchor-actions">
+        <button type="button" class="btn btn-secondary" data-cmd="search.back"${st.search.adjusting ? ' data-season-field="search-anchor-season" data-episode-field="search-anchor-episode" data-count-field="search-anchor-count"' : ''}>← Change title</button>
+        ${st.search.adjusting ? '' : `<button type="button" class="btn btn-secondary" data-cmd="search.adjust">Adjust</button>`}
+        ${confirm}
+      </div>
     </div>`;
 }
 
 export function renderSearchResults(st) {
-  const reveal = searchAnchorHtml(st);
-  if (st.search.busy) return `${reveal}<p style="color: var(--text-secondary); text-align: center;">Searching…</p>`;
+  // Step two replaces the results entirely; the search chrome is hidden
+  // by ui.js while picked is set.
+  if (st.search.picked != null) return searchAnchorHtml(st);
+  if (st.search.busy) return `<p style="color: var(--text-secondary); text-align: center;">Searching…</p>`;
   const results = st.search.results || [];
   // The manual-name escape (ADR-0024's reserved one, re-added inside the
   // modal): when no provider answered, the typed query itself can become
@@ -566,9 +584,9 @@ export function renderSearchResults(st) {
     : '';
   if (!results.length) {
     const hint = st.search.mode === 'drive' ? ' — set the name below, or leave the disc as-is' : '';
-    return `${reveal}<p style="color: var(--text-secondary); text-align: center;">No results found${hint}</p>${manual}`;
+    return `<p style="color: var(--text-secondary); text-align: center;">No results found${hint}</p>${manual}`;
   }
-  return reveal + results.map((r, i) => `
+  return results.map((r, i) => `
     <div class="search-result" data-idx="${i}" data-cmd="search.pick" role="button">
       ${r.poster ? `<img src="${esc(r.poster)}" class="poster" alt="">` : '<div class="poster"></div>'}
       <div class="info">

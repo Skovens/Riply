@@ -165,6 +165,24 @@ test('search.confirm PUTs the picked match plus the anchor fields on the drive',
   assert.ok(!store.state().search.open, 'modal closed on success');
 });
 
+test('search.back returns to results preserving the edited draft; Adjust reveals fields', () => {
+  const { store, effects } = setup();
+  seedMain(store, effects, {
+    drives: [drive({ media_type: 'tv', search_seed: { title: 'Show', results: [tvResult] } })],
+    rips: [], status: { makemkv_available: true },
+  });
+  store.dispatch('search.open', { mode: 'drive', driveIndex: 0 });
+  store.dispatch('search.pick', { idx: 0 });
+  assert.equal(store.state().search.adjusting, false);
+  store.dispatch('search.adjust', {});
+  assert.equal(store.state().search.adjusting, true);
+  store.dispatch('search.back', { season: 3, episode: 9, count: 4 });
+  assert.equal(store.state().search.picked, null, 'back clears the pick');
+  assert.deepEqual(store.state().search.draft, { season: 3, episode: 9, count: 4 }, 'edited fields survive as the draft');
+  store.dispatch('search.pick', { idx: 0 });
+  assert.equal(store.state().search.picked, 0, 're-pick returns to the anchor screen');
+});
+
 test('search.confirm PUTs the manual body when the reveal came from the TV toggle', () => {
   const { store, effects } = setup();
   seedMain(store, effects, {
@@ -305,8 +323,9 @@ test('the modal shows the estimate for a movie-named TV disc', () => {
     status: { makemkv_available: true },
   });
   const html = renderSearchResults(state());
-  assert.ok(html.includes('data-cmd="search.confirm"'), 'the anchor fields render on the manual reveal');
-  assert.ok(html.includes('value="3"'), 'the estimate pre-fills the episode count');
+  assert.ok(html.includes('data-cmd="search.confirm"'), 'the anchor screen renders on the manual reveal');
+  assert.ok(html.includes('Episodes on this disc: 3'), 'the estimate pre-fills the summary count');
+  assert.ok(html.includes('data-count="3"'), 'the summary Confirm carries the seeded count');
 });
 
 // baseline helper: index of the first drive.estimate send (the TV drive's)
@@ -336,6 +355,13 @@ test('the modal reveal renders the seeded anchor fields and the confirm button',
 
   let html = renderSearchResults(state({ anchor: { season: 2, episode: 7 }, estimate: 6 }));
   assert.ok(html.includes('data-cmd="search.confirm"'), 'the confirm button renders');
+  assert.ok(html.includes('Season 2 · starts at episode 7 · Episodes on this disc: 6'), 'the summary seeds from the anchor and estimate');
+  assert.ok(!html.includes('id="search-anchor-season"'), 'fields stay hidden until Adjust');
+  assert.ok(html.includes('data-cmd="search.adjust"'), 'Adjust reveals the fields');
+  // Adjusting: the stacked fields seed the same values, Confirm reads inputs.
+  const adjusting = state({ anchor: { season: 2, episode: 7 }, estimate: 6 });
+  adjusting.search.adjusting = true;
+  html = renderSearchResults(adjusting);
   assert.ok(html.includes('id="search-anchor-season" value="2"'), 'season seeds from the anchor');
   assert.ok(html.includes('id="search-anchor-episode" value="7"'), 'episode seeds from the anchor');
   assert.ok(html.includes('id="search-anchor-count" value="6"'), 'count seeds from the estimate');
@@ -345,8 +371,13 @@ test('the modal reveal renders the seeded anchor fields and the confirm button',
   assert.ok(html.includes('data-count-field="search-anchor-count"'), 'the button names the count input');
 
   // No stored anchor: the suggestion names the position; no estimate yet
-  // → blank field with the pending placeholder.
+  // → summary names the wait and Confirm is disabled until a count exists.
   html = renderSearchResults(state({ suggestion: { kind: 'up_next', season: 4, episode: 2 } }));
+  assert.ok(html.includes('Season 4 · starts at episode 2 · Episodes on this disc: estimating…'), 'suggestion seeds the summary');
+  assert.ok(html.includes('data-cmd="search.confirm" data-season="4" data-episode="2" data-count="0" disabled'), 'Confirm disabled while estimating');
+  const pendingAdjust = state({ suggestion: { kind: 'up_next', season: 4, episode: 2 } });
+  pendingAdjust.search.adjusting = true;
+  html = renderSearchResults(pendingAdjust);
   assert.ok(html.includes('id="search-anchor-season" value="4"'), 'suggestion seeds the season');
   assert.ok(html.includes('id="search-anchor-episode" value="2"'), 'suggestion seeds the episode');
   assert.ok(html.includes('id="search-anchor-count" value=""'), 'blank count while estimating');
@@ -354,8 +385,7 @@ test('the modal reveal renders the seeded anchor fields and the confirm button',
 
   // Neither anchor nor suggestion: season 1 / episode 1.
   html = renderSearchResults(state());
-  assert.ok(html.includes('id="search-anchor-season" value="1"'), 'season floor');
-  assert.ok(html.includes('id="search-anchor-episode" value="1"'), 'episode floor');
+  assert.ok(html.includes('Season 1 · starts at episode 1 ·'), 'season/episode floor');
 
   // Nothing picked → no reveal.
   const closed = renderSearchResults({ ...state(), search: { ...state().search, picked: null } });
