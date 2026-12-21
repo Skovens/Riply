@@ -35,6 +35,7 @@ func (c *Cycle) Disc(n drive.DiscNotice) drive.DiscPlan {
 // drive_ready right after this call, as before), while the provider search
 // and the autorip attempt run on ripcycle goroutines.
 func (c *Cycle) discReady(n drive.DiscNotice) {
+	searching := false
 	if c.namer != nil && c.namer.Enabled() {
 		if d, ok := c.scanner.Snapshot(n.Drive); ok && d.AutoNamingEnabled {
 			// The raw name is the gate and the query — the Query ladder
@@ -48,6 +49,7 @@ func (c *Cycle) discReady(n drive.DiscNotice) {
 					Message: fmt.Sprintf("Searching metadata providers for %q%s...", n.DiscName, c.coverageSuffix("")),
 				})
 				go c.autoNamingSearch(n.Drive, n.DiscName)
+				searching = true
 			} else {
 				logger.Debug("Skipping auto-naming", "drive", n.Drive, "reason", "empty/unknown disc name")
 			}
@@ -56,6 +58,14 @@ func (c *Cycle) discReady(n drive.DiscNotice) {
 		}
 	}
 
+	// The Episode estimate is the disc's own fact and auto-runs once per
+	// disc (cached in the library's disc_facts): a naming search in flight
+	// settles later and chains the estimate there (autoNamingSearch);
+	// without one the naming settles immediately, so the estimate starts
+	// now. The search-open POST stays the fallback for a scan that missed.
+	if !searching {
+		go c.estimateDrive(n.Drive)
+	}
 	go c.maybeStartAutoRip(n.Drive, n.DiscName)
 }
 
@@ -71,6 +81,10 @@ func (c *Cycle) autoNamingSearch(drivePath, discName string) {
 	// insert timing — the pending flag and the naming_started event were
 	// published synchronously in discReady.
 	c.suggest(c.baseCtx, drivePath, discName, "", nil, true)
+	// Naming has settled here — naming_match or naming_failed is already
+	// out — so the disc's Episode estimate starts now, whatever the match
+	// kind was (estimateDrive guards itself: stored, running or absent).
+	c.estimateDrive(drivePath)
 }
 
 // duplicateWarning checks library history for a previous rip of this disc

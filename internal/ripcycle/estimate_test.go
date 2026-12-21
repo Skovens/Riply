@@ -3,11 +3,13 @@ package ripcycle
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"riply/internal/drive"
+	"riply/internal/library"
 	"riply/internal/metrics"
 	"riply/internal/rip"
 	"riply/internal/sse"
@@ -148,20 +150,61 @@ func TestEstimateDriveViewGatesClusterOfOne(t *testing.T) {
 	}
 }
 
-// No TV naming match → silent no-op, no scan.
-func TestEstimateDriveNoopWithoutTVMatch(t *testing.T) {
-	res := &estimateResolver{sizes: []int64{400 << 20}}
+// A disc with no naming match is measured all the same: the estimate is a
+// disc fact, not a match fact.
+func TestEstimateDriveScansWithoutMatch(t *testing.T) {
+	res := &estimateResolver{sizes: []int64{400 << 20, 350 << 20}}
 	tc := newEstimateCycle(t, res)
 	if _, err := tc.cycle.Apply(context.Background(), EstimateDrive{DrivePath: "/dev/sr0"}); err != nil {
 		t.Fatalf("estimate drive: %v", err)
 	}
-	if res.calls.Load() != 0 {
-		t.Errorf("resolver called %d times, want 0", res.calls.Load())
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatalf("scan goroutine did not exit: %v", err)
+	}
+	if res.calls.Load() != 1 {
+		t.Errorf("resolver called %d times, want 1", res.calls.Load())
+	}
+	if row := driveRow(tc.cycle, "/dev/sr0"); row.MediaType != "tv" {
+		t.Errorf("media_type = %q, want tv (cluster of 2, no match)", row.MediaType)
 	}
 }
 
-// A movie pick never scans.
-func TestEstimateDriveNoopForMoviePick(t *testing.T) {
+// A movie pick is measured too: the layout outranks the naming match for
+// kind, and a movie-named TV disc must show the contradiction.
+func TestEstimateDriveScansForMoviePick(t *testing.T) {
+	res := &estimateResolver{sizes: []int64{400 << 20, 350 << 20, 380 << 20, 40 << 20}}
+	tc := newEstimateCycle(t, res)
+	if _, err := tc.cycle.Apply(context.Background(), SetName{
+		DrivePath: "/dev/sr0", Title: "Inception", Manual: true,
+	}); err != nil {
+		t.Fatalf("movie set name: %v", err)
+	}
+	if _, err := tc.cycle.Apply(context.Background(), EstimateDrive{DrivePath: "/dev/sr0"}); err != nil {
+		t.Fatalf("estimate drive: %v", err)
+	}
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatalf("scan goroutine did not exit: %v", err)
+	}
+	if res.calls.Load() != 1 {
+		t.Errorf("resolver called %d times, want 1", res.calls.Load())
+	}
+	// The kind override in the View: movie match + count 3 → tv row, the
+	// match's identity (title) untouched.
+	row := driveRow(tc.cycle, "/dev/sr0")
+	if row.MediaType != "tv" {
+		t.Errorf("media_type = %q, want tv (estimate 3 outranks the movie match)", row.MediaType)
+	}
+	if row.EpisodeEstimate != 3 {
+		t.Errorf("episode_estimate = %d, want 3", row.EpisodeEstimate)
+	}
+	if row.CanonicalName != "Inception" {
+		t.Errorf("canonical_name = %q, want Inception (identity stays the match's)", row.CanonicalName)
+	}
+}
+
+// A cluster of 1 keeps the naming match's kind: indistinguishable from a
+// movie.
+func TestEstimateCountOneKeepsMatchKind(t *testing.T) {
 	res := &estimateResolver{sizes: []int64{400 << 20}}
 	tc := newEstimateCycle(t, res)
 	if _, err := tc.cycle.Apply(context.Background(), SetName{
@@ -172,8 +215,15 @@ func TestEstimateDriveNoopForMoviePick(t *testing.T) {
 	if _, err := tc.cycle.Apply(context.Background(), EstimateDrive{DrivePath: "/dev/sr0"}); err != nil {
 		t.Fatalf("estimate drive: %v", err)
 	}
-	if res.calls.Load() != 0 {
-		t.Errorf("resolver called %d times, want 0", res.calls.Load())
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatalf("scan goroutine did not exit: %v", err)
+	}
+	row := driveRow(tc.cycle, "/dev/sr0")
+	if row.MediaType == "tv" {
+		t.Errorf("media_type = %q, want not tv (cluster of 1)", row.MediaType)
+	}
+	if row.EpisodeEstimate != 0 {
+		t.Errorf("episode_estimate = %d, want 0", row.EpisodeEstimate)
 	}
 }
 
@@ -233,6 +283,150 @@ func TestEstimateDriveScanFailure(t *testing.T) {
 	}
 	if res.calls.Load() != 2 {
 		t.Errorf("resolver called %d times, want 2", res.calls.Load())
+	}
+}
+
+// newEstimateCycleWithLib is newEstimateCycle with a real library store
+// wired in — the disc_facts cache seam.
+func newEstimateCycleWithLib(t *testing.T, resolver rip.DiscResolver) (*testCycle, *library.Store) {
+	t.Helper()
+	scanner := drive.New()
+	scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DriveDiscovered, Path: "/dev/sr0"})
+	scanner.ApplyEvent(drive.DiscEvent{EventType: drive.DiscInserted, Path: "/dev/sr0"})
+	scanner.CommitReady("/dev/sr0", "KLOVN", scanner.InsertGeneration("/dev/sr0"))
+	tempDir, moviesDir := t.TempDir(), t.TempDir()
+	lib, err := library.Open(filepath.Join(t.TempDir(), "library.db"))
+	if err != nil {
+		t.Fatalf("open library: %v", err)
+	}
+	t.Cleanup(func() { lib.Close() })
+	tc := &testCycle{
+		scanner:   scanner,
+		cfgSnap:   Snapshot{TempDir: tempDir, MoviesDir: moviesDir, TVDir: moviesDir, AutoSequence: true, AutoRip: true},
+		tempDir:   tempDir,
+		moviesDir: moviesDir,
+	}
+	tc.cycle = New(Deps{
+		Cfg:      func() Snapshot { return tc.cfgSnap },
+		Scanner:  scanner,
+		Ripper:   idleRipper{},
+		Resolver: resolver,
+		Lib:      lib,
+		SSE:      sse.New(),
+		Metrics:  &metrics.Metrics{},
+	})
+	return tc, lib
+}
+
+// Cache roundtrip: a stored disc fact answers the estimate instantly — no
+// scan — and the count still lands beside the position and in the event.
+func TestEstimateDriveCacheHitSkipsScan(t *testing.T) {
+	res := &estimateResolver{sizes: []int64{400 << 20, 350 << 20, 380 << 20}}
+	tc, lib := newEstimateCycleWithLib(t, res)
+	if !lib.SaveDiscFacts("KLOVN", 4) {
+		t.Fatal("save disc facts")
+	}
+	sub := tc.cycle.sse.Subscribe()
+	defer tc.cycle.sse.Unsubscribe(sub)
+
+	if _, err := tc.cycle.Apply(context.Background(), EstimateDrive{DrivePath: "/dev/sr0"}); err != nil {
+		t.Fatalf("estimate drive: %v", err)
+	}
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatalf("estimate goroutine did not exit: %v", err)
+	}
+	if res.calls.Load() != 0 {
+		t.Errorf("resolver called %d times, want 0 (cache hit)", res.calls.Load())
+	}
+	if n, ok := tc.cycle.positions.Estimate("/dev/sr0"); !ok || n != 4 {
+		t.Errorf("stored estimate = %d, %v; want 4, true", n, ok)
+	}
+	ev := waitEvent(t, sub, "episode_estimate")
+	if ev.Drive != "/dev/sr0" {
+		t.Errorf("episode_estimate drive = %q, want /dev/sr0", ev.Drive)
+	}
+}
+
+// Cache miss: the scan runs and its count lands in the cache for the next
+// disc with the same name.
+func TestEstimateDriveScanSavesCache(t *testing.T) {
+	res := &estimateResolver{sizes: []int64{400 << 20, 350 << 20, 380 << 20}}
+	tc, lib := newEstimateCycleWithLib(t, res)
+	if _, ok := lib.GetDiscFacts("KLOVN"); ok {
+		t.Fatal("cache seeded, want empty")
+	}
+	if _, err := tc.cycle.Apply(context.Background(), EstimateDrive{DrivePath: "/dev/sr0"}); err != nil {
+		t.Fatalf("estimate drive: %v", err)
+	}
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatalf("scan goroutine did not exit: %v", err)
+	}
+	if res.calls.Load() != 1 {
+		t.Errorf("resolver called %d times, want 1", res.calls.Load())
+	}
+	if n, ok := lib.GetDiscFacts("KLOVN"); !ok || n != 3 {
+		t.Errorf("cached facts = %d, %v; want 3, true", n, ok)
+	}
+}
+
+// A failed scan leaves the cache untouched.
+func TestEstimateDriveScanFailureKeepsCache(t *testing.T) {
+	res := &estimateResolver{err: errors.New("disc read error")}
+	tc, lib := newEstimateCycleWithLib(t, res)
+	lib.SaveDiscFacts("OTHERDISC", 7)
+	if _, err := tc.cycle.Apply(context.Background(), EstimateDrive{DrivePath: "/dev/sr0"}); err != nil {
+		t.Fatalf("estimate drive: %v", err)
+	}
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatalf("scan goroutine did not exit: %v", err)
+	}
+	if _, ok := lib.GetDiscFacts("KLOVN"); ok {
+		t.Error("failed scan must not seed the cache")
+	}
+	if n, ok := lib.GetDiscFacts("OTHERDISC"); !ok || n != 7 {
+		t.Errorf("other disc's cached facts = %d, %v; want 7, true", n, ok)
+	}
+}
+
+// The estimate auto-runs at the naming settle: a disc notice whose naming
+// settles immediately (auto-naming off) triggers one scan without any
+// search-open POST. waitEstimate polls the stored position — the Disc hook
+// schedules the estimate on its own goroutine, so no wait barrier precedes
+// the wg.Add.
+func waitEstimate(t *testing.T, c *Cycle, path string, timeout time.Duration) (int, bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if n, ok := c.positions.Estimate(path); ok {
+			return n, true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return 0, false
+}
+
+func TestEstimateAutoRunsAtNamingSettle(t *testing.T) {
+	res := &estimateResolver{sizes: []int64{400 << 20, 350 << 20}}
+	tc := newEstimateCycle(t, res)
+	tc.cycle.Disc(drive.DiscNotice{Kind: drive.NoticeReady, Drive: "/dev/sr0", DiscName: "KLOVN"})
+	if _, ok := waitEstimate(t, tc.cycle, "/dev/sr0", 5*time.Second); !ok {
+		t.Fatal("auto-run estimate not stored")
+	}
+	if res.calls.Load() != 1 {
+		t.Errorf("resolver called %d times, want 1", res.calls.Load())
+	}
+
+	// Already stored: a re-settled naming (and the search-open fallback)
+	// scans no more.
+	tc.cycle.Disc(drive.DiscNotice{Kind: drive.NoticeReady, Drive: "/dev/sr0", DiscName: "KLOVN"})
+	if err := waitRipsIdle(tc.cycle, 5*time.Second); err != nil {
+		t.Fatalf("second estimate goroutine did not exit: %v", err)
+	}
+	if _, err := tc.cycle.Apply(context.Background(), EstimateDrive{DrivePath: "/dev/sr0"}); err != nil {
+		t.Fatalf("fallback estimate drive: %v", err)
+	}
+	if res.calls.Load() != 1 {
+		t.Errorf("resolver called %d times after settle repeat, want 1", res.calls.Load())
 	}
 }
 

@@ -2,33 +2,32 @@ package ripcycle
 
 import (
 	"riply/internal/logger"
+	"riply/internal/naming"
 	"riply/internal/placement"
 	"riply/internal/sse"
 )
 
-// estimateDrive starts the pre-rip Episode-estimate title scan
-// (GLOSSARY.md: Episode estimate (cluster)): a full MakeMKV scan
-// (minutes-class, background) whose title sizes cluster into an episode
-// count, stored beside the drive's naming position and published as an
-// episode_estimate event.
+// estimateDrive runs the pre-rip Episode-estimate fact for a drive
+// (GLOSSARY.md: Episode estimate (cluster)): the disc's title sizes cluster
+// into an episode count, stored beside the drive's naming position and
+// published as an episode_estimate event. Every disc gets measured once —
+// the naming match is the identity's authority, not the kind's, so there is
+// no IsTV guard: a movie-named Firefly disc gets measured too, and the
+// View serves the count so the user can see the contradiction.
+//
+// The count is a cached disc fact (library.db disc_facts, keyed by disc
+// name): a cache hit stores it instantly without a scan; a miss scans and
+// lands the count in the cache. A failed scan leaves the cache untouched.
 //
 // The command answers immediately (Done) and never errors: every guard
-// failure is a silent no-op, because the frontend's estimate affordance is
-// one click and nothing useful — a 4xx/5xx — comes out of "no disc here" or
-// "not a TV pick".
+// failure is a silent no-op, because the estimate is one background click
+// and nothing useful — a 4xx/5xx — comes out of "no disc here" or "already
+// measured".
 func (c *Cycle) estimateDrive(drivePath string) (Reply, error) {
 	// Disc present: the readiness check reuses startRipForPath's authority —
 	// the scanner, never a makemkvcon probe.
 	d, ok := c.scanner.Snapshot(drivePath)
 	if !ok || !d.HasDisc {
-		return Done{}, nil
-	}
-	// The estimate is the naming position's disc fact: it scans only for a
-	// TV pick; the View's gate (cluster ≥ 2) stays separate, because the
-	// scan may still land at 0/1 — a cluster of 1 is indistinguishable
-	// from a movie (GLOSSARY.md) and the stored count records that honestly.
-	match, haveMatch := c.positions.Match(drivePath)
-	if !haveMatch || !match.IsTV {
 		return Done{}, nil
 	}
 	if _, stored := c.positions.Estimate(drivePath); stored {
@@ -67,6 +66,23 @@ func (c *Cycle) estimateDrive(drivePath string) (Reply, error) {
 			c.mu.Unlock()
 			c.wg.Done()
 		}()
+		// The disc name captured here is the cache key: a generic name
+		// ("DVD_VIDEO") is not a disc identity, so the cache stays off for
+		// it — identically-named siblings would share one count.
+		discName := d.DiscName
+		cached := naming.Searchable(discName) && c.lib != nil
+		if cached {
+			if count, ok := c.lib.GetDiscFacts(discName); ok {
+				// Cache hit: the disc was measured before — the count
+				// lands instantly, no minutes-class scan.
+				c.positions.SetEstimate(drivePath, count)
+				logger.Info("Episode estimate cache hit", "drive", drivePath, "disc", discName, "count", count)
+				// ADR-0022: the event names the views it invalidates; the
+				// Store refetches the drive row and picks the estimate up.
+				c.sse.Publish(sse.EpisodeEstimate(drivePath))
+				return
+			}
+		}
 		// The scan runs under ripcycle's base context, not the HTTP call's:
 		// the caller's context dies when the reply is written, and a
 		// minutes-class scan must survive it (and die with Shutdown).
@@ -75,6 +91,8 @@ func (c *Cycle) estimateDrive(drivePath string) (Reply, error) {
 			if c.baseCtx.Err() != nil {
 				return // shutting down; the estimate dies with the disc anyway
 			}
+			// A failed scan leaves the cache untouched — the disc stays
+			// unmeasured and a later insert re-tries from scratch.
 			logger.Error("Episode estimate scan failed", "drive", drivePath, "error", err)
 			return
 		}
@@ -88,6 +106,9 @@ func (c *Cycle) estimateDrive(drivePath string) (Reply, error) {
 		}
 		c.positions.SetEstimate(drivePath, count)
 		logger.Info("Episode estimate stored", "drive", drivePath, "count", count)
+		if cached {
+			c.lib.SaveDiscFacts(discName, count)
+		}
 		// ADR-0022: the event names the views it invalidates; the Store
 		// refetches the drive row and picks the estimate up.
 		c.sse.Publish(sse.EpisodeEstimate(drivePath))

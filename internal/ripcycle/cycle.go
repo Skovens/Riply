@@ -266,12 +266,14 @@ type (
 	}
 	// CancelTransfer cancels the session's in-flight Transfer.
 	CancelTransfer struct{ Rip int }
-	// EstimateDrive starts the pre-rip Episode-estimate title scan
-	// (GLOSSARY.md: Episode estimate (cluster)) for a drive: a background
-	// MakeMKV scan that clusters the titles' sizes into an episode count.
-	// The command answers immediately (Done); the scan's result lands as an
-	// episode_estimate event. It is a silent no-op when the drive has no
-	// disc, no TV naming match, or an estimate already stored/underway.
+	// EstimateDrive runs the pre-rip Episode-estimate fact (GLOSSARY.md:
+	// Episode estimate (cluster)) for a drive: a cached disc fact — the
+	// library's disc_facts answer instantly, otherwise a background
+	// MakeMKV scan clusters the titles' sizes into an episode count (and
+	// lands it in the cache). The command answers immediately (Done); the
+	// result lands as an episode_estimate event. Every disc is measured,
+	// whatever the naming match's kind; the command is a silent no-op when
+	// the drive has no disc, or an estimate already stored/underway.
 	EstimateDrive struct{ DrivePath string }
 	// ToggleDrivePlan toggles a drive's plan fields (ADR-0002: every
 	// state-touching verb is one command). A nil field leaves the drive's

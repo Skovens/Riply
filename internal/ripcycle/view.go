@@ -542,13 +542,20 @@ func (c *Cycle) View(ctx context.Context) View {
 				resp.Suggestion = &SuggestionInfo{Kind: kind, Season: sug.Position.Season, Episode: sug.Position.Episode}
 			}
 		}
-		// The Episode estimate's View gate: only a TV naming match with a
-		// cluster of 2 or more serves the count — a cluster of 1 is
-		// indistinguishable from a movie (GLOSSARY.md), and the store
-		// clears the count with every disc notice. The estimate is the
-		// drive card's pre-rip fact (the rip row's own estimate rides the
-		// completed rip's dir, below).
-		if est, ok := estimates[d.Path]; ok && est >= 2 && canon[i].IsTV {
+		// The Episode estimate (cluster) is the KIND's authority when it
+		// measured 2 or more (GLOSSARY.md trust order: the layout outranks
+		// the naming match for kind — a movie-named Firefly disc reads tv
+		// here), while the naming match stays the IDENTITY's authority
+		// (title/year/poster above are untouched). A cluster of 0/1 keeps
+		// the naming match's kind — indistinguishable from a movie — and
+		// serves no count. The gate is the count alone: a movie-named disc
+		// with 3 episodes must show the estimate so the user can see the
+		// contradiction.
+		if est, ok := estimates[d.Path]; ok && est >= 2 {
+			if outMediaTypes[i] != "tv" {
+				logger.Info("Episode estimate decides the kind", "drive", d.Path, "count", est)
+			}
+			resp.MediaType = "tv"
 			resp.EpisodeEstimate = est
 		}
 		// Needs your input: the naming position was attempted and landed

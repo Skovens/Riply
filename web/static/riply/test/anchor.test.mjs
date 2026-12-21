@@ -271,6 +271,45 @@ test('search.open on a TV drive dispatches drive.estimate', () => {
   assert.ok(!lastSendSince(effects, 'drive.estimate', afterFirstEstimate(effects)), 'movie drive open does not');
 });
 
+// The layout verdict at open: a movie-named disc whose estimate measured
+// 3 opens the modal on the TV tab (the estimate outranks the naming match
+// for kind) — the contradiction is in sight.
+test('search.open pre-selects the TV tab on an estimated movie-matched drive', () => {
+  const { store, effects } = setup();
+  seedMain(store, effects, {
+    drives: [drive({
+      media_type: 'movie', canonical_name: 'Firefly', episode_estimate: 3,
+      search_seed: { title: 'Firefly', results: null },
+    })],
+    rips: [],
+    status: { makemkv_available: true },
+  });
+  store.dispatch('search.open', { mode: 'drive', driveIndex: 0 });
+  assert.equal(store.state().search.mediaType, 'tv', 'the estimate opens the TV tab');
+  // The movie-matched drive's own opener still does not dispatch
+  // drive.estimate (media_type is the movie match's; the auto-scan
+  // already ran server-side).
+  assert.ok(!lastSend(effects, 'drive.estimate'), 'estimated movie drive does not re-dispatch');
+});
+
+// The estimate the View serves on a movie-matched drive pre-fills the
+// modal's Episodes-on-disc field once the anchor reveal is up.
+test('the modal shows the estimate for a movie-named TV disc', () => {
+  const state = () => ({
+    ...base,
+    search: { open: true, mode: 'drive', ripId: null, driveIndex: 0, title: 'Firefly', mediaType: 'tv', picked: 'manual', results: [], busy: false },
+    drives: [drive({
+      media_type: 'tv', canonical_name: 'Firefly', episode_estimate: 3,
+      search_seed: { title: 'Firefly', results: null },
+    })],
+    rips: [],
+    status: { makemkv_available: true },
+  });
+  const html = renderSearchResults(state());
+  assert.ok(html.includes('data-cmd="search.confirm"'), 'the anchor fields render on the manual reveal');
+  assert.ok(html.includes('value="3"'), 'the estimate pre-fills the episode count');
+});
+
 // baseline helper: index of the first drive.estimate send (the TV drive's)
 function afterFirstEstimate(effects) {
   return effects.findIndex(e => e.kind === 'send' && e.name === 'drive.estimate') + 1;

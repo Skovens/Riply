@@ -4,9 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
+
+	"riply/internal/placement"
 )
 
 // seededRip creates a rip dir with the named MKVs at the given byte sizes
@@ -141,6 +144,114 @@ func TestMoveTVClusterSplit(t *testing.T) {
 			t.Errorf("beyond-Count file not under Extras/: %v", err)
 		}
 	})
+}
+
+// TestMoveTVWholeDiscTrap pins the captured Firefly disc 1 shape
+// (RIPLY_MAKEMKV_LOG, 2026-12-21): MakeMKV lists an "everything" title
+// (18.2 GB) larger than any single episode (8.3/8.4/8.7 GB). The stale
+// relative-to-largest split would file the joined title as episode 1 and
+// the real episodes as extras; the byte-dominant Partition places the
+// three episodes and sends the joined title to Extras/.
+func TestMoveTVWholeDiscTrap(t *testing.T) {
+	moviesDir := filepath.Join(t.TempDir(), "movies")
+	ripDir := seededRip(t, map[string]int{
+		"title_t00.mkv": int(8_340_000_000 >> 10),  // episode
+		"title_t01.mkv": int(8_430_000_000 >> 10),  // episode
+		"title_t02.mkv": int(8_711_602_176 >> 10),  // episode
+		"title_t03.mkv": int(18_200_875_008 >> 10), // whole-disc title
+		"title_t04.mkv": int(335_032_320 >> 10),    // extra
+	})
+	out := Move(ripDir, PlanTV(moviesDir, moviesDir, "Firefly", 2002, 1, 1, 0), Options{})
+	m, ok := out.(Moved)
+	if !ok {
+		t.Fatalf("outcome = %T, want Moved", out)
+	}
+	if len(m.Landing.Episodes) != 3 {
+		t.Fatalf("Episodes = %v, want the 3 episode titles", m.Landing.Episodes)
+	}
+	for _, ep := range m.Landing.Episodes {
+		if strings.Contains(ep.Path, "title_t03.mkv") {
+			t.Errorf("whole-disc title placed as an episode: %+v", ep)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(moviesDir, "Firefly (2002)", "Extras", "title_t03.mkv")); err != nil {
+		t.Errorf("whole-disc title not under Extras/: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(moviesDir, "Firefly (2002)", "Extras", "title_t04.mkv")); err != nil {
+		t.Errorf("small extra not under Extras/: %v", err)
+	}
+}
+
+// TestMovePartitionCrossCheck ties move's split to placement's rule: for
+// every fixture, the episode files move chose are exactly the Partition
+// members placement reports — one rule, both callers.
+func TestMovePartitionCrossCheck(t *testing.T) {
+	fixtures := []struct {
+		name  string
+		sizes map[string]int // title-indexed file → size
+		cap   int
+	}{
+		{"whole-disc trap", map[string]int{
+			"title_t00.mkv": int(8_340_000_000 >> 10),
+			"title_t01.mkv": int(8_430_000_000 >> 10),
+			"title_t02.mkv": int(8_711_602_176 >> 10),
+			"title_t03.mkv": int(18_200_875_008 >> 10),
+			"title_t04.mkv": int(335_032_320 >> 10),
+		}, 0},
+		{"uniform episodes", map[string]int{
+			"title_t00.mkv": 1000, "title_t01.mkv": 990, "bonus_t02.mkv": 100,
+		}, 0},
+		{"capped cluster", map[string]int{
+			"title_t00.mkv": 1000, "title_t01.mkv": 900, "title_t02.mkv": 950,
+		}, 2},
+	}
+	for _, fx := range fixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			moviesDir := filepath.Join(t.TempDir(), "movies")
+			ripDir := seededRip(t, fx.sizes)
+			files := make([]string, 0, len(fx.sizes))
+			for name := range fx.sizes {
+				files = append(files, filepath.Join(ripDir, name))
+			}
+			// placement's answer over the same sizes, in title order.
+			ordered := make([]string, 0, len(files))
+			for _, f := range files {
+				ordered = append(ordered, f)
+			}
+			sort.Slice(ordered, func(i, j int) bool {
+				ti, _ := titleIndex(ordered[i])
+				tj, _ := titleIndex(ordered[j])
+				return ti < tj
+			})
+			sizes := make([]int64, len(ordered))
+			for i, f := range ordered {
+				info, err := os.Stat(f)
+				if err != nil {
+					t.Fatalf("stat %s: %v", f, err)
+				}
+				sizes[i] = info.Size()
+			}
+			epIdx, exIdx := placement.Partition(sizes, fx.cap)
+
+			out := Move(ripDir, PlanTV(moviesDir, moviesDir, "Show", 2020, 1, 1, fx.cap), Options{})
+			m, ok := out.(Moved)
+			if !ok {
+				t.Fatalf("outcome = %T, want Moved", out)
+			}
+			if len(m.Landing.Episodes) != len(epIdx) {
+				t.Fatalf("move placed %d episodes, placement partitioned %d", len(m.Landing.Episodes), len(epIdx))
+			}
+			wantExtras := len(exIdx)
+			extrasDir := filepath.Join(moviesDir, "Show (2020)", "Extras")
+			entries, err := os.ReadDir(extrasDir)
+			if err != nil && wantExtras > 0 {
+				t.Fatalf("read extras: %v", err)
+			}
+			if len(entries) != wantExtras {
+				t.Fatalf("move placed %d extras, placement partitioned %d", len(entries), wantExtras)
+			}
+		})
+	}
 }
 
 // HeldPartial: the non-colliding episodes land in the same pass, the

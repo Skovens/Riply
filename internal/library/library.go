@@ -121,7 +121,7 @@ func Open(path string) (*Store, error) {
 // N-1 to N. Append one entry per schema change — never edit or renumber an
 // existing entry, and never delete one: an installed library.db may be at
 // any earlier version.
-const schemaVersion = 3
+const schemaVersion = 4
 
 type migration struct {
 	version int
@@ -133,6 +133,7 @@ func migrations() []migration {
 		{1, migrateV1},
 		{2, migrateV2},
 		{3, migrateV3},
+		{4, migrateV4},
 	}
 }
 
@@ -199,6 +200,26 @@ func migrateV3(db *sql.DB) error {
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate v3: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV4 adds the disc_facts cache (the Episode estimate as a cached
+// disc fact): one row per disc name, the title-scan's clustered episode
+// count. It is a cache, not history — overwritten on every fresh scan,
+// never cleared.
+func migrateV4(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS disc_facts (
+  disc_name TEXT PRIMARY KEY,
+  episode_count INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate v4: %w", err)
 		}
 	}
 	return nil
@@ -562,6 +583,45 @@ func (s *Store) RipMatches(ctx context.Context, name string) ([]Entry, error) {
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// GetDiscFacts reads the cached Episode estimate (cluster) for a disc name:
+// the count the last title scan landed on, or ok=false when none is cached.
+// A read failure is logged and reports ok=false — the cache must never
+// block a fresh scan.
+func (s *Store) GetDiscFacts(discName string) (int, bool) {
+	discName = strings.TrimSpace(discName)
+	if discName == "" {
+		return 0, false
+	}
+	var count int
+	err := s.db.QueryRow(`SELECT episode_count FROM disc_facts WHERE disc_name = ?`, discName).Scan(&count)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			logger.Warn("Disc-facts read failed", "disc", discName, "error", err)
+		}
+		return 0, false
+	}
+	return count, true
+}
+
+// SaveDiscFacts writes the Episode estimate (cluster) for a disc name,
+// overwriting any previous row. A failure is logged and returns false — the
+// caller's scan result stays the stored estimate either way; only the cache
+// miss costs a future scan.
+func (s *Store) SaveDiscFacts(discName string, count int) bool {
+	discName = strings.TrimSpace(discName)
+	if discName == "" {
+		return false
+	}
+	_, err := s.db.Exec(`INSERT INTO disc_facts (disc_name, episode_count, updated_at) VALUES (?,?,?)
+		ON CONFLICT(disc_name) DO UPDATE SET episode_count = excluded.episode_count, updated_at = excluded.updated_at`,
+		discName, count, time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		logger.Warn("Disc-facts save failed", "disc", discName, "error", err)
+		return false
+	}
+	return true
 }
 
 // escapeLike escapes LIKE metacharacters so a disc name matches literally.

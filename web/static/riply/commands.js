@@ -305,16 +305,26 @@ export const INTENTS = {
   'search.open': async (s, args, effects, dispatch) => {
     const seed = seedSearch(s, args);
     if (!seed) return;
-    s.search = { open: true, mode: seed.mode, ripId: seed.ripId ?? null, driveIndex: seed.driveIndex ?? null, title: seed.title, mediaType: 'movie', picked: null, results: seed.results || [], busy: false };
+    // The modal's tab is a display decision made once at open: a drive
+    // whose Episode estimate measured 2 or more reads TV whatever the
+    // naming match said (the layout outranks the match for kind — a
+    // movie-named TV disc lands you on TV, the estimate in sight);
+    // otherwise the movie tab, as before.
+    const opened = seed.mode === 'drive' ? s.drives[seed.driveIndex] : null;
+    const mediaType = (opened?.episode_estimate || 0) >= 2 || opened?.media_type === 'tv' ? 'tv' : 'movie';
+    s.search = { open: true, mode: seed.mode, ripId: seed.ripId ?? null, driveIndex: seed.driveIndex ?? null, title: seed.title, mediaType, picked: null, results: seed.results || [], busy: false };
     s.rev.search++;
     // The result fetch lands in the caller's effects list; everything
     // after the first await does NOT (the list was delivered on the
     // synchronous notify — rip.acceptAllTitles's precedent), so the
     // estimate dispatch is the last, awaited step.
     if (!seed.results && seed.title && seed.title.length >= 2) {
-      effects.push(fetchEffectOf(s, 'search', { q: seed.title, type: 'movie' }));
+      effects.push(fetchEffectOf(s, 'search', { q: seed.title, type: mediaType }));
     }
     if (seed.mode === 'drive' && s.drives[seed.driveIndex]?.media_type === 'tv') {
+      // The estimate affordance on the drive card's opener; a harmless
+      // no-op server-side when the auto-scan already stored or is running
+      // — the fallback for a disc whose auto-scan missed.
       await dispatch('drive.estimate', { driveIndex: seed.driveIndex });
     }
   },

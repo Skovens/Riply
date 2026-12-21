@@ -13,6 +13,7 @@ import (
 	"errors"
 
 	"riply/internal/logger"
+	"riply/internal/placement"
 )
 
 // MovedEpisode is one TV episode file landed in the library.
@@ -298,10 +299,26 @@ func moveTV(ripDir string, target Target, opt Options) Outcome {
 	// first+1, …
 	ordered := sortByTitleIndex(files)
 
-	// Episode estimate: the cluster (≥75% of the largest) splits into the
-	// first Count episode files and the extras (beyond the cap + below
-	// the cluster).
-	episodeFiles, extras := splitCluster(ordered, target.Count)
+	// Episode estimate: THE cluster rule (GLOSSARY.md: Episode estimate
+	// (cluster)) lives in placement — the byte-dominant ±25% group splits
+	// into the first Count episode files and the extras (beyond the cap +
+	// below the group). Nothing here re-derives the cluster: the same
+	// Partition serves the count the View showed and the split this move
+	// executes.
+	sizes := make([]int64, len(ordered))
+	for i, f := range ordered {
+		if info, err := os.Stat(f); err == nil {
+			sizes[i] = info.Size()
+		}
+	}
+	epIdx, exIdx := placement.Partition(sizes, target.Count)
+	var episodeFiles, extras []string
+	for _, i := range epIdx {
+		episodeFiles = append(episodeFiles, ordered[i])
+	}
+	for _, i := range exIdx {
+		extras = append(extras, ordered[i])
+	}
 
 	type pair struct {
 		src, dst string
@@ -460,36 +477,6 @@ func titleRank(files []string) map[string]int {
 		rank[f] = i
 	}
 	return rank
-}
-
-// splitCluster splits title-ordered files by the Episode estimate: the
-// cluster is every file whose size is ≥ 75% of the largest file's size;
-// the first count cluster members (count <= 0 → all) are the episodes,
-// everything else — below-cluster files and cluster members beyond the
-// cap — is an extra.
-func splitCluster(ordered []string, count int) (episodes, extras []string) {
-	var max int64
-	sizes := make([]int64, len(ordered))
-	for i, f := range ordered {
-		if info, err := os.Stat(f); err == nil {
-			sizes[i] = info.Size()
-			if sizes[i] > max {
-				max = sizes[i]
-			}
-		}
-	}
-	for i, f := range ordered {
-		if sizes[i]*100 >= max*75 {
-			episodes = append(episodes, f)
-		} else {
-			extras = append(extras, f)
-		}
-	}
-	if count > 0 && count < len(episodes) {
-		extras = append(append([]string{}, episodes[count:]...), extras...)
-		episodes = episodes[:count]
-	}
-	return episodes, extras
 }
 
 // Planned is one pre-planned file pair for MovePlanned: the rip dir's
