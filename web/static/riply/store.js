@@ -35,7 +35,7 @@ export function createStore() {
     transfers: {}, // ripId → live copy-phase facts (the server's shape) while an Accept copies into the library
     inFlight: {},  // command key → args
     scanBusy: false, resetConfirm: false,
-    search: { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: 'movie', picked: null, results: [], busy: false },
+    search: { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: 'movie', picked: null, results: [], busy: false, adjusting: false, draft: null },
     dir: { targetId: null, dir: '', listing: null },
     rev: { main: 0, progress: 0, activity: 0, transfers: 0, library: 0, config: 0, search: 0, dir: 0 },
     seq: { main: 0, library: 0, config: 0, status: 0, search: 0, paths: 0, browse: 0 },

@@ -314,7 +314,7 @@ export const INTENTS = {
     // media_type already carries the cluster>=2 TV decision (server-side,
     // placement.IsTVCluster) — the frontend reads it, never re-derives it.
     const mediaType = opened?.media_type === 'tv' ? 'tv' : 'movie';
-    s.search = { open: true, mode: seed.mode, ripId: seed.ripId ?? null, driveIndex: seed.driveIndex ?? null, title: seed.title, mediaType, picked: null, results: seed.results || [], busy: false };
+    s.search = { open: true, mode: seed.mode, ripId: seed.ripId ?? null, driveIndex: seed.driveIndex ?? null, title: seed.title, mediaType, picked: null, results: seed.results || [], busy: false, adjusting: false, draft: null };
     s.rev.search++;
     // The result fetch lands in the caller's effects list; everything
     // after the first await does NOT (the list was delivered on the
@@ -331,7 +331,7 @@ export const INTENTS = {
     }
   },
   'search.close': (s, _args, effects) => {
-    s.search = { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: s.search.mediaType, picked: null, results: [], busy: false };
+    s.search = { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: s.search.mediaType, picked: null, results: [], busy: false, adjusting: false, draft: null };
     s.rev.search++;
     void effects;
   },
@@ -344,6 +344,7 @@ export const INTENTS = {
     if (!r) { s.rev.search++; void effects; return null; }
     if (r.is_tv) {
       s.search.picked = args.idx;
+      s.search.adjusting = false;
       s.rev.search++;
       void effects;
       return null;
@@ -357,11 +358,28 @@ export const INTENTS = {
   'search.manual': (s, _args, effects, dispatch) => {
     if (s.search.mediaType === 'tv') {
       s.search.picked = 'manual';
+      s.search.adjusting = false;
       s.rev.search++;
       void effects;
       return null;
     }
     return dispatch('search.sendManual', {});
+  },
+  // Step two back: return to the results, preserving any edited fields
+  // as the draft the next pick seeds from.
+  'search.back': (s, args, effects) => {
+    if (args.season != null || args.episode != null || args.count != null) {
+      s.search.draft = { season: args.season || 0, episode: args.episode || 0, count: args.count || 0 };
+    }
+    s.search.picked = null;
+    s.search.adjusting = false;
+    s.rev.search++;
+    void effects;
+  },
+  'search.adjust': (s, _args, effects) => {
+    s.search.adjusting = true;
+    s.rev.search++;
+    void effects;
   },
   'search.setType': (s, args, effects) => {
     if (s.search.mediaType !== args.type) {
@@ -468,7 +486,7 @@ function searchSelectURL(st, a) {
 }
 
 function closeSearchAfter(st) {
-  st.search = { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: st.search.mediaType, picked: null, results: [], busy: false };
+  st.search = { open: false, mode: null, ripId: null, driveIndex: null, title: '', mediaType: st.search.mediaType, picked: null, results: [], busy: false, adjusting: false, draft: null };
   st.rev.search++;
 }
 

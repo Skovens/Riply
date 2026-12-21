@@ -498,7 +498,7 @@ h2 {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   width: 90%;
-  max-width: 500px;
+  max-width: 640px;
   max-height: 80vh;
   overflow-y: auto;
 }
@@ -628,6 +628,15 @@ h2 {
   font-size: 0.8rem;
   color: var(--text-secondary);
 }
+
+.anchor-heading { margin: 0 0 0.25rem; font-size: 1.1rem; }
+.anchor-meta { color: var(--text-secondary); font-size: 0.85rem; margin-bottom: 0.75rem; }
+.anchor-summary { margin: 0 0 1rem; }
+.anchor-fields { display: flex; flex-direction: column; gap: 0.75rem; margin-bottom: 1rem; }
+.anchor-field { display: flex; flex-direction: column; gap: 0.3rem; }
+.anchor-field input { width: 100%; padding: 0.6rem; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); color: var(--text); }
+.anchor-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.anchor-actions .btn-success { margin-left: auto; }
 
 /* Empty State */
 .empty-state {
