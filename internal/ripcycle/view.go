@@ -45,6 +45,20 @@ type RipRow struct {
 	EpisodeEstimate int `json:"episode_estimate,omitempty"`
 }
 
+// ripEpisodeEstimate is the one gate for a rip row's Episode estimate:
+// only a completed TV-decision row carries one, clustered from the rip
+// dir's MKVs. A dir that vanished (an accept moving it mid-View) or holds
+// nothing clusterable yields 0 — the next View recomputes.
+func ripEpisodeEstimate(plan placement.Decision, state rs.State, outputDir string) int {
+	if plan.Kind != placement.TV || state != rs.StateComplete {
+		return 0
+	}
+	if n, ok := placement.Estimate(outputDir); ok {
+		return n
+	}
+	return 0
+}
+
 // ripAction decides one rip row's disposition: the transcription of the
 // old renderer branch chain, the same pattern as the Disc-info
 // disposition. "none" prints nothing.
@@ -579,7 +593,16 @@ func (c *Cycle) View(ctx context.Context) View {
 	}
 
 	// Rip rows, newest first, accepted rows hidden from the list; each row
-	// carries its search seed, computed from the same snapshot.
+	// carries its search seed, computed from the same snapshot. The Episode
+	// estimate walks the rip dir on disk, so it is collected under the
+	// lock and computed after Unlock: no filesystem read holds c.mu.
+	type pendingEstimate struct {
+		rowIdx    int
+		plan      placement.Decision
+		state     rs.State
+		outputDir string
+	}
+	var pending []pendingEstimate
 	c.mu.Lock()
 	rips := make([]RipRow, 0, len(c.rips))
 	for _, rip := range c.rips {
@@ -604,14 +627,15 @@ func (c *Cycle) View(ctx context.Context) View {
 		if plan := rip.Plan(); plan.Kind == placement.TV {
 			ripRow.Anchor = &Anchor{Season: plan.Season, Episode: plan.Episode, Count: plan.Count}
 			if ripRow.State == rs.StateComplete {
-				if n, ok := placement.Estimate(rip.OutputDir); ok {
-					ripRow.EpisodeEstimate = n
-				}
+				pending = append(pending, pendingEstimate{rowIdx: len(rips), plan: plan, state: ripRow.State, outputDir: rip.OutputDir})
 			}
 		}
 		rips = append(rips, ripRow)
 	}
 	c.mu.Unlock()
+	for _, p := range pending {
+		rips[p.rowIdx].EpisodeEstimate = ripEpisodeEstimate(p.plan, p.state, p.outputDir)
+	}
 	sort.Slice(rips, func(i, j int) bool { return rips[i].ID > rips[j].ID })
 
 	return View{Drives: out, Rips: rips}
