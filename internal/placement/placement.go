@@ -68,15 +68,15 @@ func Estimate(outDir string) (count int, ok bool) {
 	return EstimateSizes(sizes)
 }
 
-// EstimateSizes is the Episode estimate (cluster) over already-read title
-// sizes: the SAME byte-dominant-cluster rule one source of truth serves.
-// Sizes may carry any unit as long as every entry uses the same one — the
-// rule is relative. ok=false with no sizes (an empty dir or a scan that
-// found no titles), the same answer cluster's dir read failure produces.
+// Partition is THE Episode estimate (cluster) — the one rule, both sources
+// (GLOSSARY.md): group the sizes around each candidate reference (every
+// size within ±25% of the reference is a member) and pick the group with
+// the largest total size — the byte-dominant group. It returns the input
+// indices of the group (episodes) and of everything else (extras), both in
+// input order. cap truncates the episodes to their first cap members
+// (cap ≤ 0 → all members); the truncated members become extras, behind the
+// natural extras — the cap the Placement decision supplies.
 //
-// The rule (GLOSSARY.md: Episode estimate (cluster)): group the titles
-// around each candidate reference — every title within ±25% of the
-// reference is a member — and pick the group with the largest TOTAL size.
 // Byte-dominance is the fix for the whole-disc trap: MakeMKV lists an
 // "everything" title larger than any single episode (captured: Firefly
 // disc 1 — episodes 8.3/8.4/8.7 GB plus an 18.2 GB whole-disc title), so
@@ -85,15 +85,19 @@ func Estimate(outDir string) (count int, ok bool) {
 // while a movie-with-extras disc still picks the feature (one 8 GB title
 // outweighs three 100 MB extras), and a lone joined title over equal
 // episodes keeps counting the episodes.
-func EstimateSizes(sizes []int64) (count int, ok bool) {
+//
+// Every consumer of the rule goes through Partition — nothing re-derives
+// the cluster (the move consumed a stale copy once; the cross-check tests
+// pin both callers to the same answer).
+func Partition(sizes []int64, cap int) (episodes, extras []int) {
 	if len(sizes) == 0 {
-		return 0, false
+		return nil, nil
 	}
 	// ±25% of the reference both ways: 4s ≥ 3·ref and 4·ref ≥ 3s in
 	// integers, so an int64 disc size never truncates through a float and
 	// the rule stays exact.
-	best, bestTotal := 0, int64(0)
-	for _, ref := range sizes {
+	best, bestTotal := -1, int64(0)
+	for refIdx, ref := range sizes {
 		members, total := 0, int64(0)
 		for _, s := range sizes {
 			if 4*s >= 3*ref && 4*ref >= 3*s {
@@ -102,10 +106,35 @@ func EstimateSizes(sizes []int64) (count int, ok bool) {
 			}
 		}
 		if total > bestTotal {
-			best, bestTotal = members, total
+			best, bestTotal = refIdx, total
 		}
 	}
-	return best, true
+	ref := sizes[best]
+	for i, s := range sizes {
+		if 4*s >= 3*ref && 4*ref >= 3*s {
+			episodes = append(episodes, i)
+		} else {
+			extras = append(extras, i)
+		}
+	}
+	if cap > 0 && cap < len(episodes) {
+		extras = append(append([]int{}, episodes[cap:]...), extras...)
+		episodes = episodes[:cap]
+	}
+	return episodes, extras
+}
+
+// EstimateSizes is the Episode estimate (cluster) count over
+// already-read title sizes — Partition with no cap. Sizes may carry any
+// unit as long as every entry uses the same one — the rule is relative.
+// ok=false with no sizes (an empty dir or a scan that found no titles),
+// the same answer Partition's empty input produces.
+func EstimateSizes(sizes []int64) (count int, ok bool) {
+	if len(sizes) == 0 {
+		return 0, false
+	}
+	episodes, _ := Partition(sizes, 0)
+	return len(episodes), true
 }
 
 // dirSizes reads the rip dir's .mkv sizes in bytes, one entry per file;

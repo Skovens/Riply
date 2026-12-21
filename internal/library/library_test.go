@@ -428,6 +428,36 @@ func openStore(t *testing.T, path string) *Store {
 // L8: a pre-migration database (old bootstrap: tables present,
 // user_version left at 0) must upgrade in place at startup: data survives,
 // user_version reads 1, and the migrated store works.
+// The disc_facts cache roundtrip: save, get, overwrite, whitespace-only
+// name rejected.
+func TestDiscFactsRoundtrip(t *testing.T) {
+	st := openStore(t, filepath.Join(t.TempDir(), "library.db"))
+
+	if _, ok := st.GetDiscFacts("KLOVN"); ok {
+		t.Fatal("empty cache answered a hit")
+	}
+	if !st.SaveDiscFacts("KLOVN", 3) {
+		t.Fatal("save disc facts")
+	}
+	if n, ok := st.GetDiscFacts("KLOVN"); !ok || n != 3 {
+		t.Fatalf("GetDiscFacts = (%d, %v), want (3, true)", n, ok)
+	}
+	// Overwrite: a fresh scan's count replaces the cached one.
+	if !st.SaveDiscFacts("KLOVN", 4) {
+		t.Fatal("overwrite disc facts")
+	}
+	if n, ok := st.GetDiscFacts("KLOVN"); !ok || n != 4 {
+		t.Fatalf("GetDiscFacts after overwrite = (%d, %v), want (4, true)", n, ok)
+	}
+	// A blank name is no disc identity: never cached.
+	if st.SaveDiscFacts("  ", 2) {
+		t.Error("blank name saved")
+	}
+	if _, ok := st.GetDiscFacts(""); ok {
+		t.Error("blank name answered a hit")
+	}
+}
+
 func TestOpenMigratesV0Database(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "library.db")
 
