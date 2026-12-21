@@ -394,11 +394,18 @@ func buildDiscInfo(d drive.Drive, canon naming.Result, a *ActiveRip, acceptedNam
 
 // applySuggestion stamps the Suggestion disposition (marker > library
 // continuation) when the Auto-Sequence gates allow it; no basis, no line.
-func (c *Cycle) applySuggestion(ctx context.Context, snap Snapshot, resp *DriveRow, d drive.Drive, matchPtr *naming.Result) {
+func (c *Cycle) applySuggestion(ctx context.Context, snap Snapshot, resp *DriveRow, d drive.Drive, matchPtr *naming.Result, reservations []placement.Reservation) {
 	if !snap.AutoSequence || !resp.AutoSequenceEnabled || !d.HasDisc {
 		return
 	}
-	if sug, ok := placement.Suggest(ctx, placement.LibraryFiller(c.lib), d.DiscName, matchPtr); ok {
+	// A drive's own reservation never offsets its own suggestion.
+	others := reservations[:0:0]
+	for _, r := range reservations {
+		if r.Source != d.Path {
+			others = append(others, r)
+		}
+	}
+	if sug, ok := placement.SuggestReserved(ctx, placement.LibraryFiller(c.lib), d.DiscName, matchPtr, others); ok {
 		kind := "up_next"
 		if sug.Basis == placement.BasisMarker {
 			kind = "suggested"
@@ -542,6 +549,34 @@ func (c *Cycle) View(ctx context.Context) View {
 		line.Progress = &facts
 		outbound[s.DrivePath] = append(outbound[s.DrivePath], line)
 	}
+	// In-flight reservations (GLOSSARY.md: Suggestion disposition): every
+	// TV rip's stored Plan and every other drive's stored Anchor claims a
+	// position for its series, so a second disc inserted while the first
+	// still rips suggests the first unclaimed episode, not S1E1.
+	reservations := make([]placement.Reservation, 0, len(c.rips)+len(drives))
+	for _, s := range c.rips {
+		if st := s.Status(); st != rs.StateRipping && st != rs.StateQueued && st != rs.StateComplete {
+			continue
+		}
+		if plan := s.Plan(); plan.Kind == placement.TV && plan.Episode > 0 {
+			if m := s.Snapshot().Match; m != nil {
+				reservations = append(reservations, placement.Reservation{
+					Source: s.DrivePath, Provider: m.Provider, ExtID: m.MatchID(),
+					Title: m.Title, Year: m.Year,
+					Position: placement.Position{Season: plan.Season, Episode: plan.Episode}, Count: plan.Count,
+				})
+			}
+		}
+	}
+	for path, a := range anchors {
+		if m, ok := matches[path]; ok && (a.Season > 0 || a.Episode > 0) {
+			reservations = append(reservations, placement.Reservation{
+				Source: path, Provider: m.result.Provider, ExtID: m.result.MatchID(),
+				Title: m.result.Title, Year: m.result.Year,
+				Position: placement.Position{Season: a.Season, Episode: a.Episode}, Count: a.Count,
+			})
+		}
+	}
 	c.mu.Unlock()
 
 	out := make([]DriveRow, len(drives))
@@ -578,7 +613,7 @@ func (c *Cycle) View(ctx context.Context) View {
 			r := nm.result
 			matchPtr = &r
 		}
-		c.applySuggestion(ctx, snap, &resp, d, matchPtr)
+		c.applySuggestion(ctx, snap, &resp, d, matchPtr, reservations)
 		// The Episode estimate (cluster) is the KIND's authority when it
 		// measured 2 or more (GLOSSARY.md trust order: the layout outranks
 		// the naming match for kind — a movie-named Firefly disc reads tv

@@ -490,3 +490,17 @@ test('a name in neither catalog home still throws (Command catalog rule)', () =>
   const { store } = setup();
   assert.throws(() => store.dispatch('drive.setAnchor', { driveIndex: 0 }), /unknown command/);
 });
+
+test('modal anchor offsets past another drive\u2019s stored anchor for the picked series', () => {
+  const state = {
+    ...base,
+    search: { open: true, mode: 'drive', ripId: null, driveIndex: 1, title: 'Firefly', mediaType: 'movie', picked: 0, results: [{ provider: 'tmdb', ext_id: '1435', title: 'Firefly', year: 2002, is_tv: true }], busy: false },
+    drives: [
+      drive({ canonical_name: 'Firefly', canonical_year: 2002, canonical_provider: 'tmdb', canonical_ext_id: '1435', anchor: { season: 1, episode: 1, count: 3 } }),
+      drive({ path: '/dev/sr1', disc_name: 'FIREFLY_D2' }),
+    ],
+    rips: [],
+  };
+  const html = renderSearchResults(state);
+  assert.ok(html.includes('Season 1 · starts at episode 4'), 'disc 2 starts past disc 1\u2019s 3 episodes');
+});

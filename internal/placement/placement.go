@@ -414,19 +414,72 @@ type Suggestion struct {
 // suggestion with nothing to base it on reports ok=false instead of
 // inventing S01E01 — a suggestion for an unknown show is noise.
 func Suggest(ctx context.Context, lib Filler, discName string, match *naming.Result) (Suggestion, bool) {
+	return SuggestReserved(ctx, lib, discName, match, nil)
+}
+
+// Reservation is a position another drive or in-flight rip already claims
+// for the same series (its Anchor, or a TV rip's stored Plan). A
+// reservation reserves Count episodes starting at Position — Count 0
+// reserves exactly one. Source identifies the claiming drive/session so a
+// drive's own reservation never offsets its own suggestion. Manual
+// matches (identity-light, ADR-0024) never reserve or consume.
+type Reservation struct {
+	Source   string
+	Provider string
+	ExtID    string
+	Title    string
+	Year     int
+	Position Position
+	Count    int
+}
+
+// SuggestReserved is Suggest offset by in-flight reservations: after the
+// landed library continuation, the first unclaimed position is the max
+// reservation end + 1 in the same season. Reservations never roll a
+// season. With no landed history a reservation alone is a basis.
+func SuggestReserved(ctx context.Context, lib Filler, discName string, match *naming.Result, reservations []Reservation) (Suggestion, bool) {
 	seasonHint, episodeHint := naming.ParseSeasonEpisode(discName)
 	if episodeHint > 0 {
 		return Suggestion{Basis: BasisMarker, Position: Position{Season: seasonHint, Episode: episodeHint}}, true
-	}
-	if lib == nil {
-		return Suggestion{}, false
 	}
 	series := SeriesName(discName, match)
 	if !naming.Searchable(series) {
 		return Suggestion{}, false
 	}
-	season, episode, ok, err := lib.NextUp(ctx, series, matchProvider(match), matchID(match), seasonHint)
-	return Suggestion{Basis: BasisLibrary, Position: Position{Season: season, Episode: episode}}, err == nil && ok
+	var season, episode int
+	ok := false
+	if lib != nil {
+		if s, e, has, err := lib.NextUp(ctx, series, matchProvider(match), matchID(match), seasonHint); err == nil && has {
+			season, episode, ok = s, e, true
+		}
+	}
+	// Offset by reservations for this series. Without landed history the
+	// reservation's own season is the basis; with it, only same-season
+	// reservations push the episode forward.
+	for _, r := range reservations {
+		if !reservationMatches(match, r) || r.Position.Season <= 0 || r.Position.Episode <= 0 {
+			continue
+		}
+		if ok && r.Position.Season != season {
+			continue
+		}
+		end := r.Position.Episode + max(r.Count, 1) - 1
+		if !ok || end+1 > episode {
+			season, episode, ok = r.Position.Season, end+1, true
+		}
+	}
+	return Suggestion{Basis: BasisLibrary, Position: Position{Season: season, Episode: episode}}, ok
+}
+
+func reservationMatches(match *naming.Result, r Reservation) bool {
+	if match == nil || match.Provider == "manual" || r.Provider == "manual" {
+		return false
+	}
+	if id := match.MatchID(); id != "" && r.ExtID != "" {
+		return id == r.ExtID && (match.Provider == "" || r.Provider == "" || match.Provider == r.Provider)
+	}
+	return r.Title != "" && strings.EqualFold(strings.TrimSpace(r.Title), strings.TrimSpace(match.Title)) &&
+		(match.Year == 0 || r.Year == 0 || match.Year == r.Year)
 }
 
 func matchProvider(match *naming.Result) string {

@@ -519,6 +519,26 @@ export function formatEpisodes(eps) {
   return parts.join(', ');
 }
 
+// nextFromOtherAnchors returns the first unclaimed position past the
+// furthest stored anchor on another drive for the picked series, or null
+// when no anchor matches (identity: provider+ext_id, else title+year;
+// manual picks never match).
+function nextFromOtherAnchors(st, picked) {
+  if (!picked || picked.provider === 'manual' || !picked.title) return null;
+  let best = null;
+  for (const [idx, d] of (st.drives || []).entries()) {
+    if (idx === st.search.driveIndex || !d?.anchor || d.anchor.episode <= 0 || d.anchor.season <= 0) continue;
+    const same = (picked.ext_id && d.canonical_ext_id && picked.ext_id === d.canonical_ext_id
+      && (!picked.provider || !d.canonical_provider || picked.provider === d.canonical_provider))
+      || (!picked.ext_id && d.canonical_name && picked.title.toLowerCase() === d.canonical_name.toLowerCase()
+        && (!picked.year || !d.canonical_year || picked.year === d.canonical_year));
+    if (!same) continue;
+    const end = d.anchor.episode + Math.max(d.anchor.count || 0, 1) - 1;
+    if (!best || end + 1 > best.episode) best = { season: d.anchor.season, episode: end + 1 };
+  }
+  return best;
+}
+
 // --- search modal + dir browser -----------------------------------------------
 
 // Step two of the TV two-step: a dedicated anchor screen for the picked
@@ -533,10 +553,16 @@ function searchAnchorHtml(st) {
     ? st.drives[st.search.driveIndex]
     : (st.rips || []).find(r => r.id === st.search.ripId);
   const draft = st.search.draft;
-  const season = draft?.season || row?.anchor?.season || row?.suggestion?.season || 1;
-  const episode = draft?.episode || row?.anchor?.episode || row?.suggestion?.episode || 1;
-  const count = draft?.count || row?.episode_estimate || 0;
   const picked = (st.search.results || [])[st.search.picked];
+  // Pre-pick the server cannot know this disc's identity, so its
+  // suggestion cannot offset by in-flight rips. Other drives' stored
+  // anchors (the same reservations the View offsets by) are the one
+  // identity-bearing fact the modal has: take the first unclaimed
+  // episode past the furthest same-series anchor, same season.
+  const other = st.search.mode === 'drive' ? nextFromOtherAnchors(st, picked) : null;
+  const season = draft?.season || row?.anchor?.season || row?.suggestion?.season || other?.season || 1;
+  const episode = draft?.episode || row?.anchor?.episode || row?.suggestion?.episode || other?.episode || 1;
+  const count = draft?.count || row?.episode_estimate || 0;
   const name = st.search.picked === 'manual'
     ? (st.search.title || '').trim()
     : picked?.title || '';
